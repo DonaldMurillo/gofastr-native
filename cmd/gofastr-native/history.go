@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/provision"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/sharecmd"
 	"github.com/DonaldMurillo/gofastr-native/internal/buildhistory"
 )
 
@@ -42,7 +44,7 @@ func historyRecord(sub, platform string, a app, artifact, device string, now tim
 		rec.Profile = "debug"
 	}
 	if info, err := os.Stat(abs); err == nil && info.Mode().IsRegular() {
-		if rec.SHA256, err = fileSHA256(abs); err != nil {
+		if rec.SHA256, err = sharecmd.FileSHA256(abs); err != nil {
 			return buildhistory.Record{}, err
 		}
 		rec.Bytes = info.Size()
@@ -69,11 +71,11 @@ func embeddedSigning(app string) *buildhistory.Signing {
 }
 
 func signingFromProfile(content []byte) *buildhistory.Signing {
-	p, err := parseProvisioningProfile(content)
+	p, err := provision.ParseProvisioningProfile(content)
 	if err != nil {
 		return nil
 	}
-	s := &buildhistory.Signing{ProfileName: p.Name, ProfileUUID: p.UUID, ProfileKind: p.kind(), Expiry: p.Expiry.UTC(), Devices: p.Devices}
+	s := &buildhistory.Signing{ProfileName: p.Name, ProfileUUID: p.UUID, ProfileKind: p.Kind(), Expiry: p.Expiry.UTC(), Devices: p.Devices}
 	if len(p.TeamIDs) > 0 {
 		s.Team = p.TeamIDs[0]
 	}

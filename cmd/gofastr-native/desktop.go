@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"text/template"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 )
 
 // Desktop platforms render the same nativeui screens as the phone
@@ -137,7 +139,7 @@ func writeOverlayHost(mainDir, pkgDir, work string, source []byte) (string, erro
 		return "", err
 	}
 	path := filepath.Join(work, "main.go")
-	if err := writeOwnerOnly(path, source); err != nil {
+	if err := projectfs.WriteOwnerOnly(path, source); err != nil {
 		return "", err
 	}
 	encoded, err := json.MarshalIndent(map[string]any{"Replace": map[string]string{filepath.Join(pkgDir, mainDir, "main.go"): path}}, "", "  ")
@@ -145,7 +147,7 @@ func writeOverlayHost(mainDir, pkgDir, work string, source []byte) (string, erro
 		return "", err
 	}
 	overlay := filepath.Join(work, "overlay.json")
-	return overlay, writeOwnerOnly(overlay, encoded)
+	return overlay, projectfs.WriteOwnerOnly(overlay, encoded)
 }
 
 func startDetachedDesktop(r *runner, artifact string) error {

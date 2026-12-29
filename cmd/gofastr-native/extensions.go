@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
@@ -225,7 +226,7 @@ func copyIOSExtensions(r *runner, definitions []compiledExtension, directory str
 				if err != nil {
 					return err
 				}
-				return writeOwnerOnly(dst, content)
+				return projectfs.WriteOwnerOnly(dst, content)
 			}); err != nil {
 				return nil, err
 			}
@@ -234,7 +235,7 @@ func copyIOSExtensions(r *runner, definitions []compiledExtension, directory str
 	}
 	catalog := filepath.Join(directory, "GofastrCompiledExtensions.swift")
 	if err := r.do("generate the compiled extension factory catalog", func() error {
-		return writeOwnerOnly(catalog, []byte("enum GofastrCompiledExtensions {\n    static func install() {\n"+strings.Join(guards, "")+"        MobileFileExtensions.install(["+strings.Join(fileFactories, ", ")+"])\n        MobileComponentExtensions.install(["+strings.Join(componentFactories, ", ")+"])\n        MobileServiceExtensions.install(["+strings.Join(serviceFactories, ", ")+"])\n    }\n}\n"))
+		return projectfs.WriteOwnerOnly(catalog, []byte("enum GofastrCompiledExtensions {\n    static func install() {\n"+strings.Join(guards, "")+"        MobileFileExtensions.install(["+strings.Join(fileFactories, ", ")+"])\n        MobileComponentExtensions.install(["+strings.Join(componentFactories, ", ")+"])\n        MobileServiceExtensions.install(["+strings.Join(serviceFactories, ", ")+"])\n    }\n}\n"))
 	}); err != nil {
 		return nil, err
 	}

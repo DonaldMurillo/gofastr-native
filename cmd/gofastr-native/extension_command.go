@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/extgencmd"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensionlint"
 	"github.com/DonaldMurillo/gofastr-native/internal/kotlintoolchain"
@@ -61,15 +63,15 @@ or out of date.
 `
 
 func extensionCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || isHelpArg(args) {
+	if len(args) == 0 || cmdflags.IsHelpArg(args) {
 		fmt.Fprint(stdout, extensionUsage)
 		return 0
 	}
-	flags := newCmdFlagSet("extension "+args[0], extensionUsage, stderr)
+	flags := cmdflags.NewCmdFlagSet("extension "+args[0], extensionUsage, stderr)
 	dry := flags.Bool("dry-run", false, "print steps without commands or writes")
 	var pkg, name, directory, kind, goPackage, androidLang string
 	var android, java, swift bool
-	var gen extensionGenFlags
+	var gen extgencmd.ExtensionGenFlags
 	switch args[0] {
 	case "check":
 		flags.StringVar(&pkg, "pkg", "", "compiled Go package")
@@ -84,18 +86,18 @@ func extensionCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 		flags.StringVar(&androidLang, "android-lang", "java", "Android adapter language: java or kotlin")
 	case "gen":
 		flags.StringVar(&pkg, "pkg", "", "Go package directory")
-		flags.StringVar(&gen.lang, "lang", "", "swift, kotlin, java, all or a comma list (default: Swift plus the manifest's Android language)")
-		flags.StringVar(&gen.types, "types", "", "comma-separated root struct names")
+		flags.StringVar(&gen.Lang, "lang", "", "swift, kotlin, java, all or a comma list (default: Swift plus the manifest's Android language)")
+		flags.StringVar(&gen.Types, "types", "", "comma-separated root struct names")
 		flags.StringVar(&directory, "out", "", "output directory (default: --pkg)")
-		flags.StringVar(&gen.namespace, "namespace", "", "Swift enum and Kotlin or Java class name (default: <Package>Wire)")
-		flags.StringVar(&gen.javaPackage, "java-package", "", "Kotlin and Java package (default: the manifest's Android factory package)")
-		flags.BoolVar(&gen.skeleton, "skeleton", false, "also write adapter skeletons that do not exist yet")
-		flags.BoolVar(&gen.check, "check", false, "fail when generated files are missing or out of date; write nothing")
+		flags.StringVar(&gen.Namespace, "namespace", "", "Swift enum and Kotlin or Java class name (default: <Package>Wire)")
+		flags.StringVar(&gen.JavaPackage, "java-package", "", "Kotlin and Java package (default: the manifest's Android factory package)")
+		flags.BoolVar(&gen.Skeleton, "skeleton", false, "also write adapter skeletons that do not exist yet")
+		flags.BoolVar(&gen.Check, "check", false, "fail when generated files are missing or out of date; write nothing")
 	default:
 		fmt.Fprintf(stderr, "unknown extension command %q\n%s", args[0], extensionUsage)
 		return 2
 	}
-	if code, done := parseCmdFlags(flags, args[1:], stderr, false); done {
+	if code, done := cmdflags.ParseCmdFlags(flags, args[1:], stderr, false); done {
 		return code
 	}
 	if flags.NArg() != 0 {
@@ -103,8 +105,8 @@ func extensionCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 2
 	}
 	if args[0] == "gen" {
-		gen.pkg, gen.out, gen.dryRun = pkg, directory, *dry
-		return extensionGen(gen, stdout, stderr)
+		gen.Pkg, gen.Out, gen.DryRun = pkg, directory, *dry
+		return extgencmd.ExtensionGen(gen, stdout, stderr)
 	}
 	runner := &runner{ctx: ctx, out: stdout, dryRun: *dry}
 	if args[0] == "init" {

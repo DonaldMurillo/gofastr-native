@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/devwatch"
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
@@ -47,7 +48,7 @@ func (s *devSession) installAndroid(ctx context.Context, r *runner, apk string) 
 	if err != nil {
 		switch {
 		case found[signingMismatch]:
-			return fmt.Errorf("%w: %s. To update in place, restore the original signing key. %w", errStopDev, signingMismatch, err)
+			return fmt.Errorf("%w: %s. To update in place, restore the original signing key. %w", devwatch.ErrStopDev, signingMismatch, err)
 		case found["INSTALL_FAILED"] || found["INSTALL_PARSE_FAILED"]:
 			return fmt.Errorf("the package manager rejected the install, so the previously installed build is still in place. Save a change to try a new build: %w", err)
 		default:

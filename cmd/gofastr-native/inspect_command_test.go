@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/inspectcmd"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -179,25 +180,25 @@ func commandKinds(t *testing.T, log string) map[string]int {
 }
 
 func runInspect(t *testing.T, args ...string) (int, string, string) {
-	return runCommand(t, inspectCommand, args...)
+	return runCommand(t, inspectcmd.Run, args...)
 }
 
-func decodeReport(t *testing.T, stdout string) inspectReport {
+func decodeReport(t *testing.T, stdout string) inspectcmd.InspectReport {
 	t.Helper()
-	var report inspectReport
+	var report inspectcmd.InspectReport
 	must(t, json.Unmarshal([]byte(stdout), &report))
 	return report
 }
 
-func findInspectProfile(t *testing.T, name string) inspectProfile {
+func findInspectProfile(t *testing.T, name string) inspectcmd.InspectProfile {
 	t.Helper()
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		if p.Name == name {
 			return p
 		}
 	}
 	t.Fatalf("missing %s inspect profile", name)
-	return inspectProfile{}
+	return inspectcmd.InspectProfile{}
 }
 
 func TestInspectWalksFixtureWithRedactedStructure(t *testing.T) {
@@ -208,17 +209,17 @@ func TestInspectWalksFixtureWithRedactedStructure(t *testing.T) {
 		t.Fatalf("exit %d\n%s\n%s", code, stdout, stderr)
 	}
 	assertRedacted(t, temp, stdout, stderr)
-	report, n := decodeReport(t, stdout), len(inspectProfiles())
-	if report.Synthetic != inspectSyntheticNote || report.RoutePatterns || report.Redaction != inspectOpaqueNote || len(report.Results) != n || report.Failure != nil {
+	report, n := decodeReport(t, stdout), len(inspectcmd.InspectProfiles())
+	if report.Synthetic != inspectcmd.InspectSyntheticNote || report.RoutePatterns || report.Redaction != inspectcmd.InspectOpaqueNote || len(report.Results) != n || report.Failure != nil {
 		t.Fatalf("report: %+v", report)
 	}
-	byProfile := map[string]map[string]inspectScreen{}
-	wantReq := []inspectRequirement{{Capability: "iap/v1"}, {Capability: "text-to-speech/v1"}, {Capability: "speech-recognition/v1"}, {Capability: "scanner/v1"}}
+	byProfile := map[string]map[string]inspectcmd.InspectScreen{}
+	wantReq := []inspectcmd.InspectRequirement{{Capability: "iap/v1"}, {Capability: "text-to-speech/v1"}, {Capability: "speech-recognition/v1"}, {Capability: "scanner/v1"}}
 	for _, res := range report.Results {
 		if !res.Connected {
 			t.Fatalf("%s not connected", res.Profile)
 		}
-		screens := map[string]inspectScreen{}
+		screens := map[string]inspectcmd.InspectScreen{}
 		for _, s := range res.Screens {
 			if s.Pattern != "" {
 				t.Errorf("%s pattern %q", res.Profile, s.Pattern)
@@ -282,7 +283,7 @@ func TestInspectTextReportIsRedacted(t *testing.T) {
 		"refused  s4  depth 1 from s1  unsupported, needs privacy/v1",
 		"refused  s5  depth 1 from s1  other",
 		"ok       s2  depth 1 from s1  form fields=other:1,select:1,text:1 required=1",
-		"4 opened, 2 refused", inspectOpaqueNote)
+		"4 opened, 2 refused", inspectcmd.InspectOpaqueNote)
 	assertNoInspectLeftovers(t, module, temp, before)
 }
 
@@ -398,14 +399,14 @@ func TestInspectUsageErrors(t *testing.T) {
 }
 
 func TestInspectRejectsResultsOutsideTheContract(t *testing.T) {
-	profiles := inspectProfiles()[:1]
+	profiles := inspectcmd.InspectProfiles()[:1]
 	write := func(v any) string { return writeJSONFile(t, t.TempDir(), "result.json", v) }
 	screen := func(edit func(map[string]any)) map[string]any {
 		e := map[string]any{"id": "s1", "depth": 0, "status": "ok", "outline": map[string]any{"content": "list"}}
 		edit(e)
 		return map[string]any{"results": []any{map[string]any{"profile": "uikit", "renderer": "uikit", "connected": true, "screens": []any{e}, "unvisited": 0}}}
 	}
-	if res, f := inspectReadResult(write(screen(func(map[string]any) {})), profiles, false); f != nil || len(res) != 1 {
+	if res, f := inspectcmd.InspectReadResult(write(screen(func(map[string]any) {})), profiles, false); f != nil || len(res) != 1 {
 		t.Fatalf("valid rejected: %+v", f)
 	}
 	for name, forged := range map[string]any{
@@ -423,11 +424,11 @@ func TestInspectRejectsResultsOutsideTheContract(t *testing.T) {
 		"link":         screen(func(e map[string]any) { e["outline"] = map[string]any{"content": "list", "links": []string{"/b?x=1"}} }),
 		"failure text": map[string]any{"results": []any{}, "failure": map[string]any{"phase": "start", "cause": "boom " + inspectCanary}},
 	} {
-		if res, f := inspectReadResult(write(forged), profiles, false); f == nil || f.Phase != "result" || res != nil {
+		if res, f := inspectcmd.InspectReadResult(write(forged), profiles, false); f == nil || f.Phase != "result" || res != nil {
 			t.Errorf("%s: accepted %+v %+v", name, res, f)
 		}
 	}
-	if _, f := inspectReadResult(filepath.Join(t.TempDir(), "missing.json"), profiles, false); f == nil || f.Cause != "exited-without-result" {
+	if _, f := inspectcmd.InspectReadResult(filepath.Join(t.TempDir(), "missing.json"), profiles, false); f == nil || f.Cause != "exited-without-result" {
 		t.Errorf("missing: %+v", f)
 	}
 }
@@ -498,7 +499,7 @@ func TestInspectRegistryAddsPatternsWithoutContent(t *testing.T) {
 	}
 	assertNotContainsAny(t, "out", stdout+stderr, inspectCanary, "gofastr-inspect-", temp, filepath.ToSlash(temp), "?", "body")
 	rep := decodeReport(t, stdout)
-	if !rep.RoutePatterns || rep.Redaction != inspectRegistryNote || len(rep.Results) != len(inspectProfiles()) {
+	if !rep.RoutePatterns || rep.Redaction != inspectcmd.InspectRegistryNote || len(rep.Results) != len(inspectcmd.InspectProfiles()) {
 		t.Fatalf("report: %+v", rep)
 	}
 	for _, res := range rep.Results {
@@ -530,24 +531,24 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	if !rep.RoutePatterns {
 		t.Fatal("missing InspectApp")
 	}
-	refused, webviewScreens, opened := map[string]string{}, map[string]inspectScreen{}, 0
+	refused, webviewScreens, opened := map[string]string{}, map[string]inspectcmd.InspectScreen{}, 0
 	checks := []struct {
 		pattern, cap string
-		ok           func(*inspectOutline) bool
+		ok           func(*inspectcmd.InspectOutline) bool
 		checkRefused bool
 	}{
-		{"/gallery/number", "number-field/v1", func(o *inspectOutline) bool { return o.Fields["number"] == 2 }, true},
-		{"/gallery/secure-text", "secure-text-field/v1", func(o *inspectOutline) bool { return o.Fields["secure-text"] == 1 }, true},
-		{"/gallery/slider", "slider/v1", func(o *inspectOutline) bool { return o.Fields["slider"] == 2 }, true},
-		{"/gallery/progress", "progress/v1", func(o *inspectOutline) bool { return o.Progress }, true},
+		{"/gallery/number", "number-field/v1", func(o *inspectcmd.InspectOutline) bool { return o.Fields["number"] == 2 }, true},
+		{"/gallery/secure-text", "secure-text-field/v1", func(o *inspectcmd.InspectOutline) bool { return o.Fields["secure-text"] == 1 }, true},
+		{"/gallery/slider", "slider/v1", func(o *inspectcmd.InspectOutline) bool { return o.Fields["slider"] == 2 }, true},
+		{"/gallery/progress", "progress/v1", func(o *inspectcmd.InspectOutline) bool { return o.Progress }, true},
 		{"/lists/reorder", "list-reorder/v1", nil, true},
 		{"/lists/sections", "sectioned-list/v1", nil, true},
 		{"/gallery/table", "table/v1", nil, true},
-		{"/gallery/rich-text", "rich-text/v1", func(o *inspectOutline) bool { return o.Content == "rich-text" }, true},
-		{"/lists/grid", "", func(o *inspectOutline) bool { return o.Content == "list" && o.Rows == 6 }, false},
+		{"/gallery/rich-text", "rich-text/v1", func(o *inspectcmd.InspectOutline) bool { return o.Content == "rich-text" }, true},
+		{"/lists/grid", "", func(o *inspectcmd.InspectOutline) bool { return o.Content == "list" && o.Rows == 6 }, false},
 	}
 	for _, res := range rep.Results {
-		byPat := map[string]inspectScreen{}
+		byPat := map[string]inspectcmd.InspectScreen{}
 		for _, s := range res.Screens {
 			byPat[s.Pattern] = s
 			if res.Profile == "webview" {
@@ -598,20 +599,22 @@ func inspectSupportsSharedControls(profile string) bool {
 
 func assertSharedControlCap(t *testing.T, cap string) {
 	t.Helper()
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		if (p.Caps[cap] == "available") != inspectSupportsSharedControls(p.Name) {
 			t.Errorf("%s: unexpected %s support", p.Name, cap)
 		}
 	}
 }
 
-func TestInspectTableProfiles(t *testing.T)    { assertSharedControlCap(t, "table/v1") }
-func TestInspectGridProfiles(t *testing.T)     { assertSharedControlCap(t, "grid/v1") }
+func TestInspectTableProfiles(t *testing.T) { assertSharedControlCap(t, "table/v1") }
+
+func TestInspectGridProfiles(t *testing.T) { assertSharedControlCap(t, "grid/v1") }
+
 func TestInspectRichTextProfiles(t *testing.T) { assertSharedControlCap(t, "rich-text/v1") }
 
 func TestInspectFormAndProgressProfiles(t *testing.T) {
 	for kind, cap := range map[string]string{"number": "number-field/v1", "slider": "slider/v1", "secure-text": "secure-text-field/v1"} {
-		if !slices.Contains(inspectFieldKinds, kind) {
+		if !slices.Contains(inspectcmd.InspectFieldKinds, kind) {
 			t.Errorf("%s missing", kind)
 		}
 		assertSharedControlCap(t, cap)
@@ -620,7 +623,7 @@ func TestInspectFormAndProgressProfiles(t *testing.T) {
 }
 
 func TestInspectOCRProfiles(t *testing.T) {
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		want := p.Name == "win32" || p.Name == "windows-gpu"
 		if (p.Caps["ocr/v1"] == "available") != want || slices.Equal(p.Operations["ocr/v1"], []string{"recognize"}) != want {
 			t.Errorf("%s ocr: %q %v", p.Name, p.Caps["ocr/v1"], p.Operations["ocr/v1"])
@@ -648,7 +651,7 @@ func TestInspectUIKitClipboardProfile(t *testing.T) {
 
 func TestPrintInspectProfiles(t *testing.T) {
 	findInspectProfile(t, "appkit")
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		want := slices.Contains([]string{"android", "appkit", "uikit", "win32", "windows-gpu"}, p.Name)
 		if (p.Caps["print/v1"] == "available") != want || (want && !slices.Equal(p.Operations["print/v1"], []string{"pdf"})) || (!want && len(p.Operations["print/v1"]) != 0) {
 			t.Errorf("%s print: %q %v", p.Name, p.Caps["print/v1"], p.Operations["print/v1"])
@@ -658,7 +661,7 @@ func TestPrintInspectProfiles(t *testing.T) {
 
 func TestInspectSecondaryWindowsProfiles(t *testing.T) {
 	findInspectProfile(t, "windows-gpu")
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		if want := slices.Contains([]string{"appkit", "gtk", "win32", "windows-gpu"}, p.Name); (p.Caps["secondary-windows/v1"] == "available") != want {
 			t.Errorf("%s secondary-windows: want %v", p.Name, want)
 		}
@@ -666,7 +669,7 @@ func TestInspectSecondaryWindowsProfiles(t *testing.T) {
 }
 
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		uikit, awv, win := p.Name == "uikit", p.Name == "android-webview", p.Name == "win32" || p.Name == "windows-gpu"
 		for cap, want := range map[string]bool{"deviceinfo/v1": uikit || p.Name == "android" || awv || win, "network/v1": uikit || awv || win, "text-to-speech/v1": uikit || win, "speech-recognition/v1": false} {
 			if (p.Caps[cap] == "available") != want {
@@ -678,7 +681,7 @@ func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 		}
 	}
 	for _, cap := range []string{"deviceinfo/v1", "network/v1", "text-to-speech/v1", "speech-recognition/v1"} {
-		if !slices.Contains(inspectCapabilities, cap) {
+		if !slices.Contains(inspectcmd.InspectCapabilities, cap) {
 			t.Errorf("%s missing", cap)
 		}
 	}
@@ -698,7 +701,7 @@ func TestInspectSectionedListAndReorderProfiles(t *testing.T) {
 func TestInspectNotificationAttachmentProfiles(t *testing.T) {
 	findInspectProfile(t, "android")
 	findInspectProfile(t, "uikit")
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		if slices.Contains(p.Operations["notifications/v1"], "attachment") != (p.Name == "android" || p.Name == "uikit") {
 			t.Errorf("%s notifications ops=%v", p.Name, p.Operations["notifications/v1"])
 		}
@@ -708,7 +711,7 @@ func TestInspectNotificationAttachmentProfiles(t *testing.T) {
 func TestInspectBookmarkProfiles(t *testing.T) {
 	findInspectProfile(t, "uikit")
 	findInspectProfile(t, "webview")
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		ops := p.Operations["files/v1"]
 		if has, want := slices.Contains(ops, "bookmarks"), slices.Contains([]string{"android", "appkit", "uikit", "win32", "windows-gpu"}, p.Name); has != want || (has && !slices.Contains(ops, "stream")) {
 			t.Errorf("%s files ops=%v", p.Name, ops)
@@ -720,7 +723,7 @@ func TestInspectFolderImportProfiles(t *testing.T) {
 	for _, n := range []string{"appkit", "uikit", "webview"} {
 		findInspectProfile(t, n)
 	}
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		ops := p.Operations["files/v1"]
 		if has, want := slices.Contains(ops, "folder-import"), slices.Contains([]string{"uikit", "appkit", "android", "win32", "windows-gpu", "linux-gpu-portal"}, p.Name); has != want || (has && !slices.Contains(ops, "stream")) {
 			t.Errorf("%s files ops=%v", p.Name, ops)
@@ -735,7 +738,7 @@ func TestInspectLinuxPortalProfile(t *testing.T) {
 }
 
 func TestInspectStreamShareProfiles(t *testing.T) {
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		if slices.Contains(p.Operations[string(nativeui.CapabilitySharing)], sharing.ShareStreamFiles) != (p.Name == "android" || p.Name == "win32" || p.Name == "windows-gpu") {
 			t.Errorf("%s sharing ops=%v", p.Name, p.Operations[string(nativeui.CapabilitySharing)])
 		}
@@ -950,7 +953,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		}
 	}
 
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		t.Run(p.Name, func(t *testing.T) {
 			caps, ops := map[nativeui.Capability]nativeui.Support{}, map[nativeui.Capability][]string{}
 			for k, v := range p.Caps {

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 	"github.com/DonaldMurillo/gofastr-native/internal/kotlintoolchain"
 )
 
@@ -30,10 +32,10 @@ packaged.
 `
 
 func kotlinToolchainCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := newCmdFlagSet("kotlin-toolchain", kotlinToolchainUsage, stderr)
+	fs := cmdflags.NewCmdFlagSet("kotlin-toolchain", kotlinToolchainUsage, stderr)
 	dir := fs.String("dir", "", "cache directory")
 	check := fs.Bool("check", false, "report without downloading")
-	if code, done := parseCmdFlags(fs, args, stderr, false); done {
+	if code, done := cmdflags.ParseCmdFlags(fs, args, stderr, false); done {
 		return code
 	}
 	if fs.NArg() > 0 {
@@ -143,7 +145,7 @@ func writeKotlinStdlibNotices(assets string) error {
 		if err != nil {
 			return err
 		}
-		if err := writeOwnerOnly(filepath.Join(dir, name), content); err != nil {
+		if err := projectfs.WriteOwnerOnly(filepath.Join(dir, name), content); err != nil {
 			return err
 		}
 	}
@@ -173,7 +175,7 @@ func compileKotlin(r *runner, toolchain kotlintoolchain.Toolchain, classes strin
 		for index, arg := range args {
 			quoted[index] = kotlinArgQuote(arg)
 		}
-		if err := writeOwnerOnly(argsFile, []byte(strings.Join(quoted, "\n")+"\n")); err != nil {
+		if err := projectfs.WriteOwnerOnly(argsFile, []byte(strings.Join(quoted, "\n")+"\n")); err != nil {
 			return err
 		}
 		args = []string{"@" + argsFile}

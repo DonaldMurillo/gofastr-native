@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/extgencmd"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/internal/kotlintoolchain"
 	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
@@ -185,7 +187,7 @@ func TestExtensionScaffoldCLIAndRollback(t *testing.T) {
 		dir := filepath.Join(module, kind)
 		args := []string{"extension", "init", "--name", "example." + kind + "/v1", "--kind", kind, "--out", dir}
 		assertCLI(t, 0, "", append(args, "--dry-run")...)
-		if fileExists(dir) {
+		if projectfs.FileExists(dir) {
 			t.Fatal("dry-run wrote dir")
 		}
 		assertCLI(t, 0, "", args...)
@@ -207,7 +209,7 @@ func TestExtensionScaffoldCLIAndRollback(t *testing.T) {
 			return errors.New("disk failure")
 		}
 		return writeNewScaffoldFile(p, c)
-	}); err == nil || fileExists(failDir) {
+	}); err == nil || projectfs.FileExists(failDir) {
 		t.Fatalf("rollback: %v", err)
 	}
 	for _, name := range []string{"../escape/v1", "safe/v1\nattack", `bad"/v1`, "safe;exec/v1", "Bad/v1", "no-version", strings.Repeat("a", 81) + "/v1"} {
@@ -332,7 +334,7 @@ func TestPluginScaffoldBuildsAndTests(t *testing.T) {
 	dir := filepath.Join(module, "feedback")
 	args := []string{"plugin", "init", "--name", "example.feedback", "--out", dir}
 	assertCLI(t, 0, "", append(args, "--dry-run")...)
-	if fileExists(dir) {
+	if projectfs.FileExists(dir) {
 		t.Fatal("dry-run wrote dir")
 	}
 	assertCLI(t, 0, "", args...)
@@ -422,7 +424,7 @@ func TestKotlinToolchainCommandCheck(t *testing.T) {
 
 func TestExtGenLanguages(t *testing.T) {
 	for val, want := range map[string]string{"": "", "all": "swift kotlin java", "kotlin": "kotlin", "swift, kotlin,swift": "swift kotlin"} {
-		langs, err := parseExtGenLanguages(val)
+		langs, err := extgencmd.ParseExtGenLanguages(val)
 		var names []string
 		for _, l := range langs {
 			names = append(names, string(l))
@@ -432,7 +434,7 @@ func TestExtGenLanguages(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"rust", "swift,", "Swift"} {
-		if _, err := parseExtGenLanguages(bad); err == nil {
+		if _, err := extgencmd.ParseExtGenLanguages(bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
@@ -621,7 +623,7 @@ func runExtGen(t *testing.T, args ...string) (int, string, string) {
 
 func TestExtGenWritesAndChecks(t *testing.T) {
 	dir := extGenPackage(t)
-	if code, stdout, _ := runExtGen(t, "--pkg", dir, "--check"); code != 1 || !strings.Contains(stdout, "BadgeWire.swift is missing") || !strings.Contains(stdout, "BadgeWire.java is missing") || fileExists(filepath.Join(dir, "BadgeWire.swift")) {
+	if code, stdout, _ := runExtGen(t, "--pkg", dir, "--check"); code != 1 || !strings.Contains(stdout, "BadgeWire.swift is missing") || !strings.Contains(stdout, "BadgeWire.java is missing") || projectfs.FileExists(filepath.Join(dir, "BadgeWire.swift")) {
 		t.Fatalf("check before: %d\n%s", code, stdout)
 	}
 	if code, stdout, stderr := runExtGen(t, "--pkg", dir, "--dry-run", "--skeleton"); code != 0 || !strings.Contains(stdout, "would write "+filepath.Join(dir, "BadgeFactory.swift")) {
@@ -806,7 +808,7 @@ func TestExtensionDiscoveryDryRunDoesNotReadOrWrite(t *testing.T) {
 	if defs, err := discoverExtensions(r, "example.invalid/not-installed"); err != nil || len(defs) != 0 {
 		t.Fatal(defs, err)
 	}
-	if _, err := copyIOSExtensions(r, []compiledExtension{{manifest: extension.Manifest{Name: "example/v1", IOS: extension.IOS{Factory: "Example", Sources: []string{"missing.swift"}}}, directory: "/not-installed"}}, dir); err != nil || fileExists(dir) {
+	if _, err := copyIOSExtensions(r, []compiledExtension{{manifest: extension.Manifest{Name: "example/v1", IOS: extension.IOS{Factory: "Example", Sources: []string{"missing.swift"}}}, directory: "/not-installed"}}, dir); err != nil || projectfs.FileExists(dir) {
 		t.Fatalf("dry-run: %v", err)
 	}
 }

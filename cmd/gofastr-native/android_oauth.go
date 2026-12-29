@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/androidcfg"
 )
 
 type androidOAuthRedirect struct {
@@ -24,7 +26,7 @@ func parseAndroidOAuthRedirect(value, navigationScheme string) (androidOAuthRedi
 		return androidOAuthRedirect{}, invalid
 	}
 	for _, label := range strings.Split(u.Host, ".") {
-		if !appLinkLabel.MatchString(label) {
+		if !androidcfg.AppLinkLabel.MatchString(label) {
 			return androidOAuthRedirect{}, invalid
 		}
 	}

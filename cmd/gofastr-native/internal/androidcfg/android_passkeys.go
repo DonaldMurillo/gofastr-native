@@ -1,4 +1,4 @@
-package main
+package androidcfg
 
 import (
 	"fmt"
@@ -7,14 +7,14 @@ import (
 	"unicode"
 )
 
-func parseAndroidPasskeysRPIDs(value string) ([]string, error) {
+func ParseAndroidPasskeysRPIDs(value string) ([]string, error) {
 	if value == "" {
 		return nil, nil
 	}
-	return parsePasskeysRPIDValues("--android-passkeys-rp-id", []string{value}, false)
+	return ParsePasskeysRPIDValues("--android-passkeys-rp-id", []string{value}, false)
 }
 
-func parsePasskeysRPIDValues(flagName string, values []string, rejectBlank bool) ([]string, error) {
+func ParsePasskeysRPIDValues(flagName string, values []string, rejectBlank bool) ([]string, error) {
 	if len(values) == 0 {
 		return nil, nil
 	}
@@ -57,7 +57,7 @@ func validAndroidPasskeyRPID(rpID string) bool {
 		return false
 	}
 	for _, label := range labels {
-		if !appLinkLabel.MatchString(label) {
+		if !AppLinkLabel.MatchString(label) {
 			return false
 		}
 	}

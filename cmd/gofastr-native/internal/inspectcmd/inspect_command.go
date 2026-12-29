@@ -1,4 +1,4 @@
-package main
+package inspectcmd
 
 import (
 	"bytes"
@@ -24,6 +24,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 	"github.com/DonaldMurillo/gofastr-native/device/ar"
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/brightness"
@@ -81,18 +83,18 @@ build tag.
 
 const (
 	inspectProfileNames = "uikit, android, webview, android-webview, minimal, appkit, win32, gtk, gpu, windows-gpu, linux-gpu-portal or all"
-	inspectTag          = "gofastr_inspect"
+	InspectTag          = "gofastr_inspect"
 	nativeuiImportPath  = "github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
-type inspectProfile struct {
+type InspectProfile struct {
 	Name       string              `json:"name"`
 	Renderer   string              `json:"renderer"`
 	Caps       map[string]string   `json:"capabilities"`
 	Operations map[string][]string `json:"operations,omitempty"`
 }
 
-func inspectProfiles() []inspectProfile {
+func InspectProfiles() []InspectProfile {
 	setSupport := func(caps map[string]string, support string, names ...string) {
 		for _, name := range names {
 			caps[name+"/v1"] = support
@@ -138,7 +140,7 @@ func inspectProfiles() []inspectProfile {
 	for c := range androidWebViewOps {
 		androidWebView[c] = "available"
 	}
-	profiles := []inspectProfile{
+	profiles := []InspectProfile{
 		{Name: "uikit", Renderer: "uikit", Caps: uikit, Operations: map[string][]string{
 			string(nativeui.CapabilityAR):            {string(ar.Check)},
 			string(nativeui.CapabilityAudio):         {audio.SelectRoute},
@@ -185,7 +187,7 @@ func inspectProfiles() []inspectProfile {
 		if renderer == "gpu" {
 			setSupport(caps, "available", viewCaps...)
 		}
-		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
+		profile := InspectProfile{Name: name, Renderer: renderer, Caps: caps}
 		switch {
 		case renderer == "appkit":
 			setSupport(caps, "available", slices.Concat([]string{"files", "pdf-preview", "clipboard", "open-url", "sharing", "print", "secondary-windows"}, controls)...)
@@ -234,7 +236,7 @@ func inspectProfiles() []inspectProfile {
 // accepts and the field kinds validateFields accepts. Anything else becomes
 // "other" or is dropped.
 var (
-	inspectCapabilities = func() []string {
+	InspectCapabilities = func() []string {
 		var names []string
 		for _, c := range nativeui.BuiltinCapabilities() {
 			names = append(names, string(c))
@@ -243,11 +245,11 @@ var (
 	}()
 	inspectCodes = []string{"protocol", "busy", "expired", "unsupported", "pending", "superseded", "stale", "invalid_request", "internal", "unknown",
 		"conflict", "validation", "not_found", "forbidden", "draft", "cancelled", "unsaved_changes", "save_pending", "save_unknown", "stale_completion", "invalid_outcome"}
-	inspectFieldKinds = []string{"text", "multiline", "toggle", "date", "time", "select", "number", "slider", nativeui.FieldSecureText}
+	InspectFieldKinds = []string{"text", "multiline", "toggle", "date", "time", "select", "number", "slider", nativeui.FieldSecureText}
 	inspectPhases     = []string{"start", "inspect-app", "root", "hello", "open", "close", "stop", "harness", "result"}
 )
 
-type inspectRequirement struct {
+type InspectRequirement struct {
 	Capability    string `json:"capability"`
 	AllowFallback bool   `json:"allowFallback,omitempty"`
 }
@@ -257,12 +259,12 @@ type inspectComponent struct {
 	Count int    `json:"count"`
 }
 
-type inspectOutline struct {
+type InspectOutline struct {
 	Content        string               `json:"content"`
 	Protected      bool                 `json:"protected,omitempty"`
 	Live           bool                 `json:"live,omitempty"`
 	Draft          bool                 `json:"draft,omitempty"`
-	Requires       []inspectRequirement `json:"requires,omitempty"`
+	Requires       []InspectRequirement `json:"requires,omitempty"`
 	Actions        int                  `json:"actions,omitempty"`
 	ActionIDs      []string             `json:"actionIds,omitempty"`
 	Fields         map[string]int       `json:"fields,omitempty"`
@@ -287,7 +289,7 @@ type inspectOutline struct {
 	LinksOmitted   int                  `json:"linksOmitted,omitempty"`
 }
 
-type inspectScreen struct {
+type InspectScreen struct {
 	ID         string          `json:"id"`
 	Pattern    string          `json:"pattern,omitempty"`
 	Parent     string          `json:"parent,omitempty"`
@@ -295,7 +297,7 @@ type inspectScreen struct {
 	Status     string          `json:"status"`
 	Code       string          `json:"code,omitempty"`
 	Capability string          `json:"capability,omitempty"`
-	Outline    *inspectOutline `json:"outline,omitempty"`
+	Outline    *InspectOutline `json:"outline,omitempty"`
 }
 
 type inspectResult struct {
@@ -303,7 +305,7 @@ type inspectResult struct {
 	Renderer  string          `json:"renderer"`
 	Connected bool            `json:"connected"`
 	Code      string          `json:"code,omitempty"`
-	Screens   []inspectScreen `json:"screens"`
+	Screens   []InspectScreen `json:"screens"`
 	Unvisited int             `json:"unvisited"`
 }
 
@@ -314,21 +316,21 @@ type inspectFailure struct {
 	Cause   string `json:"cause"`
 }
 
-type inspectReport struct {
+type InspectReport struct {
 	Package       string           `json:"package"`
 	Synthetic     string           `json:"synthetic"`
 	Redaction     string           `json:"redaction"`
 	RoutePatterns bool             `json:"routePatterns"`
-	Profiles      []inspectProfile `json:"profiles"`
+	Profiles      []InspectProfile `json:"profiles"`
 	Results       []inspectResult  `json:"results,omitempty"`
 	Failure       *inspectFailure  `json:"failure,omitempty"`
 	DryRun        bool             `json:"dryRun,omitempty"`
 }
 
 const (
-	inspectSyntheticNote  = "Capability profiles are assumptions taken from renderer source, not measurements from a device."
-	inspectOpaqueNote     = "Screens are opaque IDs shared by every profile in this report. Route patterns need an InspectApp() *nativeui.App export (docs/debugging.md)."
-	inspectRegistryNote   = "Screens are opaque IDs shared by every profile in this report. Route patterns and action IDs come from the app's InspectApp registry."
+	InspectSyntheticNote  = "Capability profiles are assumptions taken from renderer source, not measurements from a device."
+	InspectOpaqueNote     = "Screens are opaque IDs shared by every profile in this report. Route patterns need an InspectApp() *nativeui.App export (docs/debugging.md)."
+	InspectRegistryNote   = "Screens are opaque IDs shared by every profile in this report. Route patterns and action IDs come from the app's InspectApp registry."
 	inspectMaxDiagnostics = 64 << 10
 	inspectMaxResult      = 32 << 20
 	inspectMaxLinks       = 64
@@ -352,8 +354,8 @@ type inspectPackage struct {
 	}
 }
 
-func inspectCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := newCmdFlagSet("inspect", inspectUsage, stderr)
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := cmdflags.NewCmdFlagSet("inspect", inspectUsage, stderr)
 	pkg := fs.String("pkg", "", "")
 	profileName := fs.String("profile", "all", "")
 	route := fs.String("route", "", "")
@@ -362,7 +364,7 @@ func inspectCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	timeout := fs.Duration("timeout", 3*time.Minute, "")
 	asJSON := fs.Bool("json", false, "")
 	dryRun := fs.Bool("dry-run", false, "")
-	if code, done := parseCmdFlags(fs, args, stderr, false); done {
+	if code, done := cmdflags.ParseCmdFlags(fs, args, stderr, false); done {
 		return code
 	}
 	usageErr := func(format string, a ...any) int { fmt.Fprintf(stderr, "inspect: "+format+"\n", a...); return 2 }
@@ -378,8 +380,8 @@ func inspectCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	case *route != "" && !strings.HasPrefix(*route, "/"):
 		return usageErr("--route must start with /")
 	}
-	var profiles []inspectProfile
-	for _, candidate := range inspectProfiles() {
+	var profiles []InspectProfile
+	for _, candidate := range InspectProfiles() {
 		if *profileName == "all" || *profileName == candidate.Name {
 			profiles = append(profiles, candidate)
 		}
@@ -393,10 +395,10 @@ func inspectCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	if code != 0 {
 		return code
 	}
-	report := inspectReport{Package: target.info.ImportPath, Synthetic: inspectSyntheticNote, Redaction: inspectOpaqueNote,
+	report := InspectReport{Package: target.info.ImportPath, Synthetic: InspectSyntheticNote, Redaction: InspectOpaqueNote,
 		RoutePatterns: target.registry, Profiles: profiles, DryRun: *dryRun}
 	if target.registry {
-		report.Redaction = inspectRegistryNote
+		report.Redaction = InspectRegistryNote
 	}
 	if *dryRun {
 		return inspectPrint(report, *asJSON, stdout, stderr)
@@ -439,13 +441,13 @@ type inspectTarget struct {
 	registry bool
 }
 
-func inspectModFlag(ctx context.Context) string { return readOnlyModuleFlag(ctx, "") }
+func inspectModFlag(ctx context.Context) string { return projectfs.ReadOnlyModuleFlag(ctx, "") }
 
 // listInspectPackage runs `go list -mod=... -tags gofastr_inspect -json <pkg>`
 // and decodes the resulting package metadata.
-func listInspectPackage(ctx context.Context, dir, pkg string, diagLimit int) (inspectPackage, string, string, error) {
-	mod := readOnlyModuleFlag(ctx, dir)
-	list := exec.CommandContext(ctx, "go", "list", mod, "-tags", inspectTag, "-json", pkg)
+func ListInspectPackage(ctx context.Context, dir, pkg string, diagLimit int) (inspectPackage, string, string, error) {
+	mod := projectfs.ReadOnlyModuleFlag(ctx, dir)
+	list := exec.CommandContext(ctx, "go", "list", mod, "-tags", InspectTag, "-json", pkg)
 	list.Dir = dir
 	var out bytes.Buffer
 	errs := &boundedBuffer{limit: diagLimit}
@@ -462,7 +464,7 @@ func listInspectPackage(ctx context.Context, dir, pkg string, diagLimit int) (in
 
 // scanPackageExports parses goFiles in dir and returns top-level function names
 // (optionally exported only) plus InspectApp validity ("", "ok", or "invalid").
-func scanPackageExports(dir string, goFiles []string, exportedOnly bool) (map[string]bool, string, error) {
+func ScanPackageExports(dir string, goFiles []string, exportedOnly bool) (map[string]bool, string, error) {
 	exports, inspectApp := map[string]bool{}, ""
 	files := token.NewFileSet()
 	for _, name := range goFiles {
@@ -491,7 +493,7 @@ func scanPackageExports(dir string, goFiles []string, exportedOnly bool) (map[st
 }
 
 func inspectResolve(ctx context.Context, pkg string, stderr io.Writer) (inspectTarget, int) {
-	info, mod, diag, err := listInspectPackage(ctx, "", pkg, inspectMaxDiagnostics)
+	info, mod, diag, err := ListInspectPackage(ctx, "", pkg, inspectMaxDiagnostics)
 	target := inspectTarget{info: info, mod: mod}
 	if err != nil {
 		if diag != "" || !strings.HasPrefix(err.Error(), "decode go list output:") {
@@ -518,7 +520,7 @@ func inspectResolve(ctx context.Context, pkg string, stderr io.Writer) (inspectT
 		fmt.Fprintf(stderr, "inspect: %s is not in the current module or workspace; run inspect from the module that contains it\n", info.ImportPath)
 		return target, 2
 	}
-	exports, inspectApp, err := scanPackageExports(info.Dir, info.GoFiles, false)
+	exports, inspectApp, err := ScanPackageExports(info.Dir, info.GoFiles, false)
 	if err != nil {
 		fmt.Fprintln(stderr, "inspect:", err)
 		return target, 1
@@ -605,7 +607,7 @@ func (b *boundedBuffer) String() string {
 	return b.buf.String()
 }
 
-func inspectRun(ctx context.Context, target inspectTarget, profiles []inspectProfile, route string, depth, maxScreens int) (results []inspectResult, stopped *inspectFailure, failure error) {
+func inspectRun(ctx context.Context, target inspectTarget, profiles []InspectProfile, route string, depth, maxScreens int) (results []inspectResult, stopped *inspectFailure, failure error) {
 	info := target.info
 	work, err := os.MkdirTemp("", "gofastr-inspect-")
 	if err != nil {
@@ -641,8 +643,8 @@ func inspectRun(ctx context.Context, target inspectTarget, profiles []inspectPro
 	if err := os.WriteFile(overlayPath, overlay, 0o600); err != nil {
 		return nil, nil, err
 	}
-	binary := filepath.Join(work, executableName("harness"))
-	build := exec.CommandContext(ctx, "go", "build", target.mod, "-tags", inspectTag, "-overlay", overlayPath, "-o", binary, "."+string(filepath.Separator)+filepath.Base(virtual))
+	binary := filepath.Join(work, projectfs.ExecutableName("harness"))
+	build := exec.CommandContext(ctx, "go", "build", target.mod, "-tags", InspectTag, "-overlay", overlayPath, "-o", binary, "."+string(filepath.Separator)+filepath.Base(virtual))
 	build.Dir = info.Module.Dir
 	diagnostics := &boundedBuffer{limit: inspectMaxDiagnostics}
 	build.Stderr = diagnostics
@@ -674,7 +676,7 @@ func inspectRun(ctx context.Context, target inspectTarget, profiles []inspectPro
 		Codes        []string      `json:"codes"`
 		FieldKinds   []string      `json:"fieldKinds"`
 	}{DataDir: dataDir, ResultPath: resultPath, Start: route, Depth: depth, MaxScreens: maxScreens, MaxLinks: inspectMaxLinks,
-		Capabilities: inspectCapabilities, Codes: inspectCodes, FieldKinds: inspectFieldKinds}
+		Capabilities: InspectCapabilities, Codes: inspectCodes, FieldKinds: InspectFieldKinds}
 	for _, profile := range profiles {
 		hello := map[string]any{"minimum": 1, "maximum": 1, "renderer": profile.Renderer, "capabilities": profile.Caps}
 		if len(profile.Operations) != 0 {
@@ -692,7 +694,7 @@ func inspectRun(ctx context.Context, target inspectTarget, profiles []inspectPro
 	if ctx.Err() != nil {
 		return nil, nil, fmt.Errorf("stopped: %w", ctx.Err())
 	}
-	results, stopped = inspectReadResult(resultPath, profiles, target.registry)
+	results, stopped = InspectReadResult(resultPath, profiles, target.registry)
 	return results, stopped, nil
 }
 
@@ -700,7 +702,7 @@ func inspectRun(ctx context.Context, target inspectTarget, profiles []inspectPro
 // every field against the redaction contract. A result that breaks it is
 // discarded whole: app code shares the harness process and could have
 // written the file.
-func inspectReadResult(path string, profiles []inspectProfile, registry bool) ([]inspectResult, *inspectFailure) {
+func InspectReadResult(path string, profiles []InspectProfile, registry bool) ([]inspectResult, *inspectFailure) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, &inspectFailure{Phase: "harness", Cause: "exited-without-result"}
@@ -734,14 +736,14 @@ func inspectPattern(pattern string) bool {
 	return len(pattern) <= 256 && strings.HasPrefix(pattern, "/") && !strings.ContainsAny(pattern, "?#\\ ") && strings.IndexFunc(pattern, unicode.IsControl) < 0
 }
 
-func validInspectOutput(results []inspectResult, failure *inspectFailure, profiles []inspectProfile, registry bool) bool {
+func validInspectOutput(results []inspectResult, failure *inspectFailure, profiles []InspectProfile, registry bool) bool {
 	code := func(v string) bool { return v == "" || v == "other" || slices.Contains(inspectCodes, v) }
 	id := func(v string, opt bool) bool { return opt && v == "" || inspectScreenID.MatchString(v) }
 	tokens := func(values []string, check func(string) bool) bool {
 		return (len(values) == 0 || registry) && !slices.ContainsFunc(values, func(v string) bool { return !check(v) })
 	}
 	if failure != nil {
-		known := failure.Profile == "" || slices.ContainsFunc(profiles, func(p inspectProfile) bool { return failure.Profile == p.Name })
+		known := failure.Profile == "" || slices.ContainsFunc(profiles, func(p InspectProfile) bool { return failure.Profile == p.Name })
 		if !slices.Contains(inspectPhases, failure.Phase) || !known || !id(failure.Screen, true) ||
 			slices.ContainsFunc(strings.Split(failure.Cause, ">"), func(p string) bool { return !inspectTypeName.MatchString(p) }) {
 			return false
@@ -756,7 +758,7 @@ func validInspectOutput(results []inspectResult, failure *inspectFailure, profil
 		}
 		for _, screen := range res.Screens {
 			if !id(screen.ID, false) || !id(screen.Parent, true) || screen.Depth < 0 || !code(screen.Code) ||
-				screen.Capability != "" && !slices.Contains(inspectCapabilities, screen.Capability) ||
+				screen.Capability != "" && !slices.Contains(InspectCapabilities, screen.Capability) ||
 				screen.Pattern != "" && (!registry || !inspectPattern(screen.Pattern)) {
 				return false
 			}
@@ -782,11 +784,11 @@ func validInspectOutput(results []inspectResult, failure *inspectFailure, profil
 				return false
 			}
 			for kind := range o.Fields {
-				if kind != "other" && !slices.Contains(inspectFieldKinds, kind) {
+				if kind != "other" && !slices.Contains(InspectFieldKinds, kind) {
 					return false
 				}
 			}
-			if slices.ContainsFunc(o.Requires, func(r inspectRequirement) bool { return !slices.Contains(inspectCapabilities, r.Capability) }) ||
+			if slices.ContainsFunc(o.Requires, func(r InspectRequirement) bool { return !slices.Contains(InspectCapabilities, r.Capability) }) ||
 				slices.ContainsFunc(o.ComponentNames, func(c inspectComponent) bool { return !capabilityLike.MatchString(c.Name) }) ||
 				slices.ContainsFunc(o.Links, func(l string) bool { return !id(l, false) }) {
 				return false
@@ -796,7 +798,7 @@ func validInspectOutput(results []inspectResult, failure *inspectFailure, profil
 	return true
 }
 
-func inspectPrint(report inspectReport, asJSON bool, stdout, stderr io.Writer) int {
+func inspectPrint(report InspectReport, asJSON bool, stdout, stderr io.Writer) int {
 	if asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -873,7 +875,7 @@ func inspectPrintOperations(out io.Writer, operations map[string][]string) {
 	fmt.Fprintf(out, "  operations %s\n", strings.Join(names, " "))
 }
 
-func (o *inspectOutline) summary() string {
+func (o *InspectOutline) summary() string {
 	parts := []string{o.Content}
 	count := func(name string, v int) {
 		if v > 0 {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 	hostios "github.com/DonaldMurillo/gofastr-native/mobilehost/ios"
 	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
@@ -99,7 +100,7 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		return "", err
 	}
 	appDir := filepath.Join(out, a.Exe+".app")
-	if err := r.do("create "+appDir, func() error { return resetDir(appDir) }); err != nil {
+	if err := r.do("create "+appDir, func() error { return projectfs.ResetDir(appDir) }); err != nil {
 		return "", err
 	}
 	args := []string{"--sdk", t.sdk, "swiftc", "-parse-as-library", "-O", "-module-name", "GofastrHost",
@@ -123,7 +124,7 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		return "", err
 	}
 	if err := r.do("copy Info.plist into the bundle", func() error {
-		return copyFileOwnerOnly(plist, filepath.Join(appDir, "Info.plist"))
+		return projectfs.CopyFileOwnerOnly(plist, filepath.Join(appDir, "Info.plist"))
 	}); err != nil {
 		return "", err
 	}
@@ -161,9 +162,11 @@ func (a app) iosBindPackages() []string {
 func (a app) IOSCaptureBinding() bool {
 	return slices.Contains(a.iosBindPackages(), "github.com/DonaldMurillo/gofastr-native/extension/capture/capturebind")
 }
+
 func (a app) IOSBlockEditorBinding() bool {
 	return slices.Contains(a.iosBindPackages(), "github.com/DonaldMurillo/gofastr-native/extension/blockeditor/blockeditorbind")
 }
+
 func (a app) IOSRTCBinding() bool {
 	return slices.Contains(a.iosBindPackages(), "github.com/DonaldMurillo/gofastr-native/extension/rtc/rtcbind")
 }

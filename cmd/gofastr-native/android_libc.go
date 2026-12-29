@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 	"golang.org/x/mod/modfile"
 )
 
@@ -36,10 +37,10 @@ func copyDirNoSymlinks(src, dst string, skipBuildDirs bool, symlinkErr string) e
 		if entry.Type()&os.ModeSymlink != 0 {
 			return fmt.Errorf("%s: %s", symlinkErr, relative)
 		}
-		if fileExists(destination) {
+		if projectfs.FileExists(destination) {
 			return nil
 		}
-		return copyFileOwnerOnly(source, destination)
+		return projectfs.CopyFileOwnerOnly(source, destination)
 	})
 }
 

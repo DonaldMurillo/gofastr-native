@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 )
 
 // The gomobile and gobind binaries every mobile and macOS build needs are
@@ -148,11 +150,11 @@ func bootstrapGomobile(r *runner, bin string) error {
 	}
 	return r.do("reuse gomobile and gobind from the tool cache ("+key[:12]+")", func() error {
 		for _, tool := range gomobileTools {
-			content, err := os.ReadFile(filepath.Join(cached, executableName(tool)))
+			content, err := os.ReadFile(filepath.Join(cached, projectfs.ExecutableName(tool)))
 			if err != nil {
 				return err
 			}
-			if _, err := writeFileIfChanged(filepath.Join(bin, executableName(tool)), content, 0o700); err != nil {
+			if _, err := projectfs.WriteFileIfChanged(filepath.Join(bin, projectfs.ExecutableName(tool)), content, 0o700); err != nil {
 				return err
 			}
 		}
@@ -162,7 +164,7 @@ func bootstrapGomobile(r *runner, bin string) error {
 
 func buildGomobileTools(r *runner, dir, suffix string) error {
 	for _, tool := range gomobileTools {
-		if err := buildGoTool(r, "build "+tool+" at the version go.mod pins"+suffix, filepath.Join(dir, executableName(tool)), "golang.org/x/mobile/cmd/"+tool); err != nil {
+		if err := buildGoTool(r, "build "+tool+" at the version go.mod pins"+suffix, filepath.Join(dir, projectfs.ExecutableName(tool)), "golang.org/x/mobile/cmd/"+tool); err != nil {
 			return gomobileHint(err)
 		}
 	}
@@ -196,7 +198,7 @@ func fillToolCache(r *runner, root, key string) error {
 // toolsPresent reports whether dir holds both tools as regular files.
 func toolsPresent(dir string) bool {
 	for _, tool := range gomobileTools {
-		info, err := os.Lstat(filepath.Join(dir, executableName(tool)))
+		info, err := os.Lstat(filepath.Join(dir, projectfs.ExecutableName(tool)))
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			return false
 		}

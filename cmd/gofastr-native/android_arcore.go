@@ -6,9 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 )
 
 const arcoreVersion = "1.57.0"
+
 const arcoreSHA256 = "df53bb8ea8e3a9f32e256b91909959d60b2e4c60d8fcc56b905b4c3e926f5c72"
 
 func prepareARCore(r *runner, a *app, dir, jniDir string) ([]string, error) {
@@ -19,7 +22,7 @@ func prepareARCore(r *runner, a *app, dir, jniDir string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if bytesSHA256(b) != arcoreSHA256 {
+		if projectfs.BytesSHA256(b) != arcoreSHA256 {
 			return fmt.Errorf("--arcore-aar must be the Google Maven ARCore %s AAR (SHA-256 %s)", arcoreVersion, arcoreSHA256)
 		}
 		if err := os.RemoveAll(root); err != nil {
@@ -83,7 +86,7 @@ func linkAndroidLibraryResources(r *runner, sdk androidSDK, a app, dir, manifest
 	if len(packages) > 0 {
 		link = append(link, "--extra-packages", strings.Join(packages, ":"))
 	}
-	if err := r.do("clear old generated R classes", func() error { return resetDir(root) }); err != nil {
+	if err := r.do("clear old generated R classes", func() error { return projectfs.ResetDir(root) }); err != nil {
 		return nil, "", err
 	}
 	if err := r.run("generate R classes for Android libraries", sdk.tool("aapt2"), link...); err != nil {

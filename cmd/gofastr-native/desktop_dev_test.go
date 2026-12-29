@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/devwatch"
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
@@ -105,7 +107,7 @@ func TestDevAndroidDeviceDryRun(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
 			}
-			target := firstNonEmpty(serial, "<phone-serial>")
+			target := cmdflags.FirstNonEmpty(serial, "<phone-serial>")
 			prefix, plan := "-s "+target+" ", planText(stdout)
 			wantDevSteps(t, plan, "on android-device", "device pinned for this session: "+target,
 				"sign the APK", filepath.Join("dist", "mobile", "android-device", "Starter.apk"),
@@ -157,7 +159,7 @@ func TestDevAndroidDeviceRejectsUnverifiedPhone(t *testing.T) {
 				s := devSession{ctx: r.ctx, out: r.out, platform: "android-emu", phone: true, device: serial, checkpoint: true}
 				check := func(stage string, err error) {
 					t.Helper()
-					if err == nil || !strings.Contains(err.Error(), "unverified") || errors.Is(err, errStopDev) {
+					if err == nil || !strings.Contains(err.Error(), "unverified") || errors.Is(err, devwatch.ErrStopDev) {
 						t.Errorf("%s: got %v", stage, err)
 					}
 				}
@@ -198,7 +200,7 @@ func TestDevAndroidDeviceStalledProbe(t *testing.T) {
 	defer stop()
 	r.ctx, r.env = ctx, []string{"FAKE_ADB_STALL_SERIAL=" + devUSB}
 	log = fakeADB(t, root, listing, ready, "Success\n", 0)
-	if err := s.installAndroid(ctx, r, "Notes.apk"); ctx.Err() != nil || err == nil || !strings.Contains(err.Error(), "unverified") || errors.Is(err, errStopDev) {
+	if err := s.installAndroid(ctx, r, "Notes.apk"); ctx.Err() != nil || err == nil || !strings.Contains(err.Error(), "unverified") || errors.Is(err, devwatch.ErrStopDev) {
 		t.Fatalf("expected probe timeout, got %v (caller %v)", err, ctx.Err())
 	}
 	if calls := readLog(t, log); !strings.Contains(calls, devicekit.EmulatorProbe) || strings.Contains(calls, "am start") || strings.Contains(calls, " install ") {
@@ -285,14 +287,14 @@ func TestDevAndroidDeviceScreenshotDoesNotTriggerReload(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		output = filepath.Join(dir, "shot.png")
 	}
-	set := watchSet{dirs: []string{dir}, files: []string{shot}, screenshot: output}
-	before := set.fingerprint()
+	set := devwatch.WatchSet{Dirs: []string{dir}, Files: []string{shot}, Screenshot: output}
+	before := set.Fingerprint()
 	mustWrite(t, shot, "png")
-	if !sameFingerprint(before, set.fingerprint()) {
+	if !devwatch.SameFingerprint(before, set.Fingerprint()) {
 		t.Fatal("screenshot triggered rebuild")
 	}
 	mustWrite(t, filepath.Join(dir, "Shot.png.txt"), "edit")
-	if sameFingerprint(before, set.fingerprint()) {
+	if devwatch.SameFingerprint(before, set.Fingerprint()) {
 		t.Fatal("sibling edit did not trigger rebuild")
 	}
 }
@@ -301,8 +303,8 @@ func TestDevAndroidDeviceScreenshotSymlinkedWatchRoot(t *testing.T) {
 	f := newEmbedFixture(t)
 	link := filepath.Join(t.TempDir(), "link")
 	must(t, os.Symlink(f.dir, link))
-	set := watchSet{dirs: []string{link}, screenshot: f.rel("phone.png")}
-	if got := set.isScreenshot(filepath.Join(link, "Phone.png")); got != (runtime.GOOS == "windows") {
+	set := devwatch.WatchSet{Dirs: []string{link}, Screenshot: f.rel("phone.png")}
+	if got := set.IsScreenshot(filepath.Join(link, "Phone.png")); got != (runtime.GOOS == "windows") {
 		t.Fatalf("case variant excluded = %t on %s", got, runtime.GOOS)
 	}
 	checkScreenshotReload(t, set, func() { f.write("app.go", "package embedprobe\n") })
@@ -315,36 +317,36 @@ func TestDevAndroidDeviceScreenshotLateEmbedParent(t *testing.T) {
 	f.write("static/phone.png", "asset")
 	f.screenshot = filepath.Join(shots, "nested", "phone.png")
 	set := f.set()
-	if set.covers(f.rel("static/nested/phone.png")) {
+	if set.Covers(f.rel("static/nested/phone.png")) {
 		t.Fatal("watch includes screenshot before parent exists")
 	}
 	checkScreenshotReload(t, set, func() { f.write("static/phone.png", "edited asset") })
 }
 
-func checkScreenshotReload(t *testing.T, set watchSet, edit func()) {
+func checkScreenshotReload(t *testing.T, set devwatch.WatchSet, edit func()) {
 	t.Helper()
 	var output bytes.Buffer
 	iterations, edited := 0, false
-	loop := devLoop{
-		now: time.Now, scan: set.fingerprint, out: &output,
-		build: func(context.Context) error {
+	loop := devwatch.DevLoop{
+		Now: time.Now, Scan: set.Fingerprint, Out: &output,
+		Build: func(context.Context) error {
 			iterations++
 			if iterations > 2 || (iterations == 2 && !edited) {
 				t.Fatalf("screenshot triggered iteration %d:\n%s", iterations, output.String())
 			}
-			testWriteFile(t, set.screenshot, bytes.Repeat([]byte("png"), iterations), 0o600)
+			testWriteFile(t, set.Screenshot, bytes.Repeat([]byte("png"), iterations), 0o600)
 			return nil
 		},
-		sleep: func(context.Context, time.Duration) error {
+		Sleep: func(context.Context, time.Duration) error {
 			if edited {
-				return errStopDev
+				return devwatch.ErrStopDev
 			}
 			edited = true
 			edit()
 			return nil
 		},
 	}
-	if err := loop.Run(t.Context()); !errors.Is(err, errStopDev) || iterations != 2 {
+	if err := loop.Run(t.Context()); !errors.Is(err, devwatch.ErrStopDev) || iterations != 2 {
 		t.Fatalf("err=%v iterations=%d\n%s", err, iterations, output.String())
 	}
 }
@@ -375,15 +377,15 @@ func TestDevAndroidDeviceScreenshotThroughDirectoryAlias(t *testing.T) {
 			}
 			f.screenshot = name
 			set := f.set()
-			if tc.watchAlias && !slices.Contains(set.dirs, alias) {
-				t.Fatalf("go list dropped alias: %v", set.dirs)
+			if tc.watchAlias && !slices.Contains(set.Dirs, alias) {
+				t.Fatalf("go list dropped alias: %v", set.Dirs)
 			}
 			var out bytes.Buffer
 			iterations, stop := 0, errors.New("watch test finished")
-			loop := &devLoop{
-				now: time.Now, scan: set.fingerprint, out: &out,
-				sleep: func(context.Context, time.Duration) error { return stop },
-				build: func(ctx context.Context) error {
+			loop := &devwatch.DevLoop{
+				Now: time.Now, Scan: set.Fingerprint, Out: &out,
+				Sleep: func(context.Context, time.Duration) error { return stop },
+				Build: func(ctx context.Context) error {
 					if iterations++; iterations > 1 {
 						t.Fatal("screenshot through alias triggered rebuild")
 					}
@@ -718,27 +720,31 @@ func (f *embedFixture) write(name, content string) {
 	f.t.Helper()
 	mustWrite(f.t, f.rel(name), content)
 }
+
 func (f *embedFixture) remove(name string) {
 	f.t.Helper()
 	must(f.t, os.Remove(f.rel(name)))
 }
+
 func (f *embedFixture) rel(name string) string { return filepath.Join(f.dir, filepath.FromSlash(name)) }
-func (f *embedFixture) set() watchSet {
+
+func (f *embedFixture) set() devwatch.WatchSet {
 	f.t.Helper()
 	return mustVal(computeWatchSet(&runner{ctx: context.Background(), out: &bytes.Buffer{}, dir: f.dir}, []watchQuery{{dir: f.dir, pattern: "."}}, f.exclude, f.screenshot))(f.t)
 }
-func (f *embedFixture) changes(set watchSet, step func()) string {
+
+func (f *embedFixture) changes(set devwatch.WatchSet, step func()) string {
 	f.t.Helper()
-	before := set.fingerprint()
+	before := set.Fingerprint()
 	step()
-	return strings.Join(changedPaths(before, set.fingerprint(), 20), " ")
+	return strings.Join(devwatch.ChangedPaths(before, set.Fingerprint(), 20), " ")
 }
 
 func TestWatchEmbedSeesAssetChangesWithoutARecompute(t *testing.T) {
 	f := newEmbedFixture(t)
 	set := f.set()
-	if len(set.embeds) != 3 {
-		t.Fatalf("embed trees: %+v", set.embeds)
+	if len(set.Embeds) != 3 {
+		t.Fatalf("embed trees: %+v", set.Embeds)
 	}
 	for _, c := range []struct {
 		name string
@@ -777,8 +783,8 @@ func TestWatchEmbedDoesNotFollowSymlinks(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	set := f.set()
-	for path := range set.fingerprint() {
-		if pathWithin(outside, path) || strings.Contains(path, "linked") || strings.HasSuffix(path, "link.txt") {
+	for path := range set.Fingerprint() {
+		if devwatch.PathWithin(outside, path) || strings.Contains(path, "linked") || strings.HasSuffix(path, "link.txt") {
 			t.Errorf("fingerprint followed symlink: %s", path)
 		}
 	}
@@ -793,17 +799,17 @@ func TestWatchEmbedDoesNotFollowSymlinks(t *testing.T) {
 func TestWatchEmbedRefreshKeepsAssetsAddedDuringTheBuild(t *testing.T) {
 	f := newEmbedFixture(t)
 	old := f.set()
-	base := old.fingerprint()
+	base := old.Fingerprint()
 	f.write("assets/during.txt", "added while building")
 	next := f.set()
-	if next.equal(old) {
+	if next.Equal(old) {
 		t.Fatal("refreshed set does not list new embedded file")
 	}
-	if changed := strings.Join(changedPaths(rebase(base, old, next), next.fingerprint(), 10), " "); !strings.Contains(changed, f.rel("assets/during.txt")) {
+	if changed := strings.Join(devwatch.ChangedPaths(devwatch.Rebase(base, old, next), next.Fingerprint(), 10), " "); !strings.Contains(changed, f.rel("assets/during.txt")) {
 		t.Fatalf("asset added during build absorbed: %q", changed)
 	}
-	base, again := next.fingerprint(), f.set()
-	if !again.equal(next) || !sameFingerprint(rebase(base, next, again), again.fingerprint()) {
+	base, again := next.Fingerprint(), f.set()
+	if !again.Equal(next) || !devwatch.SameFingerprint(devwatch.Rebase(base, next, again), again.Fingerprint()) {
 		t.Fatal("unchanged refresh read as change")
 	}
 }
@@ -811,11 +817,11 @@ func TestWatchEmbedRefreshKeepsAssetsAddedDuringTheBuild(t *testing.T) {
 func TestEmbedTreeCovers(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "pkg")
 	exclude := []string{filepath.Join(dir, "static", "out")}
-	glob, _ := newEmbedTree(dir, "assets/*.txt")
-	whole, _ := newEmbedTree(dir, "static")
-	all, _ := newEmbedTree(dir, "all:web")
+	glob, _ := devwatch.NewEmbedTree(dir, "assets/*.txt")
+	whole, _ := devwatch.NewEmbedTree(dir, "static")
+	all, _ := devwatch.NewEmbedTree(dir, "all:web")
 	for _, c := range []struct {
-		tree embedTree
+		tree devwatch.EmbedTree
 		path string
 		want bool
 	}{
@@ -824,12 +830,12 @@ func TestEmbedTreeCovers(t *testing.T) {
 		{whole, "static/out/app.apk", false}, {whole, "static/node_modules/x.js", false}, {whole, "static/c.css.swp", false},
 		{all, "web/.well-known/x", true}, {all, "web/_next/x.js", true}, {all, "web/a.swp", false}, {whole, "other/c.css", false},
 	} {
-		if got := c.tree.covers(filepath.Join(dir, filepath.FromSlash(c.path)), exclude); got != c.want {
-			t.Errorf("%s covers %s = %v, want %v", c.tree.pattern, c.path, got, c.want)
+		if got := c.tree.Covers(filepath.Join(dir, filepath.FromSlash(c.path)), exclude); got != c.want {
+			t.Errorf("%s covers %s = %v, want %v", c.tree.Pattern, c.path, got, c.want)
 		}
 	}
 	for _, bad := range []string{"", "all:", "../x", "a/../b", "/abs", "a/[", "./a"} {
-		if _, ok := newEmbedTree(dir, bad); ok {
+		if _, ok := devwatch.NewEmbedTree(dir, bad); ok {
 			t.Errorf("newEmbedTree accepted %q", bad)
 		}
 	}

@@ -1,12 +1,17 @@
 package main
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/androidcfg"
+)
 
 // iosPasskeysRPIDFlag accepts one or more --ios-passkeys-rp-id values, each
 // carrying a single domain or a comma-separated list of domains.
 type iosPasskeysRPIDFlag struct{ values []string }
 
 func (f *iosPasskeysRPIDFlag) String() string { return strings.Join(f.values, ",") }
+
 func (f *iosPasskeysRPIDFlag) Set(value string) error {
 	f.values = append(f.values, value)
 	return nil
@@ -20,7 +25,7 @@ func parseIOSPasskeysRPIDs(value string) ([]string, error) {
 }
 
 func parseIOSPasskeysRPIDValues(values []string) ([]string, error) {
-	return parsePasskeysRPIDValues("--ios-passkeys-rp-id", values, true)
+	return androidcfg.ParsePasskeysRPIDValues("--ios-passkeys-rp-id", values, true)
 }
 
 // IOSAssociatedDomains returns the deduplicated, deterministically ordered

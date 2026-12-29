@@ -21,6 +21,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/redact"
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
@@ -37,7 +40,7 @@ func findAndroidSDK(dry bool) (androidSDK, error) {
 	if s.root == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			for _, p := range []string{filepath.Join(os.Getenv("LOCALAPPDATA"), "Android", "Sdk"), filepath.Join(home, "Library", "Android", "sdk"), filepath.Join(home, "Android", "Sdk")} {
-				if isDir(p) {
+				if projectfs.IsDir(p) {
 					s.root = p
 					break
 				}
@@ -75,8 +78,8 @@ func findAndroidSDK(dry bool) (androidSDK, error) {
 		missing = append(missing, "the NDK (ndk;<version>)")
 		s.ndk = filepath.Join(s.root, "ndk", "<version>")
 	}
-	s.adb = filepath.Join(s.root, "platform-tools", executableName("adb"))
-	s.emulator = filepath.Join(s.root, "emulator", executableName("emulator"))
+	s.adb = filepath.Join(s.root, "platform-tools", projectfs.ExecutableName("adb"))
+	s.emulator = filepath.Join(s.root, "emulator", projectfs.ExecutableName("emulator"))
 	s.javac, s.keytool = jdkTool("javac"), jdkTool("keytool")
 	if s.javac == "" || s.keytool == "" {
 		missing = append(missing, "a JDK (javac and keytool on PATH or under $JAVA_HOME)")
@@ -99,20 +102,13 @@ func (s androidSDK) tool(name string) string {
 	return filepath.Join(s.buildTools, name)
 }
 
-func executableName(name string) string {
-	if runtime.GOOS == "windows" {
-		return name + ".exe"
-	}
-	return name
-}
-
 func buildAndroid(r *runner, a app, out string) (string, error) {
 	return buildAndroidProfile(r, a, out, debugOptions())
 }
 
 func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ string, err error) {
 	if o.release() {
-		defer redactOutput(r, secretValues(o.android.storePassEnv, o.android.keyPassEnv))(&err)
+		defer redactOutput(r, redact.SecretValues(o.android.storePassEnv, o.android.keyPassEnv))(&err)
 	}
 	if err := checkBindExports(r, a.PkgPath, a.Renderer, a.HostTemplate, "android"); err != nil {
 		return "", err
@@ -195,7 +191,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	if o.release() {
 		bindArgs = append(bindArgs, "-tags="+releaseTag)
 	}
-	if err := binder.run("bind the Go app as an Android library", filepath.Join(bin, executableName("gomobile")),
+	if err := binder.run("bind the Go app as an Android library", filepath.Join(bin, projectfs.ExecutableName("gomobile")),
 		append(bindArgs, append([]string{"-androidapi", strconv.Itoa(a.MinSDK), "-o", aar}, packages...)...)...); err != nil {
 		return "", err
 	}
@@ -334,13 +330,13 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		}
 	}
 	dex := filepath.Join(androidWork, "dex")
-	if err := r.do("clear old dex output", func() error { return resetDir(dex) }); err != nil {
+	if err := r.do("clear old dex output", func() error { return projectfs.ResetDir(dex) }); err != nil {
 		return "", err
 	}
 	d8Args := append(append(append([]string{"--release", "--min-api", strconv.Itoa(a.MinSDK), "--lib", sdk.androidJar, "--output", dex}, classFiles...), classesJar), libraryJars...)
 	if runtime.GOOS == "windows" && !r.dryRun {
 		argsFile := filepath.Join(androidWork, "d8.args")
-		if err := writeOwnerOnly(argsFile, []byte(strings.Join(d8Args, "\n")+"\n")); err != nil {
+		if err := projectfs.WriteOwnerOnly(argsFile, []byte(strings.Join(d8Args, "\n")+"\n")); err != nil {
 			return "", err
 		}
 		d8Args = []string{"@" + argsFile}
@@ -508,7 +504,7 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 	}
 	if phone {
 		if r.dryRun {
-			return firstNonEmpty(want, "<phone-serial>"), nil
+			return cmdflags.FirstNonEmpty(want, "<phone-serial>"), nil
 		}
 		devices := parseADBDeviceStates(listing)
 		markVirtualDevices(devices, want, sdk.adb, r.adbProbe)
@@ -646,7 +642,7 @@ func parseADBDevices(out string) []string {
 
 func debugKeystore(r *runner, sdk androidSDK, work string, phone bool) (string, error) {
 	if home, err := os.UserHomeDir(); err == nil {
-		if p := filepath.Join(home, ".android", "debug.keystore"); fileExists(p) {
+		if p := filepath.Join(home, ".android", "debug.keystore"); projectfs.FileExists(p) {
 			return p, nil
 		}
 	}
@@ -852,7 +848,7 @@ func highestPlatform(dir string) int {
 	}
 	best := 0
 	for _, e := range entries {
-		if n, err := strconv.Atoi(strings.TrimPrefix(e.Name(), "android-")); err == nil && n > best && fileExists(filepath.Join(dir, e.Name(), "android.jar")) {
+		if n, err := strconv.Atoi(strings.TrimPrefix(e.Name(), "android-")); err == nil && n > best && projectfs.FileExists(filepath.Join(dir, e.Name(), "android.jar")) {
 			best = n
 		}
 	}
@@ -865,9 +861,9 @@ func d8KotlinMetadataNote(line string) bool {
 }
 
 func jdkTool(name string) string {
-	name = executableName(name)
+	name = projectfs.ExecutableName(name)
 	if jh := os.Getenv("JAVA_HOME"); jh != "" {
-		if p := filepath.Join(jh, "bin", name); fileExists(p) {
+		if p := filepath.Join(jh, "bin", name); projectfs.FileExists(p) {
 			return p
 		}
 	}
@@ -883,9 +879,6 @@ func firstEnv(keys ...string) string {
 	}
 	return ""
 }
-
-func isDir(p string) bool      { st, err := os.Stat(p); return err == nil && st.IsDir() }
-func fileExists(p string) bool { st, err := os.Stat(p); return err == nil && !st.IsDir() }
 
 // linknameExempt lists packages that must reach into the standard library
 // with //go:linkname on Android. github.com/wlynxg/anet, which pion's

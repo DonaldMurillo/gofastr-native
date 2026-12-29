@@ -8,6 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 )
 
 const initUsage = `Usage:
@@ -35,11 +38,11 @@ go tool. It never writes into an existing directory.
 // initCommand is the hook for "gofastr-native init". It parses its own
 // flags, like extensionCommand, so it never sees build flags.
 func initCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if isHelpArg(args) {
+	if cmdflags.IsHelpArg(args) {
 		fmt.Fprint(stdout, initUsage)
 		return 0
 	}
-	fs := newCmdFlagSet("init", initUsage, stderr)
+	fs := cmdflags.NewCmdFlagSet("init", initUsage, stderr)
 	var req initRequest
 	fs.StringVar(&req.out, "out", "", "new directory")
 	fs.StringVar(&req.module, "module", "", "module path")
@@ -48,7 +51,7 @@ func initCommand(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	fs.StringVar(&req.name, "name", "", "home-screen name")
 	fs.StringVar(&req.native, "native", "", "gofastr-native checkout or version")
 	dry := fs.Bool("dry-run", false, "print the plan only")
-	if code, done := parseCmdFlags(fs, args, stderr, true); done {
+	if code, done := cmdflags.ParseCmdFlags(fs, args, stderr, true); done {
 		return code
 	}
 	r := &runner{ctx: ctx, out: stdout, dryRun: *dry}
@@ -132,7 +135,7 @@ func newOutputDir(out string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("--out parent must already exist: %w", err)
 	}
-	if !isDir(parent) {
+	if !projectfs.IsDir(parent) {
 		return "", fmt.Errorf("--out parent %s is not a directory", parent)
 	}
 	dir := filepath.Join(parent, filepath.Base(abs))

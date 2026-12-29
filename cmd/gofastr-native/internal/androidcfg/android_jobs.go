@@ -1,4 +1,4 @@
-package main
+package androidcfg
 
 import (
 	"crypto/sha256"
@@ -9,12 +9,12 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/jobs"
 )
 
-type androidJobDeclaration struct {
+type AndroidJobDeclaration struct {
 	Name jobs.Name
 	ID   int
 }
 
-func parseAndroidBackgroundJobs(value string) ([]androidJobDeclaration, error) {
+func ParseAndroidBackgroundJobs(value string) ([]AndroidJobDeclaration, error) {
 	if value == "" {
 		return nil, nil
 	}
@@ -23,7 +23,7 @@ func parseAndroidBackgroundJobs(value string) ([]androidJobDeclaration, error) {
 	if len(names) > maxJobs {
 		return nil, fmt.Errorf("--android-background-jobs accepts up to %d names", maxJobs)
 	}
-	var declarations []androidJobDeclaration
+	var declarations []AndroidJobDeclaration
 	owners := make(map[int]jobs.Name, len(names))
 	for _, part := range names {
 		name := jobs.Name(strings.TrimSpace(part))
@@ -41,7 +41,7 @@ func parseAndroidBackgroundJobs(value string) ([]androidJobDeclaration, error) {
 			return nil, fmt.Errorf("--android-background-jobs: %q and %q have the same Android job ID", previous, name)
 		}
 		owners[id] = name
-		declarations = append(declarations, androidJobDeclaration{Name: name, ID: id})
+		declarations = append(declarations, AndroidJobDeclaration{Name: name, ID: id})
 	}
 	return declarations, nil
 }

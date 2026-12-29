@@ -19,6 +19,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/inspectcmd"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/provision"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/redact"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/report"
 	"github.com/DonaldMurillo/gofastr-native/internal/buildhistory"
 )
 
@@ -57,7 +62,7 @@ func TestReleaseValidationMatrix(t *testing.T) {
 	keystore := filepath.Join(t.TempDir(), "upload.jks")
 	mustWrite(t, keystore, "not read in dry run")
 	t.Setenv("GOFASTR_TEST_STORE_PASS", "unused-password")
-	t.Setenv(bundletoolEnv, "")
+	t.Setenv(report.BundletoolEnv, "")
 	android := []string{"build", "--platform", "android", "--pkg", nativePkg, "--renderer", "native", "--dry-run"}
 	signing := []string{"--profile", "release", "--build-number", "3", "--keystore", keystore, "--key-alias", "upload", "--keystore-pass-env", "GOFASTR_TEST_STORE_PASS"}
 	ios := []string{"build", "--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run"}
@@ -144,7 +149,7 @@ func TestAndroidReleaseDryRunKeepsSecretsOut(t *testing.T) {
 	}
 	assertContainsAll(t, "release plan", plan, "-storepass:env GOFASTR_TEST_PASS", "--ks-pass env:GOFASTR_TEST_PASS --key-pass env:GOFASTR_TEST_KEY_PASS",
 		"NOT CHECKED: signing secret presence", "bind -target=android/amd64 -ldflags=-s -w -extldflags=-Wl,-z,max-page-size=16384 -trimpath",
-		"-tags=gofastr_release", "--version-code 42", "zipalign -c -P 16 -v 4", "apksigner verify --print-certs -Werr", "aapt2 dump badging", reportName, "install -r")
+		"-tags=gofastr_release", "--version-code 42", "zipalign -c -P 16 -v 4", "apksigner verify --print-certs -Werr", "aapt2 dump badging", report.ReportName, "install -r")
 	assertNotContainsAny(t, "release plan", plan, "android/arm64", "debug.keystore", "androiddebugkey")
 	if strings.Index(plan, "-storepass:env") > strings.Index(plan, "gomobile bind") {
 		t.Error("key preflight runs after gomobile bind")
@@ -153,7 +158,7 @@ func TestAndroidReleaseDryRunKeepsSecretsOut(t *testing.T) {
 
 func TestAndroidBundleDryRunPlan(t *testing.T) {
 	t.Setenv("GOFASTR_TEST_PASS", "unused-password")
-	t.Setenv(bundletoolEnv, filepath.Join(t.TempDir(), "bundletool.jar"))
+	t.Setenv(report.BundletoolEnv, filepath.Join(t.TempDir(), "bundletool.jar"))
 	out := t.TempDir()
 	stdout, _ := assertCLI(t, 0, "", "build", "--platform", "android", "--pkg", nativePkg, "--renderer", "native",
 		"--profile", "release", "--build-number", "5", "--package", "apk,aab", "--out", out,
@@ -174,14 +179,14 @@ func TestDebugProfileKeepsTodaysAndroidPlan(t *testing.T) {
 	plan := planText(stdout)
 	assertContainsAll(t, "debug plan", plan, "bind -target=android/arm64,android/amd64 -ldflags=-extldflags=-Wl,-z,max-page-size=16384 -androidapi 24",
 		"zipalign -p -f 4", "--ks-pass pass:android", "androiddebugkey", "--version-code 1 ")
-	assertNotContainsAny(t, "debug plan", plan, "-trimpath", "-s -w", reportName, "verify --print-certs")
+	assertNotContainsAny(t, "debug plan", plan, "-trimpath", "-s -w", report.ReportName, "verify --print-certs")
 }
 
 func TestDefaultReleaseOutputIsSeparate(t *testing.T) {
 	a := notesApp(t)
 	f := addReleaseFlagsForTest(t, "--profile", "release", "--build-number", "9", "--keystore", "k.jks", "--key-alias", "upload", "--keystore-pass-env", "X_PASS")
 	_, dir, err := f.resolve(releaseContext{sub: "build", platform: "android-emu", dryRun: true}, &a)
-	if err != nil || filepath.Base(dir) != "android-emu-release" || a.VersionCode != 9 || a.Build != "9" || a.Debuggable || a.Profile != profileRelease {
+	if err != nil || filepath.Base(dir) != "android-emu-release" || a.VersionCode != 9 || a.Build != "9" || a.Debuggable || a.Profile != report.ProfileRelease {
 		t.Fatalf("release resolve: dir=%s a=%+v err=%v", dir, a, err)
 	}
 	a = notesApp(t)
@@ -239,7 +244,7 @@ func TestGomobileFlagsPerProfile(t *testing.T) {
 
 func TestInsideAndDebugKeystore(t *testing.T) {
 	dir := t.TempDir()
-	if !inside(dir, filepath.Join(dir, "a", "k.jks")) || !inside(dir, dir) || inside(dir, filepath.Join(filepath.Dir(dir), "other.jks")) {
+	if !projectfs.Inside(dir, filepath.Join(dir, "a", "k.jks")) || !projectfs.Inside(dir, dir) || projectfs.Inside(dir, filepath.Join(filepath.Dir(dir), "other.jks")) {
 		t.Fatal("inside")
 	}
 	if home, err := os.UserHomeDir(); err == nil && !isDebugKeystore(filepath.Join(home, ".android", "debug.keystore")) {
@@ -250,7 +255,7 @@ func TestInsideAndDebugKeystore(t *testing.T) {
 func redactAll(t *testing.T, secrets []string, chunks ...string) string {
 	t.Helper()
 	var b bytes.Buffer
-	w := newRedactWriter(&b, secrets)
+	w := redact.NewRedactWriter(&b, secrets)
 	for _, c := range chunks {
 		if n, err := w.Write([]byte(c)); err != nil || n != len(c) {
 			t.Fatalf("Write(%q) = %d, %v", c, n, err)
@@ -325,14 +330,14 @@ func TestRedactWriterShortSecrets(t *testing.T) {
 	t.Setenv("GOFASTR_TEST_SHORT", "abc")
 	t.Setenv("GOFASTR_TEST_ONE", "z")
 	t.Setenv("GOFASTR_TEST_EMPTY", "")
-	if got := secretValues("GOFASTR_TEST_SHORT", "GOFASTR_TEST_ONE", "GOFASTR_TEST_EMPTY", "GOFASTR_TEST_SHORT"); strings.Join(got, ",") != "abc,z" {
+	if got := redact.SecretValues("GOFASTR_TEST_SHORT", "GOFASTR_TEST_ONE", "GOFASTR_TEST_EMPTY", "GOFASTR_TEST_SHORT"); strings.Join(got, ",") != "abc,z" {
 		t.Fatalf("secretValues = %q", got)
 	}
 }
 
 func TestRedactWriterHoldsOnlyAPossibleSecret(t *testing.T) {
 	var b bytes.Buffer
-	w := newRedactWriter(&b, []string{"hunter22"})
+	w := redact.NewRedactWriter(&b, []string{"hunter22"})
 	_, _ = w.Write([]byte("progress 50%\n"))
 	if b.String() != "progress 50%\n" {
 		t.Fatalf("plain output held: %q", b.String())
@@ -342,8 +347,8 @@ func TestRedactWriterHoldsOnlyAPossibleSecret(t *testing.T) {
 		t.Fatalf("held %q", b.String())
 	}
 	_, _ = w.Write([]byte(strings.Repeat("x", 1<<16)))
-	if len(w.buf) >= 2*len("hunter22") {
-		t.Fatalf("buffer kept %d bytes", len(w.buf))
+	if len(w.Buf) >= 2*len("hunter22") {
+		t.Fatalf("buffer kept %d bytes", len(w.Buf))
 	}
 	if err := w.Flush(); err != nil || !strings.HasSuffix(b.String(), "pass: hunt"+strings.Repeat("x", 1<<16)) {
 		t.Fatalf("flush: %v", err)
@@ -352,7 +357,7 @@ func TestRedactWriterHoldsOnlyAPossibleSecret(t *testing.T) {
 
 func TestRedactWriterConcurrentWriters(t *testing.T) {
 	var b bytes.Buffer
-	w := newRedactWriter(&b, []string{"hunter22"})
+	w := redact.NewRedactWriter(&b, []string{"hunter22"})
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Add(1)
@@ -375,10 +380,10 @@ func (f failWriter) Write([]byte) (int, error) { return 0, f.err }
 
 func TestRedactWriterPropagatesWriteAndFlushErrors(t *testing.T) {
 	boom := errors.New("disk full")
-	if _, err := newRedactWriter(failWriter{boom}, []string{"hunter22"}).Write([]byte("plain\n")); !errors.Is(err, boom) {
+	if _, err := redact.NewRedactWriter(failWriter{boom}, []string{"hunter22"}).Write([]byte("plain\n")); !errors.Is(err, boom) {
 		t.Fatalf("write error %v", err)
 	}
-	w := newRedactWriter(failWriter{boom}, []string{"hunter22"})
+	w := redact.NewRedactWriter(failWriter{boom}, []string{"hunter22"})
 	if _, err := w.Write([]byte("hunt")); err != nil {
 		t.Fatalf("held prefix wrote early: %v", err)
 	}
@@ -389,11 +394,11 @@ func TestRedactWriterPropagatesWriteAndFlushErrors(t *testing.T) {
 
 func TestRedactError(t *testing.T) {
 	secrets := []string{"hunter22"}
-	if redactError(os.ErrNotExist, secrets) != os.ErrNotExist || redactError(nil, secrets) != nil {
+	if redact.RedactError(os.ErrNotExist, secrets) != os.ErrNotExist || redact.RedactError(nil, secrets) != nil {
 		t.Fatal("unrelated/nil error changed")
 	}
-	err := redactError(fmt.Errorf("keytool said hunter22: %w", context.Canceled), secrets)
-	var target *redactedError
+	err := redact.RedactError(fmt.Errorf("keytool said hunter22: %w", context.Canceled), secrets)
+	var target *redact.RedactedError
 	if strings.Contains(err.Error(), "hunter22") || !strings.Contains(err.Error(), "keytool said [redacted]") || !errors.Is(err, context.Canceled) || errors.Unwrap(err) != nil || !errors.As(err, &target) || target.Error() != err.Error() {
 		t.Fatalf("redacted error: %v", err)
 	}
@@ -439,7 +444,7 @@ func TestBuildAndroidReleaseRestoresOutputOnFailure(t *testing.T) {
 	t.Setenv("GOFASTR_TEST_FAIL_PASS", "pw")
 	var b bytes.Buffer
 	r := &runner{ctx: context.Background(), out: &b}
-	o := releaseOptions{profile: profileRelease, buildNumber: 2, apk: true, android: androidSigning{storePassEnv: "GOFASTR_TEST_FAIL_PASS", keyPassEnv: "GOFASTR_TEST_FAIL_PASS"}}
+	o := releaseOptions{profile: report.ProfileRelease, buildNumber: 2, apk: true, android: androidSigning{storePassEnv: "GOFASTR_TEST_FAIL_PASS", keyPassEnv: "GOFASTR_TEST_FAIL_PASS"}}
 	if _, err := buildAndroidProfile(r, app{}, t.TempDir(), o); err == nil || r.out != io.Writer(&b) {
 		t.Fatalf("release failed check: err=%v restored=%v", err, r.out == io.Writer(&b))
 	}
@@ -451,11 +456,11 @@ func TestBuildAndroidReleaseRestoresOutputOnFailure(t *testing.T) {
 func TestReleaseInputContainment(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"key.jks", ".keys/upload.jks", "..keys/upload.jks"} {
-		if !inside(dir, filepath.Join(dir, filepath.FromSlash(name))) {
+		if !projectfs.Inside(dir, filepath.Join(dir, filepath.FromSlash(name))) {
 			t.Errorf("inside failed for %s", name)
 		}
 	}
-	if inside(dir, filepath.Join(filepath.Dir(dir), "outside.jks")) {
+	if projectfs.Inside(dir, filepath.Join(filepath.Dir(dir), "outside.jks")) {
 		t.Fatal("outside classified as inside")
 	}
 }
@@ -469,7 +474,7 @@ func TestReleaseInputContainmentResolvesLinks(t *testing.T) {
 	if err := os.Symlink(key, link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if !inside(out, link) {
+	if !projectfs.Inside(out, link) {
 		t.Fatal("linked input inside output allowed")
 	}
 }
@@ -498,7 +503,7 @@ func TestReleaseInputContainmentWithMissingPathsAndAliases(t *testing.T) {
 		{"missing outside via alias", out, filepath.Join(alias, "other", "key.jks"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := inside(tc.dir, tc.input); got != tc.want {
+			if got := projectfs.Inside(tc.dir, tc.input); got != tc.want {
 				t.Fatalf("inside(%q, %q) = %v, want %v", tc.dir, tc.input, got, tc.want)
 			}
 		})
@@ -506,6 +511,7 @@ func TestReleaseInputContainmentWithMissingPathsAndAliases(t *testing.T) {
 }
 
 var toolEnv = []string{"go1.27.4", "darwin", "arm64", "", "", "1"}
+
 var toolModules = []string{
 	"golang.org/x/mobile\tv0.0.0-20261011034528-197770444867\th1:mobile=\tfalse",
 	"golang.org/x/tools\tv0.53.0\th1:tools=\tfalse",
@@ -575,7 +581,7 @@ func TestBootstrapGomobileReusesCachedTools(t *testing.T) {
 	if err := bootstrapGomobile(r, bin); err != nil || *builds != 2 || !toolsPresent(filepath.Join(root, key)) || !strings.Contains(r.env[len(r.env)-1], "PATH="+bin) {
 		t.Fatalf("first bootstrap: err=%v builds=%d", err, *builds)
 	}
-	gomobile := filepath.Join(bin, executableName("gomobile"))
+	gomobile := filepath.Join(bin, projectfs.ExecutableName("gomobile"))
 	if got := mustReadStr(t, gomobile); got != "v1 gomobile" {
 		t.Fatalf("bin gomobile = %q", got)
 	}
@@ -654,20 +660,20 @@ func TestGomobileToolKeyForThisModule(t *testing.T) {
 
 func TestWriteFileIfChangedKeepsUnchangedFiles(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "App.swift")
-	if changed, err := writeFileIfChanged(p, []byte("struct App {}\n"), 0o600); err != nil || !changed {
+	if changed, err := projectfs.WriteFileIfChanged(p, []byte("struct App {}\n"), 0o600); err != nil || !changed {
 		t.Fatalf("first: %v %v", changed, err)
 	}
 	old := backdate(t, p)
-	if changed, err := writeFileIfChanged(p, []byte("struct App {}\n"), 0o600); err != nil || changed || !modTime(t, p).Equal(old) {
+	if changed, err := projectfs.WriteFileIfChanged(p, []byte("struct App {}\n"), 0o600); err != nil || changed || !modTime(t, p).Equal(old) {
 		t.Fatalf("identical: %v %v", changed, err)
 	}
-	if changed, err := writeFileIfChanged(p, []byte("struct App { var x = 1 }\n"), 0o600); err != nil || !changed || !modTime(t, p).After(old) {
+	if changed, err := projectfs.WriteFileIfChanged(p, []byte("struct App { var x = 1 }\n"), 0o600); err != nil || !changed || !modTime(t, p).After(old) {
 		t.Fatalf("changed: %v %v", changed, err)
 	}
 	if content := mustReadStr(t, p); content != "struct App { var x = 1 }\n" {
 		t.Fatalf("content = %q", content)
 	}
-	if changed, err := writeFileIfChanged(p, []byte("struct App { var y = 1 }\n"), 0o600); err != nil || !changed {
+	if changed, err := projectfs.WriteFileIfChanged(p, []byte("struct App { var y = 1 }\n"), 0o600); err != nil || !changed {
 		t.Fatalf("same-size: %v %v", changed, err)
 	}
 }
@@ -680,7 +686,7 @@ func TestWriteOwnerOnlyNarrowsModeWithoutRewriting(t *testing.T) {
 	testWriteFile(t, p, []byte("<plist/>"), 0o644)
 	must(t, os.Chmod(p, 0o644))
 	old := backdate(t, p)
-	must(t, writeOwnerOnly(p, []byte("<plist/>")))
+	must(t, projectfs.WriteOwnerOnly(p, []byte("<plist/>")))
 	if info := mustVal(os.Stat(p))(t); info.Mode().Perm() != 0o600 || !info.ModTime().Equal(old) {
 		t.Fatalf("stat: %v", info)
 	}
@@ -697,7 +703,7 @@ func TestPruneGeneratedRemovesOnlyStaleFiles(t *testing.T) {
 	keptTime := backdate(t, kept[0])
 	stale := []string{w("renderer/Removed.swift"), w("renderer/old/Gone.java"), w("extension-1/Adapter.java")}
 	outside := w("Info.plist")
-	removed, err := pruneGenerated([]string{filepath.Join(dir, "renderer"), filepath.Join(dir, "extension-1"), filepath.Join(dir, "missing")}, kept)
+	removed, err := projectfs.PruneGenerated([]string{filepath.Join(dir, "renderer"), filepath.Join(dir, "extension-1"), filepath.Join(dir, "missing")}, kept)
 	want := slices.Clone(stale)
 	slices.Sort(want)
 	if err != nil || !slices.Equal(removed, want) || !modTime(t, kept[0]).Equal(keptTime) {
@@ -817,7 +823,7 @@ func TestDebugTraceBindFlags(t *testing.T) {
 }
 
 func TestReleaseBuildTagExcludesDiagnosticExports(t *testing.T) {
-	t.Setenv("GOFLAGS", "-tags="+debugTraceTag+","+inspectTag)
+	t.Setenv("GOFLAGS", "-tags="+debugTraceTag+","+inspectcmd.InspectTag)
 	files := string(mustVal(exec.Command("go", "list", "-f", `{{join .GoFiles "\n"}}`, "-tags="+releaseTag, "../../examples/gallery/gallerynative").CombinedOutput())(t))
 	if !strings.Contains(files, "debugtrace_off.go") || strings.Contains(files, "debugtrace_on.go") || strings.Contains(files, "inspect_on.go") {
 		t.Fatalf("release files: %s", files)
@@ -850,7 +856,7 @@ func TestCombinedOutputBytesIncludesStderr(t *testing.T) {
 		t.Skip("no sh")
 	}
 	got, err := (&runner{ctx: context.Background(), out: io.Discard}).combinedOutputBytes("report on stderr", "sh", "-c", "echo Identifier=x; echo TeamIdentifier=ABCDE12345 >&2")
-	if err != nil || signatureTeam(string(got)) != "ABCDE12345" || !strings.HasPrefix(string(got), "Identifier=x\n") {
+	if err != nil || provision.SignatureTeam(string(got)) != "ABCDE12345" || !strings.HasPrefix(string(got), "Identifier=x\n") {
 		t.Fatalf("got=%q err=%v", got, err)
 	}
 	if got, err := (&runner{ctx: context.Background(), out: io.Discard, dryRun: true}).combinedOutputBytes("dry", "false"); err != nil || got != nil {

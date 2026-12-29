@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/inspectcmd"
 	"github.com/DonaldMurillo/gofastr-native/device/contacts"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -772,7 +773,7 @@ func TestAndroidClipboardWiring(t *testing.T) {
 		}
 	}
 	wantOps := []string{sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles}
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		if p.Name == "android" && !slices.Equal(p.Operations[string(nativeui.CapabilityClipboard)], wantOps) {
 			t.Fatalf("android clipboard ops = %v, want %v", p.Operations[string(nativeui.CapabilityClipboard)], wantOps)
 		}

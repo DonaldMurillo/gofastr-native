@@ -24,6 +24,10 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/inspectcmd"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/sharecmd"
 )
 
 const usage = `gofastr-native builds a GoFastr app into a phone app and runs it.
@@ -206,7 +210,7 @@ func stopSignals() []os.Signal {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || isHelpArg(args) {
+	if len(args) == 0 || cmdflags.IsHelpArg(args) {
 		fmt.Fprint(stdout, usage)
 		return 0
 	}
@@ -221,11 +225,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		"extension": extensionCommand, "plugin": pluginCommand, "init": initCommand,
 		"push-libraries": pushLibrariesCommand, "kotlin-toolchain": kotlinToolchainCommand,
 		"play-billing-libraries": playBillingLibrariesCommand,
-		"preview":                previewCommand, "inspect": inspectCommand, "share": shareCommand,
+		"preview":                previewCommand, "inspect": inspectcmd.Run, "share": sharecmd.Run,
 	}[sub]; ok {
 		return fn(ctx, rest, stdout, stderr)
 	}
-	fs := newCmdFlagSet(sub, usage, stderr)
+	fs := cmdflags.NewCmdFlagSet(sub, usage, stderr)
 	f, rel := registerBuildFlags(fs), addReleaseFlags(fs)
 	if err := fs.Parse(rest); err != nil {
 		return 2

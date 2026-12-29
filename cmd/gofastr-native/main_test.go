@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 	hostios "github.com/DonaldMurillo/gofastr-native/mobilehost/ios"
 	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
@@ -165,7 +166,7 @@ func gobindPackageOut(t *testing.T, packages ...string) string {
 	t.Helper()
 	root := mustVal(sharedTestCacheRoot())(t)
 	gobindBinOnce.Do(func() {
-		bin := filepath.Join(root, executableName("gobind"))
+		bin := filepath.Join(root, projectfs.ExecutableName("gobind"))
 		out, err := exec.Command("go", "build", "-o", bin, "golang.org/x/mobile/cmd/gobind").CombinedOutput()
 		gobindBinPath, gobindBinOut, gobindBinErr = bin, out, err
 	})
@@ -352,7 +353,7 @@ func TestUnpackAARAndAddToAPK(t *testing.T) {
 		t.Fatalf("unpacked %v", rel)
 	}
 	for _, p := range []string{filepath.Join(dir, "escape.so"), filepath.Join(dir, "sub", "escape.so"), filepath.Join(dir, "e.so")} {
-		if fileExists(p) {
+		if projectfs.FileExists(p) {
 			t.Fatalf("escaped entry: %s", p)
 		}
 	}

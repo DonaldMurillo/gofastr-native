@@ -8,6 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/androidcfg"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/report"
 )
 
 // buildFlags is the one parser for the flags doctor, build, run, and dev
@@ -148,7 +152,7 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 	fail := func(msg string) int { fmt.Fprintln(stderr, msg); return 2 }
 	failf := func(format string, a ...any) int { fmt.Fprintf(stderr, format+"\n", a...); return 2 }
 	f.phone = *f.platform == "android-device"
-	*f.platform = normalizePlatform(*f.platform)
+	*f.platform = report.NormalizePlatform(*f.platform)
 	p, r := *f.platform, *f.renderer
 	isIOS := p == "ios-sim" || p == "ios-device"
 	if (*f.existingApp != "" || *f.require != "") && (sub != "doctor" || p != "ios-device") {
@@ -203,11 +207,11 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 	case p != "ios-sim" && p != "android-emu" && p != "ios-device":
 		return fail("--platform must be ios-sim, android-emu (or android), android-device, ios-device, macos, windows, or linux")
 	}
-	if err := firstCheckErr(
-		checkRule{*f.pkg == "", "--pkg is required (for this module: --pkg ./examples/notes/notesmobile)"},
-		checkRule{r != "webview" && r != "native" && r != "gpu", "--renderer must be webview, native or gpu"},
-		checkRule{r == "gpu" && !desktopPlatform(p), "--renderer gpu is for --platform macos, windows and linux"},
-		checkRule{r == "native" && *f.hostTemplate != "", "--renderer native cannot use --host-template"},
+	if err := cmdflags.FirstCheckErr(
+		cmdflags.CheckRule{Bad: *f.pkg == "", Msg: "--pkg is required (for this module: --pkg ./examples/notes/notesmobile)"},
+		cmdflags.CheckRule{Bad: r != "webview" && r != "native" && r != "gpu", Msg: "--renderer must be webview, native or gpu"},
+		cmdflags.CheckRule{Bad: r == "gpu" && !desktopPlatform(p), Msg: "--renderer gpu is for --platform macos, windows and linux"},
+		cmdflags.CheckRule{Bad: r == "native" && *f.hostTemplate != "", Msg: "--renderer native cannot use --host-template"},
 	); err != nil {
 		return fail(err.Error())
 	}
@@ -223,7 +227,7 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 	if *f.appLinkHosts != "" && (r != "native" || (p != "android-emu" && !isIOS)) {
 		return fail("--app-link-hosts requires an iOS or Android --platform and --renderer native")
 	}
-	if _, err := parseAppLinkHosts(*f.appLinkHosts); err != nil {
+	if _, err := androidcfg.ParseAppLinkHosts(*f.appLinkHosts); err != nil {
 		return fail(err.Error())
 	}
 	if *f.oauthRedirect != "" && (p != "android-emu" || r != "native") {
@@ -239,7 +243,7 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		if strings.TrimSpace(*f.passkeysRPID) == "" {
 			return fail("--android-passkeys-rp-id expects one or more lowercase registrable domains")
 		}
-		if _, err := parseAndroidPasskeysRPIDs(*f.passkeysRPID); err != nil {
+		if _, err := androidcfg.ParseAndroidPasskeysRPIDs(*f.passkeysRPID); err != nil {
 			return fail(err.Error())
 		}
 	}
@@ -341,13 +345,13 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 		return fail(2, err)
 	}
 	a.URLScheme = *f.urlScheme
-	a.AppLinkHosts, _ = parseAppLinkHosts(*f.appLinkHosts)
+	a.AppLinkHosts, _ = androidcfg.ParseAppLinkHosts(*f.appLinkHosts)
 	a.OAuthRedirect, _ = parseAndroidOAuthRedirect(*f.oauthRedirect, a.URLScheme)
-	a.AndroidPasskeysRPIDs, _ = parseAndroidPasskeysRPIDs(*f.passkeysRPID)
+	a.AndroidPasskeysRPIDs, _ = androidcfg.ParseAndroidPasskeysRPIDs(*f.passkeysRPID)
 	a.IOSPasskeysRPIDs, _ = parseIOSPasskeysRPIDValues(f.iosPasskeysRPID.values)
 	a.ReceiveShares, a.SecureStorage, a.Widgets = *f.receiveShares, *f.secureStorage, *f.widgets
 	a.NetworkStatus, a.SignInWithApple, a.BackgroundRefresh, a.Push = *f.networkStatus, *f.signInWithApple, *f.backgroundRefresh, *f.push
-	if a.AndroidBackgroundJobs, err = parseAndroidBackgroundJobs(*f.androidJobNames); err != nil {
+	if a.AndroidBackgroundJobs, err = androidcfg.ParseAndroidBackgroundJobs(*f.androidJobNames); err != nil {
 		return fail(2, err)
 	}
 	a.BiometricUsage, a.AppGroup = strings.TrimSpace(*f.biometricUsage), *f.appGroup

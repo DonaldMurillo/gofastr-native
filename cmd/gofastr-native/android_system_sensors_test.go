@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/androidcfg"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/inspectcmd"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 )
 
@@ -894,7 +896,7 @@ func TestAndroidKeepAwakeWiring(t *testing.T) {
 		{"private void apply(Frame f,", "private void ack", []string{`services.run(service,admittedAction,f==current?f:null,scope,`}, nil},
 	})
 	assertContainsAll(t, "Services.java", readAndroidSource(t, "Services.java"), `host.keepAwake.perform(scope,request.getJSONObject("keepAwake"))`)
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		sup, ops := p.Caps["keep-awake/v1"] == "available", p.Operations["keep-awake/v1"]
 		if p.Renderer == "android" || p.Name == "win32" || p.Name == "windows-gpu" {
 			if !sup || len(ops) != 1 || ops[0] != keepawake.Set {
@@ -950,7 +952,7 @@ func TestAndroidNamedBackgroundJobsManifestAndHost(t *testing.T) {
 	assertNotContainsAny(t, "default manifest", string(renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", a)), "NamedBackgroundService")
 	assertNotContainsAny(t, "default activity", string(renderAndroidTemplate(t, "templates/android/NativeActivity.java.tmpl", a)), "backgroundJobIDs()")
 	var err error
-	if a.AndroidBackgroundJobs, err = parseAndroidBackgroundJobs("sync,upload"); err != nil {
+	if a.AndroidBackgroundJobs, err = androidcfg.ParseAndroidBackgroundJobs("sync,upload"); err != nil {
 		t.Fatal(err)
 	}
 	for _, wrong := range []string{"ios-sim", "go", "windows"} {
@@ -987,11 +989,11 @@ func TestAndroidNamedBackgroundJobsManifestAndHost(t *testing.T) {
 
 func TestAndroidNamedBackgroundJobIDs(t *testing.T) {
 	t.Parallel()
-	first, err := parseAndroidBackgroundJobs("sync, upload")
+	first, err := androidcfg.ParseAndroidBackgroundJobs("sync, upload")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := parseAndroidBackgroundJobs("another,upload,sync")
+	second, err := androidcfg.ParseAndroidBackgroundJobs("another,upload,sync")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1002,11 +1004,11 @@ func TestAndroidNamedBackgroundJobIDs(t *testing.T) {
 	for i := range names {
 		names[i] = fmt.Sprintf("job%d", i)
 	}
-	if got, err := parseAndroidBackgroundJobs(strings.Join(names[:32], ",")); err != nil || len(got) != 32 {
+	if got, err := androidcfg.ParseAndroidBackgroundJobs(strings.Join(names[:32], ",")); err != nil || len(got) != 32 {
 		t.Fatalf("got %d: %v", len(got), err)
 	}
 	for _, bad := range []string{strings.Join(names, ","), "a,a", "a,", "A", "a/../b"} {
-		if _, err := parseAndroidBackgroundJobs(bad); err == nil {
+		if _, err := androidcfg.ParseAndroidBackgroundJobs(bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
@@ -1023,7 +1025,7 @@ func TestAndroidNamedBackgroundJobsCompileAgainstSDK(t *testing.T) {
 		t.Fatal(err)
 	}
 	application.Renderer = "native"
-	if application.AndroidBackgroundJobs, err = parseAndroidBackgroundJobs("sync,upload"); err != nil {
+	if application.AndroidBackgroundJobs, err = androidcfg.ParseAndroidBackgroundJobs("sync,upload"); err != nil {
 		t.Fatal(err)
 	}
 	a := application.forAndroid(sdk.api)
