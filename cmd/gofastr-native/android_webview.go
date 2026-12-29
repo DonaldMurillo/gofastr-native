@@ -56,7 +56,14 @@ func prepareAndroidWebViewLibraries(r *runner, dir string) ([]string, error) {
 	}
 	var jars []string
 	for _, library := range webViewLibraries {
-		file := filepath.Join(root, library.file())
+		file := filepath.Join(root, "verified", library.file())
+		if !r.dryRun {
+			var err error
+			file, err = stageLibrary(r.ctx, root, root, library)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if library.ext == "jar" {
 			jars = append(jars, file)
 			continue

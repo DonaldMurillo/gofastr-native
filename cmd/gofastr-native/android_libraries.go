@@ -46,21 +46,22 @@ func prepareAndroidLibraries(r *runner, a *app, dir string) (androidLibraryBuild
 		}
 		var manifests [][]byte
 		for _, library := range inputs {
-			if err := verifyPushLibrary(library.filePath, library.pushLibrary); err != nil {
+			file, err := stageLibrary(r.ctx, filepath.Dir(library.filePath), root, library.pushLibrary)
+			if err != nil {
 				return err
 			}
 			name := library.group + "_" + library.name
 			if notices != nil {
-				if err := copyBillingNotices(library.filePath, notices, name); err != nil {
+				if err := copyBillingNotices(file, notices, name); err != nil {
 					return err
 				}
 			}
 			if library.ext == "jar" {
-				build.jars = append(build.jars, library.filePath)
+				build.jars = append(build.jars, file)
 				continue
 			}
 			dst := filepath.Join(root, name)
-			manifest, jars, err := unpackLibraryAAR(library.filePath, dst)
+			manifest, jars, err := unpackLibraryAAR(file, dst)
 			if err != nil {
 				return fmt.Errorf("%s: %w", library.filePath, err)
 			}

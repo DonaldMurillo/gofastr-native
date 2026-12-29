@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -85,11 +86,24 @@ func fetchAndroidLibraries(ctx context.Context, dir string, libraries []pushLibr
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	client := &http.Client{Timeout: 2 * time.Minute}
 	for _, library := range libraries {
-		dst := filepath.Join(dir, library.file())
-		if verifyPushLibrary(dst, library) == nil {
-			continue
+		name := library.file()
+		info, err := root.Lstat(name)
+		if err == nil {
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("%s must be a regular file", name)
+			}
+			if _, err := verifiedLibrary(root, library); err == nil {
+				continue
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 		fmt.Fprintln(stdout, "download", library.url())
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, library.url(), nil)
@@ -100,7 +114,7 @@ func fetchAndroidLibraries(ctx context.Context, dir string, libraries []pushLibr
 		if err != nil {
 			return err
 		}
-		body, err := io.ReadAll(io.LimitReader(response.Body, 64<<20))
+		body, err := io.ReadAll(io.LimitReader(response.Body, maxLibrarySize+1))
 		response.Body.Close()
 		if err != nil {
 			return err
@@ -108,25 +122,85 @@ func fetchAndroidLibraries(ctx context.Context, dir string, libraries []pushLibr
 		if response.StatusCode != http.StatusOK {
 			return fmt.Errorf("download %s: %s", library.url(), response.Status)
 		}
-		if projectfs.BytesSHA256(body) != library.sha256 {
+		if len(body) > maxLibrarySize || projectfs.BytesSHA256(body) != library.sha256 {
 			return fmt.Errorf("download %s: SHA-256 does not match the pinned value", library.url())
 		}
-		if err := os.WriteFile(dst, body, 0o644); err != nil {
+		if err := publishLibrary(ctx, root, name, body); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func verifyPushLibrary(file string, library pushLibrary) error {
-	b, err := os.ReadFile(file)
+const maxLibrarySize = 64 << 20
+
+func verifiedLibrary(root *os.Root, library pushLibrary) ([]byte, error) {
+	data, err := readRegularAsset(root, library.file(), maxLibrarySize)
+	if err != nil {
+		return nil, err
+	}
+	if projectfs.BytesSHA256(data) != library.sha256 {
+		return nil, fmt.Errorf("%s does not match the pinned SHA-256", library.file())
+	}
+	return data, nil
+}
+
+// Publish by rename so readers never see a partial download and an existing
+// link cannot redirect writes to its target.
+func publishLibrary(ctx context.Context, root *os.Root, name string, data []byte) error {
+	tmp := ".download-" + rand.Text()
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 	if err != nil {
 		return err
 	}
-	if projectfs.BytesSHA256(b) != library.sha256 {
-		return fmt.Errorf("%s does not match the pinned SHA-256", file)
+	defer root.Remove(tmp)
+	_, err = f.Write(data)
+	closeErr := f.Close()
+	if err != nil {
+		return err
 	}
-	return nil
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return root.Rename(tmp, name)
+}
+
+// Give the build the bytes that were verified. Reopening the shared cache
+// during unpacking or compilation could pick up a different file.
+func stageLibrary(ctx context.Context, source, dir string, library pushLibrary) (string, error) {
+	src, err := os.OpenRoot(source)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	data, err := verifiedLibrary(src, library)
+	if err != nil {
+		return "", err
+	}
+	build, err := mkRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer build.Close()
+	if err := build.Mkdir("verified", 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	info, err := build.Lstat("verified")
+	if err != nil || !info.IsDir() {
+		return "", errors.New("verified library directory must not be a symlink")
+	}
+	dst, err := build.OpenRoot("verified")
+	if err != nil {
+		return "", err
+	}
+	defer dst.Close()
+	if err := publishLibrary(ctx, dst, library.file(), data); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "verified", library.file()), nil
 }
 
 type firebaseValues struct {
