@@ -1975,6 +1975,10 @@ func runChecks(_ e: EditorDriver) {
     cell(2, 0)?.insertText("x")
     e.settle(0.2)
     check(shows(2), "typing brings the cell back, got \(scroll.contentOffset)")
+    scroll.contentOffset = .zero
+    NotificationCenter.default.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+    e.settle(0.2)
+    check(shows(2), "after typing the cell stays with the keyboard again, got \(scroll.contentOffset)")
     cell(2, 0)?.deleteBackward()
     // A new column can start past the right edge, with its row on screen.
     scroll.frame.size.width = 300

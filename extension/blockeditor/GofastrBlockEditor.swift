@@ -4751,7 +4751,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private weak var watchedScroll: UIScrollView?
     private var scrollWatches: [NSKeyValueObservation] = []
     private var caretWasShown = false
-    /// Whether some of the table cell being edited was on screen after the reader last scrolled.
+    /// Whether some of the table cell being edited was on screen after the reader last scrolled or typed in it.
     private var cellWasShown = false
     private var isKeepingCaret = false
     private var renderedCustomActions: [GofastrBlockToolbarAction] = []
@@ -4839,6 +4839,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     /// scroll view, which for a cell is the table's own and goes sideways.
     private func scrollCellIntoView() {
         guard !disposed, let scroll = enclosingScrollView(), let cell = editedCell() else { return }
+        cellWasShown = true
         scroll.window?.layoutIfNeeded()
         let place = cell.convert(cell.bounds, to: scroll)
         let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
@@ -5619,7 +5620,6 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                 DispatchQueue.main.async { [weak self] in
                     self?.watchCaret()
                     self?.scrollCellIntoView()
-                    self?.cellWasShown = true
                 }
             }
             view.onBlur = { [weak self] in self?.showWaitingText() }
