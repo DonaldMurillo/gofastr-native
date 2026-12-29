@@ -410,7 +410,7 @@ class ViewTreeFrames {
     static class Services { boolean busy() { return false; } }
     static class Component { Object view() { return this; } }
     static class ComponentSlot { final Component component = new Component(); }
-    static class Tree { int rejections; void actionRejected() { rejections++; } BiConsumer<String, Map<String,String>> action; Consumer<String> destination; void bind(Object s, BiConsumer<String, Map<String,String>> a, Consumer<String> d, Function<String,Object> c) { action = a; destination = d; } }
+    static class Tree { Object dispatching; final List<Object> undone = new ArrayList<>(); Object dispatchedPlacement() { return dispatching; } void placementRejected(Object p) { undone.add(p); } BiConsumer<String, Map<String,String>> action; Consumer<String> destination; void bind(Object s, BiConsumer<String, Map<String,String>> a, Consumer<String> d, Function<String,Object> c) { action = a; destination = d; } }
     Frame current; Object presentation; final Services services = new Services();
     boolean foreground = true, destroyed, navigationPending; long foregroundGeneration; int refreshes;
     final List<String> events = new ArrayList<>(); final List<Map<String, String>> sentValues = new ArrayList<>();
@@ -449,10 +449,14 @@ class ViewTreeFrames {
         host.foreground = false; visible.busy = true; visible.viewTree.action.accept("background", Map.of()); check(visible.queuedViewActions.isEmpty(), "background");
         host.foreground = true; visible.screen.put("form", new JSONObject()); visible.viewTree.action.accept("form", Map.of()); check(visible.queuedViewActions.isEmpty(), "form"); visible.screen.remove("form");
 
+        // A drop queued behind the action in flight has moved its node already; it names the placement to undo.
+        Object early = new Object(); visible.viewTree.dispatching = early;
         visible.viewTree.action.accept("before-error", Map.of()); check(visible.queuedViewActions.size() == 1, "queued before error");
+        visible.viewTree.dispatching = null;
         JSONObject rejected = new JSONObject(), err = new JSONObject(), fields = new JSONObject();
         fields.put("date", "Choose a date"); err.put("fields", fields); rejected.put("error", err);
         check(host.error(rejected, visible) && visible.queuedViewActions.isEmpty() && visible.fieldErrors == fields, "error clears queue");
+        check(visible.viewTree.undone.equals(List.of(early)), "a failed action undoes the drop queued behind it: " + visible.viewTree.undone.size());
         visible.fieldErrors = null; rejected.put("revision", 7L); visible.revision = 8;
         check(host.error(rejected, visible) && visible.fieldErrors == null, "stale revision error");
         visible.revision = 7; check(host.error(rejected, visible) && visible.fieldErrors == fields, "current revision error");
@@ -461,6 +465,14 @@ class ViewTreeFrames {
             visible.busy = true; visible.viewTree.action.accept("before-" + kind, Map.of());
             JSONObject resp = new JSONObject(); resp.put(kind, new JSONObject()); host.settle(visible, resp);
             check(visible.queuedViewActions.isEmpty() && host.events.size() == sent, kind + " clears queue");
+        }
+        // A reply that takes the screen elsewhere discards the queue: a drop in it goes back.
+        for (String kind : List.of("navigation", "service", "share", "files", "presentation", "screen")) {
+            Object dropped = new Object(); visible.viewTree.undone.clear(); visible.busy = true;
+            visible.viewTree.dispatching = dropped; visible.viewTree.action.accept("drop-before-" + kind, Map.of()); visible.viewTree.dispatching = null;
+            check(visible.queuedViewActions.size() == 1 && visible.viewTree.undone.isEmpty(), "a drop queued before " + kind);
+            JSONObject resp = new JSONObject(); resp.put(kind, new JSONObject()); host.settle(visible, resp);
+            check(visible.queuedViewActions.isEmpty() && visible.viewTree.undone.equals(List.of(dropped)) && host.events.size() == sent, "a reply with " + kind + " undoes the queued drop");
         }
     }
 }`)
@@ -569,6 +581,8 @@ class ViewSwipeDragFixture {
         OnTouchListener touch; Consumer<View> click; Predicate<View> longClick;
         final Overlay overlay = new Overlay(); boolean enabled = true; float rotation = 0f, alpha = 1f, scaleX = 1f, scaleY = 1f;
         int left, top, width = 200, height = 200, haptics = 0;
+        // ViewGroup.removeView cancels the touch of the child it takes out (cancelTouchTarget), before it returns.
+        boolean touching; void takenOutOfParent() { if (touching) { touching = false; touch.onTouch(this, MotionEvent.single(MotionEvent.ACTION_CANCEL, 0L, 0, 0)); } }
         final List<Runnable> posted = new ArrayList<>(); final List<Long> postedDelays = new ArrayList<>();
         final ViewPropertyAnimator animator = new ViewPropertyAnimator(this);
         boolean isEnabled() { return enabled; } void setClickable(boolean v) {} void setLongClickable(boolean v) {}
@@ -616,13 +630,19 @@ class ViewSwipeDragFixture {
     boolean viewScreenRect(View v, float[] o) { o[0]=v.left; o[1]=v.top; o[2]=v.left+v.width; o[3]=v.top+v.height; return true; }
     float totalViewRotationDeg(View v) { return v.rotation; }
     DropEntry findDropZone(float rx, float ry, String ex) { for (DropEntry e : dropZones) if (!e.disabled && (ex.isEmpty() || !ex.equals(e.id)) && rx >= e.view.left && rx <= e.view.left + e.view.width && ry >= e.view.top && ry <= e.view.top + e.view.height) return e; return null; }
-    void updateDragOverlay(float rx, float ry, String l, String t, int c, boolean tm, boolean sw, boolean rm, String b) { overlayUpdates++; lastOverlayCount = c; }
-    void removeDragOverlayViews() { overlayHides++; }
+    boolean puck;
+    void updateDragOverlay(float rx, float ry, String l, String t, int c, boolean tm, boolean sw, boolean rm, String b) { overlayUpdates++; lastOverlayCount = c; puck = true; }
+    void removeDragOverlayViews() { overlayHides++; puck = false; }
     // The board side of a drag is exercised by TestAndroidViewTreeBoardMoves; plain targets leave the drop to dispatchDrop.
     int boardBegins, boardTracks, boardEnds; Runnable boardRetrack;
-    void boardBegin(JSONObject drag, Runnable retrack) { boardBegins++; boardRetrack = retrack; } void boardTrack(View v, DropEntry hit, float x, float y) { boardTracks++; }
+    void boardBegin(JSONObject drag, Runnable retrack) { boardBegins++; boardRetrack = retrack; }
+    // As in the board section: a new width under the finger cancels the drag from inside boardTrack.
+    boolean newWidth; void cancelDrag() { ActiveDrag d = activeDrag; if (d != null && d.onCancel != null) d.onCancel.run(); boardEnd(); }
+    void boardTrack(View v, DropEntry hit, float x, float y) { boardTracks++; if (newWidth) { newWidth = false; cancelDrag(); } }
+    // As in the board section: the card of the last drop goes back to its place, out of its parent and in again.
+    View placedCard; void settlePlacement() { View card = placedCard; placedCard = null; if (card != null) card.takenOutOfParent(); }
     boolean boardDrop(View v, DropEntry t, String p, boolean rm, float x, float y) { return false; } void boardEnd() { boardEnds++; boardRetrack = null; }
-    static boolean s(View v, int a, long t, float x, float y) { return v.touch.onTouch(v, MotionEvent.single(a, t, x, y)); }
+    static boolean s(View v, int a, long t, float x, float y) { v.touching = a != MotionEvent.ACTION_UP && a != MotionEvent.ACTION_CANCEL; return v.touch.onTouch(v, MotionEvent.single(a, t, x, y)); }
     static MotionEvent p2(int a, int idx, long t, float x0, float x1, float y0, float y1) { return new MotionEvent(a, idx, t, new int[]{0, 1}, new float[]{x0, x1}, new float[]{y0, y1}); }
     static void dragFingerTap(View v, int fingers, long t, long heldMs) {
         s(v, MotionEvent.ACTION_DOWN, t, 50, 50);
@@ -824,6 +844,24 @@ class ViewSwipeDragFixture {
         // The host can cancel the same way when the app leaves the foreground, rotates or navigates.
         s(boardCard, MotionEvent.ACTION_DOWN, 2200, 50, 50); boardCard.runPosted(); s(boardCard, MotionEvent.ACTION_MOVE, 2201, 350, 50);
         f.activeDrag.onCancel.run(); check(!f.dragActive && f.activeDrag == null, "cancelled by the host"); s(boardCard, MotionEvent.ACTION_UP, 2202, 350, 50); check(f.actions.isEmpty(), "no drop after a cancel");
+        // A new width under the held card ends the drag while the place is read: the puck does not come back.
+        s(boardCard, MotionEvent.ACTION_DOWN, 2300, 50, 50); boardCard.runPosted(); s(boardCard, MotionEvent.ACTION_MOVE, 2301, 350, 50); check(f.dragActive && f.puck, "held, with its puck");
+        f.newWidth = true; s(boardCard, MotionEvent.ACTION_MOVE, 2302, 351, 50);
+        check(!f.dragActive && f.activeDrag == null && !f.puck, "a width change during a move leaves no puck"); s(boardCard, MotionEvent.ACTION_UP, 2303, 351, 50);
+        s(boardCard, MotionEvent.ACTION_DOWN, 2400, 50, 50); boardCard.runPosted(); s(boardCard, MotionEvent.ACTION_MOVE, 2401, 350, 50);
+        Runnable reread = f.boardRetrack; f.newWidth = true; reread.run();
+        check(!f.dragActive && !f.puck, "nor when a refresh reads the place again"); s(boardCard, MotionEvent.ACTION_UP, 2402, 350, 50);
+        // Lifting a card whose drop is still pending: settling that drop takes the card out of its parent, its touch is cancelled, and no drag starts.
+        begins = f.boardBegins; ends = f.boardEnds; f.actions.clear(); f.placedCard = boardCard;
+        s(boardCard, MotionEvent.ACTION_DOWN, 2500, 50, 50); boardCard.runPosted();
+        check(f.placedCard == null && !boardCard.touching, "the pending drop is settled and the touch is gone");
+        check(!f.dragActive && f.activeDrag == null && !f.puck && f.boardBegins == begins, "no drag, no puck and no board side for a cancelled touch: " + f.dragActive + " " + f.puck);
+        check(f.actions.isEmpty(), "and nothing is sent");
+        s(boardCard, MotionEvent.ACTION_DOWN, 2600, 50, 50); boardCard.runPosted(); check(f.dragActive && f.boardBegins == begins + 1, "the next hold lifts it as usual");
+        s(boardCard, MotionEvent.ACTION_UP, 2601, 50, 50); f.actions.clear();
+        // The pending drop was another card: settling it leaves this touch alone and the drag starts.
+        View otherCard = new View(); f.placedCard = otherCard; s(boardCard, MotionEvent.ACTION_DOWN, 2700, 50, 50); boardCard.runPosted();
+        check(f.placedCard == null && f.dragActive && f.puck, "another card's pending drop does not stop this drag"); s(boardCard, MotionEvent.ACTION_UP, 2701, 50, 50); f.actions.clear();
         // Counting fingers keeps its meaning: a second finger does not cancel those drags.
         View counted = new View(); f.attachDragGesture(counted, new JSONObject("{\"payload\":\"n\",\"holdDelayMs\":200,\"tapMultiply\":true}"), null, null);
         s(counted, MotionEvent.ACTION_DOWN, 2300, 50, 50); counted.runPosted(); check(f.dragActive && !f.activeDrag.cancelOnSecondFinger, "tapMultiply keeps the second finger");
@@ -907,7 +945,7 @@ class DisplayRootSyncFixture {
         final View scroll = new View(); View fullBleedHost; Dialog routeDialog; LinearLayout modalBody, modalBar; FrameLayout modalViewport;
         View displayRoot() { return fullBleedHost != null ? fullBleedHost : scroll; }
         void syncPictureInPictureLayout(){} boolean consumeInitialComposerAutoScroll(){return false;} boolean shouldAutoScrollOnRefresh(JSONObject c){return false;}
-        void scrollContentToBottom(){} void restoreFocus(){} void resumeComponents(){}
+        void scrollContentToBottom(){} void restoreFocus(){} void resumeComponents(){} int shownStates; void restoreShownState(){shownStates++;}
         void update() { fullBleedHost = screen.fullBleed ? (fullBleedHost != null ? fullBleedHost : new View()) : null; `+updateDisplaySec+` }
     }
     final FrameLayout viewport = new FrameLayout(this); final KeepAwake keepAwake = new KeepAwake();
@@ -926,10 +964,12 @@ class DisplayRootSyncFixture {
         DisplayRootSyncFixture h = new DisplayRootSyncFixture(); Frame main = h.new Frame();
         main.screen = new JSONObject(false, 0xFF111111); main.update(); h.show(main);
         check(h.viewport.getChildCount() == 1 && h.viewport.getChildAt(0) == main.scroll && h.themeApplied == 1, "initial scroll");
+        check(main.shownStates == 1, "a screen put on display settles where it opens once it is attached: " + main.shownStates);
         h.applyActionReply(main, new JSONObject(new JSONObject(true, 0xFF05050A)));
         check(h.viewport.getChildCount() == 1 && h.viewport.getChildAt(0) == main.fullBleedHost && h.themeApplied == 2, "toggle fullBleed on");
         h.applyActionReply(main, new JSONObject(new JSONObject(false, 0xFF222222)));
         check(h.viewport.getChildCount() == 1 && h.viewport.getChildAt(0) == main.scroll && h.themeApplied == 3, "toggle fullBleed off");
+        check(main.shownStates == 1, "a refresh of the screen on display does not open it again: " + main.shownStates);
         Frame sheet = h.new Frame(); sheet.modal = true; sheet.screen = new JSONObject(true, 0xFF06060B); sheet.update(); h.show(sheet);
         check(sheet.routeDialog.showing && sheet.modalViewport.getParent() == sheet.routeDialog.content && sheet.modalViewport.getChildAt(0) == sheet.fullBleedHost && sheet.modalBody.bg == 0xFF06060B, "fullBleed sheet");
         h.applyActionReply(sheet, new JSONObject(new JSONObject(false, 0xFFEEEEEE)));
@@ -1248,6 +1288,7 @@ func TestAndroidViewDrawOverlay(t *testing.T) {
 	}
 	runAndroidJavaFixture(t, "ViewDrawFixture", `import java.util.*; import java.util.function.*;
 class ViewDrawFixture {
+    static class ActiveDrag { View source; } ActiveDrag activeDrag;
 `+androidJSONFixtureStubs+androidViewTreeMotionStub+`    static class Context {}
     static class Looper { static Looper getMainLooper() { return new Looper(); } }
     static class Handler {
@@ -1261,7 +1302,7 @@ class ViewDrawFixture {
         final Animator animator = new Animator(); ViewGroup parent; boolean enabled = true;
         View(Context c) {} protected void onDetachedFromWindow(){} public boolean onTouchEvent(MotionEvent e){return false;} protected void onDraw(Canvas c){} protected void onMeasure(int w,int h){}
         Animator animate(){return animator;} void invalidate(){} void setAlpha(float a){} void setEnabled(boolean v){enabled=v;} boolean isEnabled(){return enabled;}
-        int getWidth(){return 200;} int getHeight(){return 200;} ViewGroup getParent(){return parent;} void setLayoutParams(ViewGroup.LayoutParams p){} void bringToFront(){} boolean performHapticFeedback(int k){return true;}
+        int getWidth(){return 200;} int getHeight(){return 200;} ViewGroup getParent(){return parent;} void setLayoutParams(ViewGroup.LayoutParams p){} ViewGroup.LayoutParams getLayoutParams(){return null;} void bringToFront(){} boolean performHapticFeedback(int k){return true;}
     }
     static class ViewGroup extends View {
         static class LayoutParams { static final int MATCH_PARENT = -1; LayoutParams(int w, int h){} }
@@ -1372,6 +1413,8 @@ func TestAndroidViewTreeBoardMoves(t *testing.T) {
 		androidJavaSection(t, source, "    private static final class DropEntry {", "    ViewTree(Context context) {"),
 		androidJavaSection(t, source, "    // MARK: - Board drags", "    /** Routes extra finger touchdowns anywhere on the view tree"),
 		readAndroidSource(t, "DragBoard.java")[strings.Index(readAndroidSource(t, "DragBoard.java"), "final class DragBoard"):],
+		androidJavaSection(t, source, "    private void syncContainerChildren(", "    private static final class SpacerView"),
+		androidJavaSection(t, source, "    /** Adds every mounted node's view by ID", "    ScrollView primaryVerticalScrollView() {"),
 	}
 	sections[2] = "static " + sections[2]
 	runAndroidJavaFixture(t, "ViewBoardFixture", `import java.util.*; import java.util.function.*;
@@ -1387,13 +1430,17 @@ class ViewBoardFixture {
                 void addOnWindowFocusChangeListener(OnWindowFocusChangeListener l) { focus.add(l); } void removeOnWindowFocusChangeListener(OnWindowFocusChangeListener l) { focus.remove(l); } }
             static class accessibility { static class AccessibilityEvent { static final int TYPE_WINDOW_CONTENT_CHANGED = 2048; } } }
     }
-    static class Animator { float alpha = -1f; Animator alpha(float a) { alpha = a; return this; } Animator setDuration(long d) { return this; } void start() {} }
+    static class Animator { float alpha = -1f; Runnable end; View of; Animator alpha(float a) { alpha = a; return this; } Animator setDuration(long d) { return this; } void start() {}
+        Animator withEndAction(Runnable r) { end = r; return this; } void cancel() { end = null; alpha = -1f; }
+        void finish() { if (alpha >= 0f) of.alpha = alpha; Runnable r = end; end = null; alpha = -1f; if (r != null) r.run(); } }
     static class View implements android.view.ViewParent {
         View() {} View(Context c) {}
         static final int LAYOUT_DIRECTION_RTL = 1, IMPORTANT_FOR_ACCESSIBILITY_NO = 2;
         ViewGroup parent; ViewGroup.LayoutParams params = new ViewGroup.LayoutParams(1, 1);
         float left, top, width = 100, height = 40, x, y, alpha = 1f; int direction, events; boolean attached = true, enabled = true;
-        final List<String> announced = new ArrayList<>(); final List<Runnable> frames = new ArrayList<>(); final Animator animator = new Animator();
+        final List<String> announced = new ArrayList<>(); final List<Runnable> frames = new ArrayList<>(); final Animator animator = new Animator(); { animator.of = this; }
+        // A view under a finger: its parent cancels that touch when it takes the view out (ViewGroup.cancelTouchTarget).
+        boolean touched; int touchCancels; float getAlpha() { return alpha; }
         public android.view.ViewParent getParent() { return parent; } int getLayoutDirection() { return direction; }
         boolean isAttachedToWindow() { return attached; } boolean isEnabled() { return enabled; }
         ViewGroup.LayoutParams getLayoutParams() { return params; } void setLayoutParams(ViewGroup.LayoutParams p) { params = p; }
@@ -1410,12 +1457,14 @@ class ViewBoardFixture {
         static class LayoutParams { int width, height; LayoutParams(int w, int h) { width = w; height = h; } }
         final List<View> kids = new ArrayList<>();
         int getChildCount() { return kids.size(); } int indexOfChild(View v) { return kids.indexOf(v); }
-        void removeView(View v) { kids.remove(v); v.parent = null; }
+        void removeView(View v) { if (!kids.remove(v)) return; v.parent = null; if (v.touched) { v.touched = false; v.touchCancels++; } }
+        void removeViewAt(int i) { removeView(kids.get(i)); } View getChildAt(int i) { return kids.get(i); }
         void addView(View v, int at, LayoutParams p) { kids.add(at, v); v.parent = this; v.params = p; } void addView(View v, LayoutParams p) { addView(v, kids.size(), p); }
         String order() { StringBuilder b = new StringBuilder(); for (View k : kids) b.append(((Named) k).name).append(' '); return b.toString().trim(); }
     }
     static class LinearLayout extends ViewGroup {} static class FrameLayout extends ViewGroup { static class LayoutParams extends ViewGroup.LayoutParams { LayoutParams(int w, int h) { super(w, h); } } }
     static class Named extends LinearLayout { final String name; Named(String n) { name = n; } }
+    static class ScrubGaugeOverlay extends View {} static class DrawOverlayView extends View {}
     // A scroll area with a position between 0 and max along its own axis.
     static class ScrollView extends ViewGroup { int at, max; boolean canScrollVertically(int d) { return d > 0 ? at < max : at > 0; } void scrollBy(int dx, int dy) { at = Math.max(0, Math.min(max, at + dy)); } }
     static class HorizontalScrollView extends ViewGroup { int at, max; boolean canScrollHorizontally(int d) { return d > 0 ? at < max : at > 0; } void scrollBy(int dx, int dy) { at = Math.max(0, Math.min(max, at + dx)); } }
@@ -1486,6 +1535,37 @@ class ViewBoardFixture {
         check(todoStack.order().equals("a b c") && doneStack.order().isEmpty() && a.alpha == 0.35f && a.animator.alpha == 1f, "a refused move returns, fading in");
         f.reduced = true; a.alpha = 1f; f.boardDrop(a, doneZone, "a", false, 170, 300); f.actionRejected();
         check(a.alpha == 1f && todoStack.order().equals("a b c"), "with reduced motion it returns at once");
+        // A card with its own opacity fades back to it, not to full.
+        f.reduced = false; a.alpha = 0.6f; f.boardDrop(a, doneZone, "a", false, 170, 300); f.actionRejected();
+        check(Math.abs(a.alpha - 0.21f) < 0.001f && a.animator.alpha == 0.6f && todoStack.order().equals("a b c"), "a refused move fades in to the card's own opacity: " + a.alpha + " to " + a.animator.alpha);
+        // Dropped again in the middle of that fade: its own opacity is still what it goes back to.
+        a.alpha = 0.4f; f.boardDrop(a, doneZone, "a", false, 170, 300);
+        check(a.alpha == 0.6f && a.animator.alpha == -1f, "a new drop ends the fade at the card's opacity: " + a.alpha);
+        f.reduced = true; f.actionRejected(); check(a.alpha == 0.6f && todoStack.order().equals("a b c"), "and it comes back with it: " + a.alpha);
+        f.reduced = false; f.boardDrop(a, doneZone, "a", false, 170, 300); f.actionRejected(); a.animator.finish();
+        check(a.alpha == 0.6f && f.fadingBack == null, "the finished fade is forgotten");
+        // Go changes the opacity afterwards; the next refused move goes back to the new one.
+        a.alpha = 0.9f; f.boardDrop(a, doneZone, "a", false, 170, 300); f.actionRejected(); a.animator.finish();
+        check(a.alpha == 0.9f, "the opacity before the lift is read each time: " + a.alpha);
+        a.alpha = 1f; f.reduced = true;
+        // The host keeps what stands for a placement with its action and names it when that action is refused.
+        Object[] handed = {null}; BiConsumer<String, Map<String, String>> plainSend = f.onAction;
+        f.onAction = (act, vals) -> { handed[0] = f.dispatchedPlacement(); plainSend.accept(act, vals); };
+        check(f.dispatchedPlacement() == null, "no placement outside a drop");
+        f.boardDrop(a, doneZone, "a", false, 170, 300); Object first = handed[0];
+        check(first != null && f.dispatchedPlacement() == null && doneStack.order().equals("a"), "a positional drop hands its placement over with the action");
+        Map<String, View> anchors = new HashMap<>(); f.collectNodeViews(anchors);
+        check(!anchors.containsKey("card-a") && anchors.get("card-b") == b, "a card shown early marks no reading place: " + anchors.keySet());
+        f.boardDrop(b, doneZone, "b", false, 170, 300); Object later = handed[0];
+        check(later != first && todoStack.order().equals("a c") && doneStack.order().equals("b"), "a later drop replaces the earlier placement: " + todoStack.order());
+        f.placementRejected(first); check(doneStack.order().equals("b"), "refusing the earlier action leaves the later drop where it is");
+        f.placementRejected(later); check(todoStack.order().equals("a b c") && doneStack.order().isEmpty(), "refusing its own action puts it back");
+        anchors.clear(); f.collectNodeViews(anchors); check(anchors.get("card-a") == a && anchors.get("card-b") == b, "a card that went back marks it again");
+        f.placementRejected(later); f.placementRejected(null); check(todoStack.order().equals("a b c"), "once");
+        // Go kept its tree: the node goes back without a fade.
+        f.reduced = false; f.boardDrop(a, doneZone, "a", false, 170, 300); f.settlePlacement();
+        check(todoStack.order().equals("a b c") && a.alpha == 1f && a.animator.alpha == -1f, "settled in place, no fade: " + a.alpha);
+        f.reduced = true; f.onAction = plainSend;
         // A removal and a plain target are not positional drops.
         check(!f.boardDrop(a, todoZone, "a", true, 50, 150), "a removal stays a plain drop");
         DropEntry plain = new DropEntry("bin", new Named("bin"), new JSONObject("{\"action\":\"discard\"}"), false, "");
@@ -1533,6 +1613,34 @@ class ViewBoardFixture {
         f.dropZones.clear(); actions.clear(); f.appendMoveActions(cardB, cardB.node.optJSONObject("gestures"), actions);
         check(actions.isEmpty(), "no positional target, no move action");
 
+        // A refresh that reorders the children of a container while one of them is held: the others
+        // move around it, because taking the held one out would cancel its touch and end the drag.
+        Named lane = new Named("lane"); Map<String, MountedNode> laneNodes = new LinkedHashMap<>();
+        for (String id : new String[]{"a", "b", "c", "d"}) { MountedNode n = new MountedNode("{\"id\":\"" + id + "\"}", new Named(id)); lane.addView(n.view, new ViewGroup.LayoutParams(1, 1)); laneNodes.put(id, n); }
+        Function<String, List<MountedNode>> pick = order -> { List<MountedNode> out = new ArrayList<>(); for (String id : order.split(" ")) out.add(laneNodes.get(id)); return out; };
+        ViewGroup.LayoutParams fresh = new ViewGroup.LayoutParams(2, 2);
+        View heldC = laneNodes.get("c").view; heldC.touched = true;
+        f.activeDrag = new ActiveDrag(false, false, 1, null, null); f.activeDrag.source = heldC;
+        for (String order : new String[]{"b c a d", "c a b d", "d a b c", "a b c d", "d c b a", "c d a b"}) {
+            f.syncContainerChildren(lane, pick.apply(order), i -> fresh);
+            check(lane.order().equals(order) && heldC.touchCancels == 0 && heldC.touched, "reordered to " + order + " around the held card: " + lane.order() + ", cancels " + heldC.touchCancels);
+        }
+        check(heldC.params == fresh && laneNodes.get("a").view.params == fresh, "every child gets its layout params");
+        // The drag source may be a view inside the child.
+        Named grip = new Named("grip"); ((ViewGroup) laneNodes.get("d").view).addView(grip, new ViewGroup.LayoutParams(1, 1));
+        heldC.touched = false; View heldD = laneNodes.get("d").view; heldD.touched = true; f.activeDrag.source = grip;
+        f.syncContainerChildren(lane, pick.apply("d a b c"), i -> fresh); f.syncContainerChildren(lane, pick.apply("a d c b"), i -> fresh);
+        check(lane.order().equals("a d c b") && heldD.touchCancels == 0, "the child that holds the source stays in: " + lane.order());
+        // A new sibling arrives and one leaves under the held child.
+        laneNodes.put("x", new MountedNode("{\"id\":\"x\"}", new Named("x")));
+        f.syncContainerChildren(lane, pick.apply("x b d c"), i -> fresh);
+        check(lane.order().equals("x b d c") && heldD.touchCancels == 0 && laneNodes.get("a").view.parent == null, "siblings come and go around it: " + lane.order());
+        // The held child itself left the tree: it is taken out, and its touch ends with it.
+        f.syncContainerChildren(lane, pick.apply("x b c"), i -> fresh);
+        check(lane.order().equals("x b c") && heldD.touchCancels == 1, "a held child Go removed is removed");
+        // With no drag every child simply takes its place.
+        f.activeDrag = null; f.syncContainerChildren(lane, pick.apply("c b x"), i -> fresh); check(lane.order().equals("c b x"), "no drag: " + lane.order());
+
         // Edge scrolling: the page is the screen's scroll, the row and a column are the tree's.
         f.root.left = 0; f.root.top = 0; f.root.width = 400; f.root.height = 800;
         ScrollView page = new ScrollView(); page.width = 400; page.height = 800; page.max = 500; f.root.parent = page;
@@ -1566,47 +1674,91 @@ class ViewBoardFixture {
 }
 
 // The activity's reading-place code runs here against stand-ins: which row
-// anchors the place, how a refresh puts it back, when a ScrollTo is new, and
-// that LoadEarlier runs once for each page near the top.
+// anchors the place, how a refresh puts it back, when a ScrollTo is new and
+// how a screen opens at it, and that LoadEarlier runs once for each page near
+// the top. The stand-ins attach, detach, share a window's observer and run a
+// fling the way View, ViewTreeObserver and ScrollView do in Android 14.
 func TestAndroidReadingPlaceAndLoadEarlier(t *testing.T) {
 	t.Parallel()
 	activity := readAndroidSource(t, "GofastrActivity.java")
 	board := readAndroidSource(t, "DragBoard.java")
 	frame := strings.ReplaceAll(strings.Join([]string{
-		androidJavaSection(t, activity, "        /** The first visible row or node of the main scroll area", "        /** Scrolls the ScrollTo item"),
-		androidJavaSection(t, activity, "        /** True when ScrollTo holds a value", "        /**\n         * After the content changed"),
-		androidJavaSection(t, activity, "        /** Runs LoadEarlier once", "        void update() {"),
+		androidJavaSection(t, activity, "        /**\n         * What a refresh needs to put the reader back", "        /** Scrolls the ScrollTo item"),
+		androidJavaSection(t, activity, "        /** True when ScrollTo holds a value", "        void update() {"),
 	}, "\n"), "GofastrActivity.this", "ReadingPlaceFixture.this")
 	runAndroidJavaFixture(t, "ReadingPlaceFixture", `import java.util.*; import java.util.function.*;
 class ReadingPlaceFixture {
-`+androidJSONFixtureStubs+`    static class android { static class os { static class SystemClock { static long now = 5000L; static long uptimeMillis() { return now; } } } static class view { interface ViewParent { ViewParent getParent(); } } }
+`+androidJSONFixtureStubs+`    static class android { static class os { static class SystemClock { static long now = 5000L; static long uptimeMillis() { return now; } } }
+        static class view { interface ViewParent { ViewParent getParent(); }
+            // One for each window, and a floating one for a view outside a window that is merged in, and dies, when the view attaches.
+            static class ViewTreeObserver {
+                interface OnPreDrawListener { boolean onPreDraw(); } interface OnScrollChangedListener { void onScrollChanged(); }
+                final List<OnPreDrawListener> preDraw = new ArrayList<>(); final List<OnScrollChangedListener> scrolled = new ArrayList<>(); boolean alive = true;
+                boolean isAlive() { return alive; } void live() { if (!alive) throw new IllegalStateException("This ViewTreeObserver is not alive, call getViewTreeObserver() again"); }
+                void addOnPreDrawListener(OnPreDrawListener l) { live(); preDraw.add(l); } void removeOnPreDrawListener(OnPreDrawListener l) { live(); preDraw.remove(l); }
+                void addOnScrollChangedListener(OnScrollChangedListener l) { live(); scrolled.add(l); } void removeOnScrollChangedListener(OnScrollChangedListener l) { live(); scrolled.remove(l); }
+                void merge(ViewTreeObserver o) { preDraw.addAll(o.preDraw); scrolled.addAll(o.scrolled); o.alive = false; }
+                void draw() { for (OnPreDrawListener l : new ArrayList<>(preDraw)) l.onPreDraw(); } void scroll() { for (OnScrollChangedListener l : new ArrayList<>(scrolled)) l.onScrollChanged(); }
+            } } }
     static class View implements android.view.ViewParent {
-        View parent; int top, height = 80; boolean shown = true;
-        public android.view.ViewParent getParent() { return parent; } int getHeight() { return height; } boolean isShown() { return shown; }
+        interface OnAttachStateChangeListener { void onViewAttachedToWindow(View v); void onViewDetachedFromWindow(View v); }
+        ViewGroup parent; int top, height = 80, invalidated; boolean shown = true;
+        android.view.ViewTreeObserver window, floating; final List<OnAttachStateChangeListener> attachListeners = new ArrayList<>();
+        public android.view.ViewParent getParent() { return parent; } int getHeight() { return height; } boolean isShown() { return shown; } void invalidate() { invalidated++; }
         void getLocationOnScreen(int[] o) { o[0] = 0; o[1] = screenTop(); } int screenTop() { return parent == null ? top : parent.screenTop() + top - (parent instanceof ScrollView ? ((ScrollView) parent).scrollY : 0); }
+        boolean isAttachedToWindow() { return window != null; }
+        android.view.ViewTreeObserver getViewTreeObserver() { if (window != null) return window; if (floating == null) floating = new android.view.ViewTreeObserver(); return floating; }
+        void addOnAttachStateChangeListener(OnAttachStateChangeListener l) { attachListeners.add(l); } void removeOnAttachStateChangeListener(OnAttachStateChangeListener l) { attachListeners.remove(l); }
+        // dispatchAttachedToWindow and dispatchDetachedFromWindow: the listeners run while the view still has its window.
+        void attach(android.view.ViewTreeObserver w) { window = w; if (floating != null) { w.merge(floating); floating = null; } for (OnAttachStateChangeListener l : new ArrayList<>(attachListeners)) l.onViewAttachedToWindow(this); }
+        void detach() { for (OnAttachStateChangeListener l : new ArrayList<>(attachListeners)) l.onViewDetachedFromWindow(this); window = null; }
     }
-    static class ScrollView extends View {
-        int scrollY, paddingTop, paddingBottom; boolean laidOut = true;
-        int getScrollY() { return scrollY; } void scrollBy(int dx, int dy) { scrollY += dy; } int getPaddingTop() { return paddingTop; } int getPaddingBottom() { return paddingBottom; } boolean isLaidOut() { return laidOut; }
+    static class ViewGroup extends View {
+        final List<View> kids = new ArrayList<>();
+        int getChildCount() { return kids.size(); } View getChildAt(int i) { return i >= 0 && i < kids.size() ? kids.get(i) : null; } int indexOfChild(View v) { return kids.indexOf(v); }
+        <T extends View> T add(T v) { kids.add(v); v.parent = this; return v; }
+    }
+    // The scroller of a ScrollView: until it finishes, computeScroll puts its offset back on every frame.
+    // This stand-in does not hold an offset to its range, so a limit seen here is the renderer's own.
+    static class ScrollView extends ViewGroup {
+        int scrollY, paddingTop, paddingBottom, scrollerY; boolean laidOut = true, scrolling; long lastScroll = -1000L;
+        int getScrollY() { return scrollY; } void scrollBy(int dx, int dy) { scrollTo(0, scrollY + dy); } void scrollTo(int x, int y) { scrollY = y; }
+        int getPaddingTop() { return paddingTop; } int getPaddingBottom() { return paddingBottom; } boolean isLaidOut() { return laidOut; }
+        void fling(int to) { scrolling = true; scrollerY = to; } void frame() { if (scrolling) scrollY = scrollerY; }
+        void smoothScrollBy(int dx, int dy) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - lastScroll > 250) { scrolling = true; scrollerY = scrollY + dy; } else { scrolling = false; scrollBy(dx, dy); }
+            lastScroll = now;
+        }
     }
     static class JSON { static Map<String, String> values(JSONObject o) { Map<String, String> r = new HashMap<>(); if (o != null) o.map.forEach((k, v) -> r.put(k, String.valueOf(v))); return r; } }
-    static class Tree { final Map<String, View> nodes = new LinkedHashMap<>(); void collectNodeViews(Map<String, View> out) { out.putAll(nodes); } }
+    static class Tree { final Map<String, View> nodes = new HashMap<>(); void collectNodeViews(Map<String, View> out) { out.putAll(nodes); } }
     Frame current; boolean canAct = true; final List<String> sent = new ArrayList<>(); final List<Map<String, String>> sentValues = new ArrayList<>(); Runnable lastRejected;
+    final android.view.ViewTreeObserver window = new android.view.ViewTreeObserver();
     boolean canAct(Frame f) { return canAct && f == current; }
     void action(Frame f, String a, Map<String, String> extra, Runnable rejected) { sent.add(a); sentValues.add(extra); lastRejected = rejected; }
     int dp(int v) { return v; }
     class Frame {
-        JSONObject screen = new JSONObject(); Tree viewTree; final ScrollView scroll = new ScrollView(); boolean retired, nearBottom;
-        final Map<String, View> rowViews = new LinkedHashMap<>(); String appliedScrollKey = "", firedEarlierPage = ""; long earlierRetryAt;
-        ScrollView activeComposerScrollView() { return scroll; } boolean isScrollNearBottom() { return nearBottom; }
+        JSONObject screen = new JSONObject(); Tree viewTree; final ScrollView scroll = new ScrollView(); final ViewGroup content = scroll.add(new ViewGroup());
+        boolean retired, nearBottom, didInitialAutoScroll, composerAutoScrollPending; View fullBleedHost; int scrollY, bottoms; final List<String> revealed = new ArrayList<>();
+        final Map<String, View> rowViews = new HashMap<>(); String appliedScrollKey = "", firedEarlierPage = ""; long earlierRetryAt;
+        android.view.ViewTreeObserver.OnScrollChangedListener earlierListener; View.OnAttachStateChangeListener earlierAttach; View earlierRoot;
+        ScrollView activeComposerScrollView() { return scroll; } boolean isScrollNearBottom() { return nearBottom; } View displayRoot() { return fullBleedHost != null ? fullBleedHost : scroll; }
+        boolean revealScrollTarget(JSONObject target) { revealed.add(target.optString("id", "")); return true; }
+        boolean consumeInitialComposerAutoScroll() { JSONObject c = screen.optJSONObject("composer"); if (didInitialAutoScroll || c == null || !c.optBoolean("autoScroll", false)) return false; didInitialAutoScroll = true; return true; }
+        void scrollContentToBottom() { bottoms++; } void releaseComposerSettle() {} void restoreFocus() {}
+        // Lays the rows out in this order, 80 tall each; a row that is not named leaves the list.
+        void order(String... ids) {
+            Map<String, View> old = new HashMap<>(rowViews); rowViews.clear(); content.kids.clear(); content.height = ids.length * 80;
+            for (int i = 0; i < ids.length; i++) { View row = old.containsKey(ids[i]) ? old.get(ids[i]) : new View(); row.top = i * 80; content.add(row); rowViews.put(ids[i], row); }
+        }
 `+frame+`
     }
-    Frame rows(int count) {
-        Frame f = new Frame(); current = f; f.scroll.height = 600;
-        View content = new View(); content.parent = f.scroll; content.height = count * 80;
-        for (int i = 0; i < count; i++) { View row = new View(); row.parent = content; row.top = i * 80; f.rowViews.put("r" + i, row); }
-        return f;
-    }
+    static String[] ids(String prefix, int from, int to) { String[] out = new String[to - from]; for (int i = from; i < to; i++) out[i - from] = prefix + i; return out; }
+    static String[] join(String[]... parts) { List<String> out = new ArrayList<>(); for (String[] p : parts) out.addAll(Arrays.asList(p)); return out.toArray(new String[0]); }
+    Frame rows(int count) { Frame f = hidden(count); current = f; f.scroll.attach(window); return f; }
+    // A screen that is built but not on display yet.
+    Frame hidden(int count) { Frame f = new Frame(); f.scroll.height = 600; f.order(ids("r", 0, count)); return f; }
     public static void main(String[] args) {
         ReadingPlaceFixture h = new ReadingPlaceFixture();
         Frame f = h.rows(30);
@@ -1614,15 +1766,17 @@ class ReadingPlaceFixture {
         f.scroll.scrollY = 430;
         Frame.ReadingPlace place = f.captureReadingPlace();
         check(place != null && place.key.equals("r6") && place.top == 50, "the first row that starts in view: " + (place == null ? "none" : place.key + "@" + place.top));
+        check(Arrays.equals(place.ids, ids("r", 0, 30)), "every row is remembered in the order of its view, whatever order the map has");
         // Five earlier rows arrive above: every row moves down 400 and the area scrolls by as much.
-        for (View row : f.rowViews.values()) row.top += 400;
+        f.order(join(ids("e", 0, 5), ids("r", 0, 30)));
         f.restoreReadingPlace(place);
         check(f.scroll.scrollY == 830 && f.topIn(f.scroll, f.rowViews.get("r6")) == 50, "rows added above leave the row where it was: " + f.scroll.scrollY);
         // A row above grows by 37: the anchor is put back to the pixel.
         for (int i = 6; i < 30; i++) f.rowViews.get("r" + i).top += 37;
+        f.content.height += 37;
         f.restoreReadingPlace(place);
         check(f.scroll.scrollY == 867, "a row above that changes height: " + f.scroll.scrollY);
-        // The anchor row is gone: nothing moves.
+        // The first row in view is gone and nothing else moved: nothing scrolls.
         f.rowViews.remove("r6"); f.restoreReadingPlace(place); check(f.scroll.scrollY == 867, "a missing anchor moves nothing");
         f.restoreReadingPlace(null); check(f.scroll.scrollY == 867, "no saved place");
         // At the end of an AutoScroll screen the reader follows new content instead.
@@ -1631,22 +1785,70 @@ class ReadingPlaceFixture {
         f.nearBottom = false; check(f.captureReadingPlace() != null, "a reader in history keeps the place");
         // A hidden frame, or one that is not current, keeps none.
         h.current = null; check(f.captureReadingPlace() == null, "not the current screen"); h.current = f;
+
+        // A refresh that reorders rows: the row that moved does not take the reader with it.
+        Frame moved = h.rows(30); moved.scroll.scrollY = 430; place = moved.captureReadingPlace();
+        moved.order(join(ids("r", 0, 6), ids("r", 7, 30), new String[]{"r6"})); moved.restoreReadingPlace(place);
+        check(moved.scroll.scrollY == 350 && moved.topIn(moved.scroll, moved.rowViews.get("r7")) == 130, "the first row in view moved to the end: the next one stays put: " + moved.scroll.scrollY);
+        moved = h.rows(30); moved.scroll.scrollY = 430; place = moved.captureReadingPlace();
+        moved.order(join(new String[]{"r6"}, ids("r", 0, 6), ids("r", 7, 30))); moved.restoreReadingPlace(place);
+        check(moved.scroll.scrollY == 430 && moved.topIn(moved.scroll, moved.rowViews.get("r7")) == 130, "moved to the top: " + moved.scroll.scrollY);
+        moved = h.rows(30); moved.scroll.scrollY = 430; place = moved.captureReadingPlace();
+        moved.order(join(ids("n", 0, 2), ids("r", 0, 6), ids("r", 7, 30))); moved.restoreReadingPlace(place);
+        check(moved.scroll.scrollY == 510 && moved.topIn(moved.scroll, moved.rowViews.get("r7")) == 130, "removed while rows are added above: " + moved.scroll.scrollY);
+        // Rows removed near the end: the offset stays inside what is left, with no blank space below.
+        Frame ending = h.rows(30); ending.scroll.scrollY = 1790; place = ending.captureReadingPlace();
+        check(place.key.equals("r23"), "near the end: " + place.key);
+        ending.order(ids("r", 0, 24)); ending.restoreReadingPlace(place);
+        check(ending.scroll.scrollY == 24 * 80 - 600, "held to the scroll range: " + ending.scroll.scrollY);
+        // An earlier page that arrives during a fling: the fling is ended, or its next frame would undo the correction.
+        Frame flung = h.rows(30); flung.scroll.scrollY = 430; place = flung.captureReadingPlace(); flung.scroll.fling(100);
+        flung.restoreReadingPlace(place); check(flung.scroll.scrolling, "a refresh that moves nothing leaves a fling alone");
+        flung.order(join(ids("e", 0, 5), ids("r", 0, 30))); flung.restoreReadingPlace(place); flung.scroll.frame();
+        check(flung.scroll.scrollY == 830 && !flung.scroll.scrolling, "the place holds through the next frame of a fling: " + flung.scroll.scrollY);
+
         // With LoadEarlier the top is a place too: earlier rows land above it.
         Frame top = h.rows(10); top.screen.put("loadEarlier", new JSONObject("{\"action\":\"earlier\",\"page\":\"p2\",\"values\":{\"thread\":\"7\"}}"));
         check(top.captureReadingPlace() != null && top.captureReadingPlace().key.equals("r0"), "the top row anchors when an earlier page can load");
         // View nodes anchor the same way; a container that starts with its first child loses to the child.
         Frame nodes = h.rows(0); nodes.viewTree = new Tree(); nodes.scroll.scrollY = 100;
-        View list = new View(); list.parent = nodes.scroll; list.top = 100; list.height = 800; nodes.viewTree.nodes.put("list", list);
-        for (int i = 0; i < 5; i++) { View n = new View(); n.parent = list; n.top = i * 160; n.height = 160; nodes.viewTree.nodes.put("m" + i, n); }
+        ViewGroup list = nodes.content.add(new ViewGroup()); list.top = 100; list.height = 800; nodes.content.height = 900; nodes.viewTree.nodes.put("list", list);
+        for (int i = 0; i < 5; i++) { View n = list.add(new View()); n.top = i * 160; n.height = 160; nodes.viewTree.nodes.put("m" + i, n); }
         check(nodes.captureReadingPlace().key.equals("m0"), "innermost node: " + nodes.captureReadingPlace().key);
+        check(Arrays.equals(nodes.captureReadingPlace().ids, new String[]{"list", "m0", "m1", "m2", "m3", "m4"}), "a container comes before its children");
 
         // ScrollTo: a value is new once.
         check(!f.hasNewScrollTo(), "no ScrollTo");
         f.screen.put("scrollTo", new JSONObject("{\"id\":\"r9\",\"position\":\"center\"}"));
         check(f.hasNewScrollTo(), "a first value is new"); f.appliedScrollKey = f.scrollToKey(); check(!f.hasNewScrollTo(), "the same value on a refresh is not");
         f.screen.put("scrollTo", new JSONObject("{\"id\":\"r9\",\"position\":\"center\",\"token\":\"2\"}")); check(f.hasNewScrollTo(), "a new token is new");
+        // On the screen in view a new value is scrolled to before the next frame, once.
+        h.current = f; f.settleReadingPlace(null); check(f.revealed.isEmpty() && !f.hasNewScrollTo() && f.scroll.invalidated == 1, "scheduled for the next frame");
+        h.window.draw(); check(f.revealed.equals(List.of("r9")) && h.window.preDraw.isEmpty(), "scrolled before the frame is drawn: " + f.revealed);
+        f.settleReadingPlace(null); h.window.draw(); check(f.revealed.size() == 1, "the same value on a refresh moves nothing");
+
+        // A screen that opens: its content is settled before it is on display, and show() settles it again once attached.
+        Frame opening = h.hidden(30);
+        opening.screen.put("composer", new JSONObject("{\"autoScroll\":true}")); opening.screen.put("scrollTo", new JSONObject("{\"id\":\"r9\"}"));
+        opening.screen.put("loadEarlier", new JSONObject("{\"action\":\"earlier\",\"page\":\"o1\"}"));
+        opening.settleReadingPlace(null);
+        check(opening.hasNewScrollTo() && opening.appliedScrollKey.isEmpty() && h.window.preDraw.isEmpty(), "a ScrollTo stays new until the screen can scroll");
+        h.current = opening; opening.scroll.attach(h.window); h.sent.clear(); opening.restoreShownState();
+        check(opening.bottoms == 0 && opening.didInitialAutoScroll, "a new ScrollTo wins over opening at the newest content");
+        check(opening.revealed.isEmpty() && !opening.hasNewScrollTo(), "the scroll waits for the frame");
+        h.window.draw();
+        check(opening.revealed.equals(List.of("r9")), "the screen opens at the item: " + opening.revealed);
+        check(h.sent.equals(List.of("earlier")), "and the first LoadEarlier check runs: " + h.sent);
+        opening.restoreShownState(); h.window.draw(); check(opening.revealed.size() == 1 && opening.bottoms == 0, "coming back to the screen does not scroll to it again");
+        Frame newest = h.hidden(30); newest.screen.put("composer", new JSONObject("{\"autoScroll\":true}")); newest.settleReadingPlace(null);
+        h.current = newest; newest.scroll.attach(h.window); newest.restoreShownState(); h.window.draw();
+        check(newest.bottoms == 1 && newest.revealed.isEmpty(), "without a ScrollTo an AutoScroll screen opens at the newest content");
+        Frame plain = h.hidden(30); plain.scrollY = 240; plain.settleReadingPlace(null); h.current = plain; plain.scroll.attach(h.window); plain.restoreShownState();
+        check(plain.scroll.scrollY == 240 && plain.bottoms == 0, "any other screen opens where it was");
+        h.current = null; plain.scroll.scrollY = 0; plain.restoreShownState(); check(plain.scroll.scrollY == 0, "a screen that is no longer on display is left alone");
 
         // LoadEarlier: once for each page, near the top, when the screen can act.
+        h.sent.clear(); h.sentValues.clear();
         h.current = top; top.scroll.scrollY = 900; top.checkLoadEarlier(); check(h.sent.isEmpty(), "nothing away from the top");
         top.scroll.scrollY = 120; h.canAct = false; top.checkLoadEarlier(); check(h.sent.isEmpty(), "nothing while the screen is busy");
         h.canAct = true; top.checkLoadEarlier();
@@ -1659,7 +1861,133 @@ class ReadingPlaceFixture {
         check(h.sent.size() == 3 && h.sentValues.get(2).equals(Map.of("earlierPage", "p3")), "the next page runs once more");
         top.screen.put("loadEarlier", new JSONObject("{\"action\":\"earlier\",\"page\":\"\"}")); top.checkLoadEarlier(); check(h.sent.size() == 3, "an empty page turns the hook off");
         top.screen.put("loadEarlier", new JSONObject("{\"action\":\"earlier\",\"page\":\"p4\"}")); top.retired = true; top.checkLoadEarlier(); check(h.sent.size() == 3, "a retired screen asks for nothing");
+
+        // The scroll listener is on the window's observer only while the screen is attached, and is gone once it is closed.
+        ReadingPlaceFixture w = new ReadingPlaceFixture();
+        Frame watched = w.hidden(10); watched.screen.put("loadEarlier", new JSONObject("{\"action\":\"earlier\",\"page\":\"p1\"}"));
+        watched.watchEarlier(); watched.watchEarlier(); check(w.window.scrolled.isEmpty(), "nothing is watched before the screen is attached");
+        w.current = watched; watched.scroll.attach(w.window); check(w.window.scrolled.size() == 1, "watched once attached: " + w.window.scrolled.size());
+        w.window.scroll(); check(w.sent.equals(List.of("earlier")), "scrolling near the top asks for the page: " + w.sent);
+        watched.scroll.detach(); check(w.window.scrolled.isEmpty(), "a hidden screen leaves nothing on the window");
+        watched.scroll.attach(w.window); check(w.window.scrolled.size() == 1, "and watches again when it comes back");
+        watched.scroll.detach(); watched.unwatchEarlier();
+        check(w.window.scrolled.isEmpty() && watched.scroll.attachListeners.isEmpty() && watched.earlierListener == null, "a closed screen is not held by the window");
+        watched.scroll.attach(w.window); check(w.window.scrolled.isEmpty(), "and does not come back");
+        Frame open = w.rows(10); open.screen.put("loadEarlier", new JSONObject("{\"action\":\"earlier\",\"page\":\"p1\"}")); open.watchEarlier();
+        int before = w.window.scrolled.size(); open.unwatchEarlier(); check(before == 1 && w.window.scrolled.isEmpty(), "closed while on display");
+
+        // A full-bleed screen shows another view than its outer scroll area, which never gets a window, and a refresh can switch between the two.
+        ReadingPlaceFixture b = new ReadingPlaceFixture();
+        Frame bleed = b.hidden(10); bleed.fullBleedHost = new View(); bleed.scroll.scrollY = 900;
+        bleed.screen.put("loadEarlier", new JSONObject("{\"action\":\"earlier\",\"page\":\"p1\"}")); bleed.settleReadingPlace(null);
+        b.current = bleed; bleed.fullBleedHost.attach(b.window); bleed.restoreShownState(); b.window.draw();
+        check(b.sent.isEmpty() && b.window.scrolled.size() == 1, "a full-bleed screen is watched: " + b.window.scrolled.size());
+        bleed.scroll.scrollY = 40; b.window.scroll(); check(b.sent.equals(List.of("earlier")), "scrolling it to the top asks for the page: " + b.sent);
+        View host = bleed.fullBleedHost; bleed.fullBleedHost = null; bleed.settleReadingPlace(null);
+        check(b.window.scrolled.isEmpty() && host.attachListeners.isEmpty(), "the view it no longer shows is let go");
+        host.detach(); bleed.scroll.attach(b.window); check(b.window.scrolled.size() == 1, "and the one it shows now is watched");
+        bleed.unwatchEarlier(); check(b.window.scrolled.isEmpty() && bleed.scroll.attachListeners.isEmpty() && bleed.earlierRoot == null, "a closed full-bleed screen is not held");
     }
     static `+board[strings.Index(board, "final class DragBoard"):]+`
 }`)
+}
+
+// The activity's view-action queue and refresh-view reply run here against
+// stand-ins: a drop that showed its node early is undone whenever its action
+// is refused, fails or is discarded before Go saw it, and a refresh that
+// leaves Go's tree as it was puts the node back.
+func TestAndroidViewActionUndoesDrops(t *testing.T) {
+	t.Parallel()
+	activity := readAndroidSource(t, "GofastrActivity.java")
+	sections := []string{
+		androidJavaSection(t, activity, "    private boolean canAct(Frame f) {", "    @Override public boolean leftSinceAction()"),
+		androidJavaSection(t, activity, "    private static final int MAX_QUEUED_VIEW_ACTIONS", "    private boolean tryRefreshView(Frame f, String route, Map<String, String> query, String instance, long revision, int generation) {"),
+		androidJavaSection(t, activity, "    /** With a viewport, sends viewport/v1's viewport command", "    private void failure(String message,Exception e)"),
+	}
+	// error() and the reply settlement run in TestAndroidViewTreeHostCallbacksRequireCurrentFrame.
+	// An outcome that stays unknown is the one other place that leaves queued drops behind.
+	assertContainsAll(t, "an unknown outcome discards the queue", activity,
+		"Reopen the app and inspect your saved data.\");discardQueuedViewActions(f);if(rejected!=null)rejected.run();")
+	if n := strings.Count(activity, "queuedViewActions.clear()"); n != 1 {
+		t.Fatalf("queuedViewActions.clear() appears %d times; only dispose(), which clears the tree too, may skip the undo", n)
+	}
+	json := strings.Replace(androidJSONFixtureStubs, "        JSONObject() {}\n", "        JSONObject() {}\n        String optString(String k) { return optString(k, \"\"); } long optLong(String k) { return optLong(k, 0L); }\n", 1)
+	runAndroidJavaFixture(t, "ViewActionFixture", `import java.util.*; import java.util.function.*;
+class ViewActionFixture {
+`+json+`    static class Log { static void w(String tag, String message) {} }
+    static class JSON {
+        static JSONObject object(Object... kv) { JSONObject o = new JSONObject(); for (int i = 0; i + 1 < kv.length; i += 2) o.put((String) kv[i], kv[i + 1]); return o; }
+        static Map<String, String> values(JSONObject o) { Map<String, String> r = new HashMap<>(); if (o != null) o.map.forEach((k, v) -> r.put(k, String.valueOf(v))); return r; }
+    }
+    static void put(JSONObject o, String k, Object v) { o.put(k, v); }
+    static class Services { boolean busy; boolean busy() { return busy; } }
+    // The view tree's side: the placement a drop is handing over, and what the host told it afterwards.
+    static class Tree {
+        Object dispatching; final List<Object> rejected = new ArrayList<>(); int settled;
+        Object dispatchedPlacement() { return dispatching; } void placementRejected(Object p) { rejected.add(p); } void settlePlacement() { settled++; }
+        boolean applyPatch(JSONObject patch) { return false; } JSONObject currentTree() { return null; }
+    }
+    static class Frame {
+        static class ReadingPlace {}
+        boolean busy, retired, uncertain; String instance = "i1", dataVersion = ""; long revision = 1, viewRevision = 5;
+        JSONObject screen = new JSONObject("{\"view\":{}}"); Tree viewTree = new Tree(); Map<String, String> values = new HashMap<>();
+        final ArrayDeque<QueuedViewAction> queuedViewActions = new ArrayDeque<>();
+        ReadingPlace captureReadingPlace() { return null; } boolean shouldAutoScrollOnRefresh(JSONObject c) { return false; }
+        void scrollContentToBottom() {} void settleReadingPlace(ReadingPlace p) {} void reconcileComponents() {} void update() {}
+    }
+    Frame current; boolean foreground = true, destroyed, navigationPending; Object presentation; long foregroundGeneration = 1; int privacyGeneration, opens;
+    final Services services = new Services(); final String connection = "c";
+    final List<String> sent = new ArrayList<>(); Runnable lastRejected; Consumer<JSONObject> lastCall;
+    // Go takes the action: the screen is busy until its reply.
+    void mutate(Frame f, String kind, JSONObject extras, Map<String, String> extra, Runnable accepted, Runnable rejected) { sent.add(extras.optString("action")); lastRejected = rejected; f.busy = true; }
+    void shortCall(JSONObject req, Consumer<JSONObject> done) { lastCall = done; }
+    void stopWatch() {} void watch(Frame f) {} void toolbar() {} void open(String route, Map<String, String> query, String kind, Frame f) { opens++; }
+    Frame screen() { Frame f = new Frame(); current = f; sent.clear(); lastRejected = null; return f; }
+    // A drop at a place: the tree has moved the node and names the placement while it hands the action over.
+    Object drop(Frame f) { Object placement = new Object(); f.viewTree.dispatching = placement; viewAction(f, "move", Map.of("dropBefore", "card-b")); f.viewTree.dispatching = null; return placement; }
+
+    public static void main(String[] args) {
+        ViewActionFixture h = new ViewActionFixture();
+        // Sent at once and refused by Go.
+        Frame f = h.screen(); Object placed = h.drop(f);
+        check(h.sent.equals(List.of("move")) && f.viewTree.rejected.isEmpty(), "the drop runs: " + h.sent);
+        h.lastRejected.run(); check(f.viewTree.rejected.equals(List.of(placed)), "a refused drop is undone");
+        // Any other action shows nothing early and undoes nothing.
+        f = h.screen(); h.viewAction(f, "open", null); check(h.sent.equals(List.of("open")) && h.lastRejected == null, "a tap has no undo");
+        // Dropped while another action runs, then Go refuses the queued drop.
+        f = h.screen(); f.busy = true; placed = h.drop(f);
+        check(h.sent.isEmpty() && f.queuedViewActions.size() == 1 && f.viewTree.rejected.isEmpty(), "queued behind the action in flight");
+        f.busy = false; check(h.drainQueuedViewAction(f) && h.sent.equals(List.of("move")), "sent when the first action is done");
+        h.lastRejected.run(); check(f.viewTree.rejected.equals(List.of(placed)), "a queued drop that Go refuses is undone");
+        // The first action fails, or its reply takes the screen elsewhere: the queue is discarded.
+        f = h.screen(); f.busy = true; h.viewAction(f, "open", null); placed = h.drop(f); Object second = h.drop(f);
+        h.discardQueuedViewActions(f);
+        check(f.queuedViewActions.isEmpty() && f.viewTree.rejected.equals(List.of(placed, second)) && h.sent.isEmpty(), "discarded drops are undone: " + f.viewTree.rejected.size());
+        // The screen cannot act when the queue would drain.
+        f = h.screen(); f.busy = true; placed = h.drop(f); f.busy = false; h.navigationPending = true;
+        check(!h.drainQueuedViewAction(f) && f.viewTree.rejected.equals(List.of(placed)) && h.sent.isEmpty(), "a drain that cannot run undoes the drop");
+        h.navigationPending = false;
+        // The app left the foreground and came back between the drop and its turn.
+        f = h.screen(); f.busy = true; placed = h.drop(f); f.busy = false; h.foregroundGeneration++;
+        check(!h.drainQueuedViewAction(f) && f.viewTree.rejected.equals(List.of(placed)), "a drop from an earlier foreground period is undone");
+        // A full queue takes no more.
+        f = h.screen(); f.busy = true; for (int i = 0; i < 128; i++) h.viewAction(f, "open", null);
+        placed = h.drop(f); check(f.queuedViewActions.size() == 128 && f.viewTree.rejected.equals(List.of(placed)), "a drop the queue has no room for is undone");
+        // Refused before it is sent: in the background, on a screen that is not current, or one that cannot act.
+        f = h.screen(); h.foreground = false; placed = h.drop(f); h.foreground = true;
+        check(h.sent.isEmpty() && f.viewTree.rejected.equals(List.of(placed)), "a drop in the background is undone");
+        f = h.screen(); Frame other = h.screen(); placed = h.drop(f); check(h.sent.isEmpty() && f.viewTree.rejected.equals(List.of(placed)), "a drop on a screen that is not current is undone");
+        f = h.screen(); f.uncertain = true; placed = h.drop(f); check(h.sent.isEmpty() && f.viewTree.rejected.equals(List.of(placed)), "a drop the screen cannot take is undone");
+        f = h.screen(); h.presentation = new Object(); placed = h.drop(f); h.presentation = null;
+        check(h.sent.isEmpty() && f.viewTree.rejected.equals(List.of(placed)), "a drop under a presentation is undone");
+
+        // Go accepts the drop but leaves the order alone: the refresh answers that nothing changed.
+        f = h.screen(); check(h.tryRefreshView(f, "/board", null, "i1", 1, 0, null), "a view screen asks for a view refresh");
+        h.lastCall.accept(new JSONObject("{\"changed\":false,\"viewRevision\":5,\"dataVersion\":\"v2\"}"));
+        check(f.viewTree.settled == 1 && f.dataVersion.equals("v2") && h.opens == 0, "an unchanged tree puts the dropped node back: " + f.viewTree.settled);
+        // A reply for a screen that has moved on touches nothing.
+        f = h.screen(); h.tryRefreshView(f, "/board", null, "i1", 1, 0, null); f.busy = true;
+        h.lastCall.accept(new JSONObject("{\"changed\":false,\"viewRevision\":5}")); check(f.viewTree.settled == 0, "a stale reply is ignored");
+    }
+`+strings.Join(sections, "\n")+"\n}")
 }
