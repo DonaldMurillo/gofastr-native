@@ -569,6 +569,8 @@ class ViewSwipeDragFixture {
         OnTouchListener touch; Consumer<View> click; Predicate<View> longClick;
         final Overlay overlay = new Overlay(); boolean enabled = true; float rotation = 0f, alpha = 1f, scaleX = 1f, scaleY = 1f;
         int left, top, width = 200, height = 200, haptics = 0;
+        // ViewGroup.removeView cancels the touch of the child it takes out (cancelTouchTarget), before it returns.
+        boolean touching; void takenOutOfParent() { if (touching) { touching = false; touch.onTouch(this, MotionEvent.single(MotionEvent.ACTION_CANCEL, 0L, 0, 0)); } }
         final List<Runnable> posted = new ArrayList<>(); final List<Long> postedDelays = new ArrayList<>();
         final ViewPropertyAnimator animator = new ViewPropertyAnimator(this);
         boolean isEnabled() { return enabled; } void setClickable(boolean v) {} void setLongClickable(boolean v) {}
@@ -616,13 +618,19 @@ class ViewSwipeDragFixture {
     boolean viewScreenRect(View v, float[] o) { o[0]=v.left; o[1]=v.top; o[2]=v.left+v.width; o[3]=v.top+v.height; return true; }
     float totalViewRotationDeg(View v) { return v.rotation; }
     DropEntry findDropZone(float rx, float ry, String ex) { for (DropEntry e : dropZones) if (!e.disabled && (ex.isEmpty() || !ex.equals(e.id)) && rx >= e.view.left && rx <= e.view.left + e.view.width && ry >= e.view.top && ry <= e.view.top + e.view.height) return e; return null; }
-    void updateDragOverlay(float rx, float ry, String l, String t, int c, boolean tm, boolean sw, boolean rm, String b) { overlayUpdates++; lastOverlayCount = c; }
-    void removeDragOverlayViews() { overlayHides++; }
+    boolean puck;
+    void updateDragOverlay(float rx, float ry, String l, String t, int c, boolean tm, boolean sw, boolean rm, String b) { overlayUpdates++; lastOverlayCount = c; puck = true; }
+    void removeDragOverlayViews() { overlayHides++; puck = false; }
     // The board side of a drag is exercised by TestAndroidViewTreeBoardMoves; plain targets leave the drop to dispatchDrop.
     int boardBegins, boardTracks, boardEnds; Runnable boardRetrack;
-    void boardBegin(JSONObject drag, Runnable retrack) { boardBegins++; boardRetrack = retrack; } void boardTrack(View v, DropEntry hit, float x, float y) { boardTracks++; }
+    void boardBegin(JSONObject drag, Runnable retrack) { boardBegins++; boardRetrack = retrack; }
+    // As in the board section: a new width under the finger cancels the drag from inside boardTrack.
+    boolean newWidth; void cancelDrag() { ActiveDrag d = activeDrag; if (d != null && d.onCancel != null) d.onCancel.run(); boardEnd(); }
+    void boardTrack(View v, DropEntry hit, float x, float y) { boardTracks++; if (newWidth) { newWidth = false; cancelDrag(); } }
+    // As in the board section: the card of the last drop goes back to its place, out of its parent and in again.
+    View placedCard; void settlePlacement() { View card = placedCard; placedCard = null; if (card != null) card.takenOutOfParent(); }
     boolean boardDrop(View v, DropEntry t, String p, boolean rm, float x, float y) { return false; } void boardEnd() { boardEnds++; boardRetrack = null; }
-    static boolean s(View v, int a, long t, float x, float y) { return v.touch.onTouch(v, MotionEvent.single(a, t, x, y)); }
+    static boolean s(View v, int a, long t, float x, float y) { v.touching = a != MotionEvent.ACTION_UP && a != MotionEvent.ACTION_CANCEL; return v.touch.onTouch(v, MotionEvent.single(a, t, x, y)); }
     static MotionEvent p2(int a, int idx, long t, float x0, float x1, float y0, float y1) { return new MotionEvent(a, idx, t, new int[]{0, 1}, new float[]{x0, x1}, new float[]{y0, y1}); }
     static void dragFingerTap(View v, int fingers, long t, long heldMs) {
         s(v, MotionEvent.ACTION_DOWN, t, 50, 50);
@@ -824,6 +832,24 @@ class ViewSwipeDragFixture {
         // The host can cancel the same way when the app leaves the foreground, rotates or navigates.
         s(boardCard, MotionEvent.ACTION_DOWN, 2200, 50, 50); boardCard.runPosted(); s(boardCard, MotionEvent.ACTION_MOVE, 2201, 350, 50);
         f.activeDrag.onCancel.run(); check(!f.dragActive && f.activeDrag == null, "cancelled by the host"); s(boardCard, MotionEvent.ACTION_UP, 2202, 350, 50); check(f.actions.isEmpty(), "no drop after a cancel");
+        // A new width under the held card ends the drag while the place is read: the puck does not come back.
+        s(boardCard, MotionEvent.ACTION_DOWN, 2300, 50, 50); boardCard.runPosted(); s(boardCard, MotionEvent.ACTION_MOVE, 2301, 350, 50); check(f.dragActive && f.puck, "held, with its puck");
+        f.newWidth = true; s(boardCard, MotionEvent.ACTION_MOVE, 2302, 351, 50);
+        check(!f.dragActive && f.activeDrag == null && !f.puck, "a width change during a move leaves no puck"); s(boardCard, MotionEvent.ACTION_UP, 2303, 351, 50);
+        s(boardCard, MotionEvent.ACTION_DOWN, 2400, 50, 50); boardCard.runPosted(); s(boardCard, MotionEvent.ACTION_MOVE, 2401, 350, 50);
+        Runnable reread = f.boardRetrack; f.newWidth = true; reread.run();
+        check(!f.dragActive && !f.puck, "nor when a refresh reads the place again"); s(boardCard, MotionEvent.ACTION_UP, 2402, 350, 50);
+        // Lifting a card whose drop is still pending: settling that drop takes the card out of its parent, its touch is cancelled, and no drag starts.
+        begins = f.boardBegins; ends = f.boardEnds; f.actions.clear(); f.placedCard = boardCard;
+        s(boardCard, MotionEvent.ACTION_DOWN, 2500, 50, 50); boardCard.runPosted();
+        check(f.placedCard == null && !boardCard.touching, "the pending drop is settled and the touch is gone");
+        check(!f.dragActive && f.activeDrag == null && !f.puck && f.boardBegins == begins, "no drag, no puck and no board side for a cancelled touch: " + f.dragActive + " " + f.puck);
+        check(f.actions.isEmpty(), "and nothing is sent");
+        s(boardCard, MotionEvent.ACTION_DOWN, 2600, 50, 50); boardCard.runPosted(); check(f.dragActive && f.boardBegins == begins + 1, "the next hold lifts it as usual");
+        s(boardCard, MotionEvent.ACTION_UP, 2601, 50, 50); f.actions.clear();
+        // The pending drop was another card: settling it leaves this touch alone and the drag starts.
+        View otherCard = new View(); f.placedCard = otherCard; s(boardCard, MotionEvent.ACTION_DOWN, 2700, 50, 50); boardCard.runPosted();
+        check(f.placedCard == null && f.dragActive && f.puck, "another card's pending drop does not stop this drag"); s(boardCard, MotionEvent.ACTION_UP, 2701, 50, 50); f.actions.clear();
         // Counting fingers keeps its meaning: a second finger does not cancel those drags.
         View counted = new View(); f.attachDragGesture(counted, new JSONObject("{\"payload\":\"n\",\"holdDelayMs\":200,\"tapMultiply\":true}"), null, null);
         s(counted, MotionEvent.ACTION_DOWN, 2300, 50, 50); counted.runPosted(); check(f.dragActive && !f.activeDrag.cancelOnSecondFinger, "tapMultiply keeps the second finger");
@@ -1248,6 +1274,7 @@ func TestAndroidViewDrawOverlay(t *testing.T) {
 	}
 	runAndroidJavaFixture(t, "ViewDrawFixture", `import java.util.*; import java.util.function.*;
 class ViewDrawFixture {
+    static class ActiveDrag { View source; } ActiveDrag activeDrag;
 `+androidJSONFixtureStubs+androidViewTreeMotionStub+`    static class Context {}
     static class Looper { static Looper getMainLooper() { return new Looper(); } }
     static class Handler {
@@ -1261,7 +1288,7 @@ class ViewDrawFixture {
         final Animator animator = new Animator(); ViewGroup parent; boolean enabled = true;
         View(Context c) {} protected void onDetachedFromWindow(){} public boolean onTouchEvent(MotionEvent e){return false;} protected void onDraw(Canvas c){} protected void onMeasure(int w,int h){}
         Animator animate(){return animator;} void invalidate(){} void setAlpha(float a){} void setEnabled(boolean v){enabled=v;} boolean isEnabled(){return enabled;}
-        int getWidth(){return 200;} int getHeight(){return 200;} ViewGroup getParent(){return parent;} void setLayoutParams(ViewGroup.LayoutParams p){} void bringToFront(){} boolean performHapticFeedback(int k){return true;}
+        int getWidth(){return 200;} int getHeight(){return 200;} ViewGroup getParent(){return parent;} void setLayoutParams(ViewGroup.LayoutParams p){} ViewGroup.LayoutParams getLayoutParams(){return null;} void bringToFront(){} boolean performHapticFeedback(int k){return true;}
     }
     static class ViewGroup extends View {
         static class LayoutParams { static final int MATCH_PARENT = -1; LayoutParams(int w, int h){} }
@@ -1372,6 +1399,7 @@ func TestAndroidViewTreeBoardMoves(t *testing.T) {
 		androidJavaSection(t, source, "    private static final class DropEntry {", "    ViewTree(Context context) {"),
 		androidJavaSection(t, source, "    // MARK: - Board drags", "    /** Routes extra finger touchdowns anywhere on the view tree"),
 		readAndroidSource(t, "DragBoard.java")[strings.Index(readAndroidSource(t, "DragBoard.java"), "final class DragBoard"):],
+		androidJavaSection(t, source, "    private void syncContainerChildren(", "    private static final class SpacerView"),
 	}
 	sections[2] = "static " + sections[2]
 	runAndroidJavaFixture(t, "ViewBoardFixture", `import java.util.*; import java.util.function.*;
@@ -1387,13 +1415,17 @@ class ViewBoardFixture {
                 void addOnWindowFocusChangeListener(OnWindowFocusChangeListener l) { focus.add(l); } void removeOnWindowFocusChangeListener(OnWindowFocusChangeListener l) { focus.remove(l); } }
             static class accessibility { static class AccessibilityEvent { static final int TYPE_WINDOW_CONTENT_CHANGED = 2048; } } }
     }
-    static class Animator { float alpha = -1f; Animator alpha(float a) { alpha = a; return this; } Animator setDuration(long d) { return this; } void start() {} }
+    static class Animator { float alpha = -1f; Runnable end; View of; Animator alpha(float a) { alpha = a; return this; } Animator setDuration(long d) { return this; } void start() {}
+        Animator withEndAction(Runnable r) { end = r; return this; } void cancel() { end = null; alpha = -1f; }
+        void finish() { if (alpha >= 0f) of.alpha = alpha; Runnable r = end; end = null; alpha = -1f; if (r != null) r.run(); } }
     static class View implements android.view.ViewParent {
         View() {} View(Context c) {}
         static final int LAYOUT_DIRECTION_RTL = 1, IMPORTANT_FOR_ACCESSIBILITY_NO = 2;
         ViewGroup parent; ViewGroup.LayoutParams params = new ViewGroup.LayoutParams(1, 1);
         float left, top, width = 100, height = 40, x, y, alpha = 1f; int direction, events; boolean attached = true, enabled = true;
-        final List<String> announced = new ArrayList<>(); final List<Runnable> frames = new ArrayList<>(); final Animator animator = new Animator();
+        final List<String> announced = new ArrayList<>(); final List<Runnable> frames = new ArrayList<>(); final Animator animator = new Animator(); { animator.of = this; }
+        // A view under a finger: its parent cancels that touch when it takes the view out (ViewGroup.cancelTouchTarget).
+        boolean touched; int touchCancels; float getAlpha() { return alpha; }
         public android.view.ViewParent getParent() { return parent; } int getLayoutDirection() { return direction; }
         boolean isAttachedToWindow() { return attached; } boolean isEnabled() { return enabled; }
         ViewGroup.LayoutParams getLayoutParams() { return params; } void setLayoutParams(ViewGroup.LayoutParams p) { params = p; }
@@ -1410,12 +1442,14 @@ class ViewBoardFixture {
         static class LayoutParams { int width, height; LayoutParams(int w, int h) { width = w; height = h; } }
         final List<View> kids = new ArrayList<>();
         int getChildCount() { return kids.size(); } int indexOfChild(View v) { return kids.indexOf(v); }
-        void removeView(View v) { kids.remove(v); v.parent = null; }
+        void removeView(View v) { if (!kids.remove(v)) return; v.parent = null; if (v.touched) { v.touched = false; v.touchCancels++; } }
+        void removeViewAt(int i) { removeView(kids.get(i)); } View getChildAt(int i) { return kids.get(i); }
         void addView(View v, int at, LayoutParams p) { kids.add(at, v); v.parent = this; v.params = p; } void addView(View v, LayoutParams p) { addView(v, kids.size(), p); }
         String order() { StringBuilder b = new StringBuilder(); for (View k : kids) b.append(((Named) k).name).append(' '); return b.toString().trim(); }
     }
     static class LinearLayout extends ViewGroup {} static class FrameLayout extends ViewGroup { static class LayoutParams extends ViewGroup.LayoutParams { LayoutParams(int w, int h) { super(w, h); } } }
     static class Named extends LinearLayout { final String name; Named(String n) { name = n; } }
+    static class ScrubGaugeOverlay extends View {} static class DrawOverlayView extends View {}
     // A scroll area with a position between 0 and max along its own axis.
     static class ScrollView extends ViewGroup { int at, max; boolean canScrollVertically(int d) { return d > 0 ? at < max : at > 0; } void scrollBy(int dx, int dy) { at = Math.max(0, Math.min(max, at + dy)); } }
     static class HorizontalScrollView extends ViewGroup { int at, max; boolean canScrollHorizontally(int d) { return d > 0 ? at < max : at > 0; } void scrollBy(int dx, int dy) { at = Math.max(0, Math.min(max, at + dx)); } }
@@ -1486,6 +1520,34 @@ class ViewBoardFixture {
         check(todoStack.order().equals("a b c") && doneStack.order().isEmpty() && a.alpha == 0.35f && a.animator.alpha == 1f, "a refused move returns, fading in");
         f.reduced = true; a.alpha = 1f; f.boardDrop(a, doneZone, "a", false, 170, 300); f.actionRejected();
         check(a.alpha == 1f && todoStack.order().equals("a b c"), "with reduced motion it returns at once");
+        // A card with its own opacity fades back to it, not to full.
+        f.reduced = false; a.alpha = 0.6f; f.boardDrop(a, doneZone, "a", false, 170, 300); f.actionRejected();
+        check(Math.abs(a.alpha - 0.21f) < 0.001f && a.animator.alpha == 0.6f && todoStack.order().equals("a b c"), "a refused move fades in to the card's own opacity: " + a.alpha + " to " + a.animator.alpha);
+        // Dropped again in the middle of that fade: its own opacity is still what it goes back to.
+        a.alpha = 0.4f; f.boardDrop(a, doneZone, "a", false, 170, 300);
+        check(a.alpha == 0.6f && a.animator.alpha == -1f, "a new drop ends the fade at the card's opacity: " + a.alpha);
+        f.reduced = true; f.actionRejected(); check(a.alpha == 0.6f && todoStack.order().equals("a b c"), "and it comes back with it: " + a.alpha);
+        f.reduced = false; f.boardDrop(a, doneZone, "a", false, 170, 300); f.actionRejected(); a.animator.finish();
+        check(a.alpha == 0.6f && f.fadingBack == null, "the finished fade is forgotten");
+        // Go changes the opacity afterwards; the next refused move goes back to the new one.
+        a.alpha = 0.9f; f.boardDrop(a, doneZone, "a", false, 170, 300); f.actionRejected(); a.animator.finish();
+        check(a.alpha == 0.9f, "the opacity before the lift is read each time: " + a.alpha);
+        a.alpha = 1f; f.reduced = true;
+        // The host keeps what stands for a placement with its action and names it when that action is refused.
+        Object[] handed = {null}; BiConsumer<String, Map<String, String>> plainSend = f.onAction;
+        f.onAction = (act, vals) -> { handed[0] = f.dispatchedPlacement(); plainSend.accept(act, vals); };
+        check(f.dispatchedPlacement() == null, "no placement outside a drop");
+        f.boardDrop(a, doneZone, "a", false, 170, 300); Object first = handed[0];
+        check(first != null && f.dispatchedPlacement() == null && doneStack.order().equals("a"), "a positional drop hands its placement over with the action");
+        f.boardDrop(b, doneZone, "b", false, 170, 300); Object later = handed[0];
+        check(later != first && todoStack.order().equals("a c") && doneStack.order().equals("b"), "a later drop replaces the earlier placement: " + todoStack.order());
+        f.placementRejected(first); check(doneStack.order().equals("b"), "refusing the earlier action leaves the later drop where it is");
+        f.placementRejected(later); check(todoStack.order().equals("a b c") && doneStack.order().isEmpty(), "refusing its own action puts it back");
+        f.placementRejected(later); f.placementRejected(null); check(todoStack.order().equals("a b c"), "once");
+        // Go kept its tree: the node goes back without a fade.
+        f.reduced = false; f.boardDrop(a, doneZone, "a", false, 170, 300); f.settlePlacement();
+        check(todoStack.order().equals("a b c") && a.alpha == 1f && a.animator.alpha == -1f, "settled in place, no fade: " + a.alpha);
+        f.reduced = true; f.onAction = plainSend;
         // A removal and a plain target are not positional drops.
         check(!f.boardDrop(a, todoZone, "a", true, 50, 150), "a removal stays a plain drop");
         DropEntry plain = new DropEntry("bin", new Named("bin"), new JSONObject("{\"action\":\"discard\"}"), false, "");
@@ -1532,6 +1594,34 @@ class ViewBoardFixture {
         // Without a positional target there is no Move action.
         f.dropZones.clear(); actions.clear(); f.appendMoveActions(cardB, cardB.node.optJSONObject("gestures"), actions);
         check(actions.isEmpty(), "no positional target, no move action");
+
+        // A refresh that reorders the children of a container while one of them is held: the others
+        // move around it, because taking the held one out would cancel its touch and end the drag.
+        Named lane = new Named("lane"); Map<String, MountedNode> laneNodes = new LinkedHashMap<>();
+        for (String id : new String[]{"a", "b", "c", "d"}) { MountedNode n = new MountedNode("{\"id\":\"" + id + "\"}", new Named(id)); lane.addView(n.view, new ViewGroup.LayoutParams(1, 1)); laneNodes.put(id, n); }
+        Function<String, List<MountedNode>> pick = order -> { List<MountedNode> out = new ArrayList<>(); for (String id : order.split(" ")) out.add(laneNodes.get(id)); return out; };
+        ViewGroup.LayoutParams fresh = new ViewGroup.LayoutParams(2, 2);
+        View heldC = laneNodes.get("c").view; heldC.touched = true;
+        f.activeDrag = new ActiveDrag(false, false, 1, null, null); f.activeDrag.source = heldC;
+        for (String order : new String[]{"b c a d", "c a b d", "d a b c", "a b c d", "d c b a", "c d a b"}) {
+            f.syncContainerChildren(lane, pick.apply(order), i -> fresh);
+            check(lane.order().equals(order) && heldC.touchCancels == 0 && heldC.touched, "reordered to " + order + " around the held card: " + lane.order() + ", cancels " + heldC.touchCancels);
+        }
+        check(heldC.params == fresh && laneNodes.get("a").view.params == fresh, "every child gets its layout params");
+        // The drag source may be a view inside the child.
+        Named grip = new Named("grip"); ((ViewGroup) laneNodes.get("d").view).addView(grip, new ViewGroup.LayoutParams(1, 1));
+        heldC.touched = false; View heldD = laneNodes.get("d").view; heldD.touched = true; f.activeDrag.source = grip;
+        f.syncContainerChildren(lane, pick.apply("d a b c"), i -> fresh); f.syncContainerChildren(lane, pick.apply("a d c b"), i -> fresh);
+        check(lane.order().equals("a d c b") && heldD.touchCancels == 0, "the child that holds the source stays in: " + lane.order());
+        // A new sibling arrives and one leaves under the held child.
+        laneNodes.put("x", new MountedNode("{\"id\":\"x\"}", new Named("x")));
+        f.syncContainerChildren(lane, pick.apply("x b d c"), i -> fresh);
+        check(lane.order().equals("x b d c") && heldD.touchCancels == 0 && laneNodes.get("a").view.parent == null, "siblings come and go around it: " + lane.order());
+        // The held child itself left the tree: it is taken out, and its touch ends with it.
+        f.syncContainerChildren(lane, pick.apply("x b c"), i -> fresh);
+        check(lane.order().equals("x b c") && heldD.touchCancels == 1, "a held child Go removed is removed");
+        // With no drag every child simply takes its place.
+        f.activeDrag = null; f.syncContainerChildren(lane, pick.apply("c b x"), i -> fresh); check(lane.order().equals("c b x"), "no drag: " + lane.order());
 
         // Edge scrolling: the page is the screen's scroll, the row and a column are the tree's.
         f.root.left = 0; f.root.top = 0; f.root.width = 400; f.root.height = 800;

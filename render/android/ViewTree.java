@@ -668,6 +668,7 @@ final class ViewTree {
             hideDragOverlay();
             boardEnd();
             pendingPlacement = null;
+            fadingBack = null;
             pickedUp = null;
             scrollViewsById.clear();
             mountedById.clear();
@@ -1188,10 +1189,22 @@ final class ViewTree {
                 container.removeViewAt(i);
             }
         }
+        // Taking a view out of its parent cancels its touch, so the child under a held drag
+        // stays in and the others move around it.
+        View held = heldChildOf(container);
         for (int i = 0; i < nextChildren.size(); i++) {
             View childView = nextChildren.get(i).view;
             ViewGroup.LayoutParams lp = lpForIndex.apply(i);
-            if (childView.getParent() == container) {
+            if (childView == held && childView.getParent() == container) {
+                // Everything due before it is in place; what still sits in front goes behind it for now.
+                for (int at = container.indexOfChild(held); at > i; at--) {
+                    View ahead = container.getChildAt(i);
+                    ViewGroup.LayoutParams keep = ahead.getLayoutParams();
+                    container.removeViewAt(i);
+                    container.addView(ahead, at, keep);
+                }
+                childView.setLayoutParams(lp);
+            } else if (childView.getParent() == container) {
                 int currentIdx = container.indexOfChild(childView);
                 if (currentIdx != i) {
                     container.removeViewAt(currentIdx);
@@ -1206,6 +1219,16 @@ final class ViewTree {
                 container.addView(childView, i, lp);
             }
         }
+    }
+
+    /** The direct child of container that is, or holds, the source of the drag in progress. */
+    private View heldChildOf(ViewGroup container) {
+        ActiveDrag drag = activeDrag;
+        View at = drag == null ? null : drag.source;
+        while (at != null && at.getParent() != container) {
+            at = at.getParent() instanceof View ? (View) at.getParent() : null;
+        }
+        return at;
     }
 
     private static final class SpacerView extends View {
@@ -2922,6 +2945,11 @@ final class ViewTree {
 
             void beginDrag(View v, float rawX, float rawY, int pointerCount) {
                 if (dragging) return;
+                // A new drag settles the last drop first. When that drop was this node, putting it
+                // back takes it out of its parent, and Android cancels its touch at once: this
+                // listener has then seen ACTION_CANCEL and there is no touch left to drag with.
+                settlePlacement();
+                if (!downPending) return;
                 dragging = true;
                 downPending = false;
                 cancelActiveHold(false);
@@ -2962,11 +2990,12 @@ final class ViewTree {
                 }
                 v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 boardBegin(drag, () -> {
-                    if (dragging) {
-                        track(v, fingerX, fingerY);
-                        syncVisuals(fingerX, fingerY);
-                    }
+                    if (!dragging) return;
+                    track(v, fingerX, fingerY);
+                    // Reading the place can end the drag; the puck is not shown again then.
+                    if (dragging) syncVisuals(fingerX, fingerY);
                 });
+                if (!dragging) return;
                 syncVisuals(rawX, rawY);
             }
 
@@ -3034,6 +3063,7 @@ final class ViewTree {
                             } else {
                                 return true;
                             }
+                            if (!dragging) return true;
                         }
                         if (v.getParent() != null) {
                             v.getParent().requestDisallowInterceptTouchEvent(true);
@@ -3043,6 +3073,8 @@ final class ViewTree {
                             showHighlight(hoveredEntry);
                         }
                         track(v, rawX, rawY);
+                        // A new width under the finger ended the drag in track: nothing is left to show.
+                        if (!dragging) return true;
                         String hitId = hoveredId;
                         if (swirlEnabled && !tapMultiply && hitId != null) {
                             if (!hasLast) {
@@ -3281,15 +3313,23 @@ final class ViewTree {
         final ViewGroup from;
         final int index;
         final ViewGroup.LayoutParams params;
-        PendingPlacement(View view, ViewGroup from, int index, ViewGroup.LayoutParams params) {
+        /** The node's own opacity, which a fade back in ends at. */
+        final float alpha;
+        PendingPlacement(View view, ViewGroup from, int index, ViewGroup.LayoutParams params, float alpha) {
             this.view = view;
             this.from = from;
             this.index = index;
             this.params = params;
+            this.alpha = alpha;
         }
     }
 
     private PendingPlacement pendingPlacement = null;
+    /** The placement whose action is being handed to the host right now. */
+    private PendingPlacement dispatchingPlacement = null;
+    /** A node fading back in after a refused move, and the opacity it fades to. */
+    private View fadingBack = null;
+    private float fadingBackAlpha = 1f;
     private View dropLineView = null;
     private Runnable boardEdgeTick = null;
     private Runnable boardRetrack = null;
@@ -3495,7 +3535,12 @@ final class ViewTree {
         vals.put("dropBefore", slot.before);
         vals.put("dropAfter", slot.after);
         placeOptimistically(target, source, slot);
-        onAction.accept(act, vals);
+        dispatchingPlacement = pendingPlacement;
+        try {
+            onAction.accept(act, vals);
+        } finally {
+            dispatchingPlacement = null;
+        }
     }
 
     private void placeOptimistically(DropEntry target, View source, DragBoard.Slot slot) {
@@ -3526,9 +3571,17 @@ final class ViewTree {
         int index = from.indexOfChild(card);
         if (from == group && index < at) at--;
         ViewGroup.LayoutParams params = card.getLayoutParams();
+        float alpha = card.getAlpha();
+        if (card == fadingBack) {
+            // Still fading in from the last refused move: its own opacity is where that fade ends.
+            card.animate().cancel();
+            alpha = fadingBackAlpha;
+            card.setAlpha(alpha);
+            fadingBack = null;
+        }
         from.removeView(card);
         group.addView(card, Math.max(0, Math.min(at, group.getChildCount())), params);
-        pendingPlacement = new PendingPlacement(card, from, index, params);
+        pendingPlacement = new PendingPlacement(card, from, index, params, alpha);
     }
 
     /** Puts an optimistically placed node back where the mounted tree has it. */
@@ -3539,14 +3592,40 @@ final class ViewTree {
         ((ViewGroup) placed.view.getParent()).removeView(placed.view);
         placed.from.addView(placed.view, Math.max(0, Math.min(placed.index, placed.from.getChildCount())), placed.params);
         if (animate && !isReducedMotion()) {
-            placed.view.setAlpha(0.35f);
-            placed.view.animate().alpha(1f).setDuration(180).start();
+            // It fades in to the opacity it had before the move, which may be less than full.
+            fadingBack = placed.view;
+            fadingBackAlpha = placed.alpha;
+            placed.view.setAlpha(placed.alpha * 0.35f);
+            placed.view.animate().alpha(placed.alpha).setDuration(180)
+                    .withEndAction(() -> { if (fadingBack == placed.view) fadingBack = null; }).start();
         }
     }
 
     /** The host calls this when a view action was refused or failed: a dropped node goes back. */
     void actionRejected() {
         restorePendingPlacement(true);
+    }
+
+    /**
+     * While a positional drop hands its action to the host: what stands for the placement it
+     * showed. The host keeps it with the action and passes it to placementRejected. Null for
+     * any other action.
+     */
+    Object dispatchedPlacement() {
+        return dispatchingPlacement;
+    }
+
+    /**
+     * The action of this placement was refused, failed, or was discarded before Go saw it.
+     * The node goes back unless a later drop or a new tree has replaced the placement.
+     */
+    void placementRejected(Object placement) {
+        if (placement != null && placement == pendingPlacement) restorePendingPlacement(true);
+    }
+
+    /** Go's tree stands as it is: a node still shown where it was dropped goes back to its place in it. */
+    void settlePlacement() {
+        restorePendingPlacement(false);
     }
 
     /** Ends a drag in progress without a drop: the app left the foreground, rotated or navigated. */
