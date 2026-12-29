@@ -1273,3 +1273,12 @@ func TestMutationRestoresLocksOnPanic(t *testing.T) {
 	}
 	rt.mutations.Unlock()
 }
+
+func TestServiceValidationFailurePreservesPublicFields(t *testing.T) {
+	cause := &ActionError{Code: "conflict", Message: "Try again", Fields: map[string]string{"name": "changed"}, Err: errors.New("private")}
+	got := serviceValidationFailure(fmt.Errorf("private: %w", cause))
+	delete(cause.Fields, "name")
+	if got.Code != "conflict" || got.Message != "Try again" || got.Fields["name"] != "changed" || got.Err != nil {
+		t.Fatalf("failure: %+v", got)
+	}
+}

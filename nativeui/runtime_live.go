@@ -2,6 +2,7 @@ package nativeui
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"time"
 
@@ -9,6 +10,15 @@ import (
 )
 
 const WatchTimeout = 10 * time.Second
+
+func invokeWatch(watch Watch, ctx context.Context, req Request, version string) (next string, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("nativeui: watch callback panicked")
+		}
+	}()
+	return watch(ctx, req, version)
+}
 
 func validDataVersion(version string) bool {
 	return version != "" && uitext.Plain(version, 256)
@@ -87,7 +97,7 @@ func (runtime *Runtime) watch(ctx context.Context, session *runtimeSession, comm
 			outcome.err = failure
 			return
 		}
-		version, failure := route.Watch(wait, request, command.DataVersion)
+		version, failure := invokeWatch(route.Watch, wait, request, command.DataVersion)
 		if failure == nil {
 			current, failure = runtime.app.Render(wait, screen.Route, query)
 			if failure == nil && (current.Live == nil || !maps.Equal(authorizedQuery(current), query)) {

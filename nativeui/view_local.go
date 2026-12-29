@@ -982,8 +982,9 @@ func MergeTextStyle(base *TextStyle, over TextStyle) TextStyle {
 
 func mergeSetFields(dst, src reflect.Value) {
 	for i := 0; i < src.NumField(); i++ {
-		if f := src.Field(i); !f.IsZero() {
-			dst.Field(i).Set(f)
+		field, value := dst.Field(i), src.Field(i)
+		if field.CanSet() && value.CanInterface() && !value.IsZero() {
+			field.Set(value)
 		}
 	}
 }

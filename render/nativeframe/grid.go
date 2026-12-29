@@ -1,6 +1,8 @@
 package nativeframe
 
 import (
+	"math"
+	"math/bits"
 	"slices"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -21,20 +23,45 @@ const (
 
 // GridColumns fits as many columns as the pane and the author allow.
 func GridColumns(width, maximum int) int {
-	return min(maximum, max(1, (width+GridGap)/(gridWidth+GridGap)))
+	if maximum < 1 {
+		return 0
+	}
+	return min(maximum, max(1, int((uint(max(0, width))+GridGap)/(gridWidth+GridGap))))
 }
 
 // GridExtent is the height of the tiles and gaps, at the renderer's scale.
 func GridExtent(count, columns, height, gap int) int {
-	lines := (count + columns - 1) / columns
-	return lines*height + max(0, lines-1)*gap
+	if count <= 0 || columns <= 0 || height < 0 || gap < 0 {
+		return 0
+	}
+	lines := 1 + (count-1)/columns
+	if height > math.MaxInt/lines {
+		return math.MaxInt
+	}
+	tiles := lines * height
+	if lines > 1 && gap > (math.MaxInt-tiles)/(lines-1) {
+		return math.MaxInt
+	}
+	return tiles + (lines-1)*gap
 }
 
 // GridSlot returns a column's left edge and width, distributing rounding
 // across the row so the last tile ends at the pane's edge.
 func GridSlot(width, columns, column, gap int) (int, int) {
-	available := max(0, width-(columns-1)*gap)
-	start, end := column*available/columns, (column+1)*available/columns
+	if width <= 0 || columns <= 0 || column < 0 || column >= columns || gap < 0 {
+		return 0, 0
+	}
+	if columns > 1 && gap > width/(columns-1) {
+		return 0, 0
+	}
+	available := width - (columns-1)*gap
+	// The quotient fits in the pane even when the product exceeds an int.
+	edge := func(i int) int {
+		hi, lo := bits.Mul64(uint64(i), uint64(available))
+		x, _ := bits.Div64(hi, lo, uint64(columns))
+		return int(x)
+	}
+	start, end := edge(column), edge(column+1)
 	return start + column*gap, end - start
 }
 

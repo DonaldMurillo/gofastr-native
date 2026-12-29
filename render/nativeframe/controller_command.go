@@ -79,12 +79,22 @@ func (c *Controller) command(command nativeui.Command, done func(nativeui.Reply,
 	})
 }
 
+// Do not replay a command after a panic. It may already have committed.
+func invokeCommand(app App, payload string) (encoded string, err error) {
+	defer func() {
+		if recover() != nil {
+			err = fmt.Errorf("the app stopped processing the command before confirming its outcome")
+		}
+	}()
+	return app.Command(payload)
+}
+
 func call(app App, command nativeui.Command) (nativeui.Reply, error) {
 	payload, err := json.Marshal(command)
 	if err != nil {
 		return nativeui.Reply{}, err
 	}
-	encoded, err := app.Command(string(payload))
+	encoded, err := invokeCommand(app, string(payload))
 	if err != nil {
 		return nativeui.Reply{}, err
 	}
