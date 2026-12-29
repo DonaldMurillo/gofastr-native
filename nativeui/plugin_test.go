@@ -95,6 +95,11 @@ func TestPluginConflictsNameTheirOwners(t *testing.T) {
 		want    string
 	}{
 		{"route taken by the app", []Plugin{plugin("a", func(b *Builder) error { b.Routes(homeRoute()); return nil })}, "plugin a registers route \"/home\", which the app already registered"},
+		{"several conflicts", []Plugin{plugin("a", func(b *Builder) error {
+			b.Extend("/home", RouteExtension{Actions: map[string]Handle{"z": noop, "a": noop}})
+			b.Extend("/home", RouteExtension{Actions: map[string]Handle{"z": noop, "a": noop}})
+			return nil
+		})}, "adds action \"a\""},
 		{"action taken by the app", []Plugin{plugin("a", func(b *Builder) error {
 			b.Extend("/home", RouteExtension{Actions: map[string]Handle{"open": noop}})
 			return nil

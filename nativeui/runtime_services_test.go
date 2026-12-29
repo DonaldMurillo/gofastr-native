@@ -11,12 +11,14 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/device/ar"
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/authentication"
 	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
@@ -24,6 +26,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/handoff"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
+	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/settings"
@@ -1226,4 +1229,47 @@ func TestLocalAccessAdmission(t *testing.T) {
 			t.Errorf("%+v: %+v", tc, failure)
 		}
 	}
+}
+
+func TestServiceReceiptRejectsNonFiniteInput(t *testing.T) {
+	result := &ServiceResult{Status: EffectCompleted, AR: &ar.Result{Position: []float64{1, 2, math.NaN()}}}
+	command := Command{RequestID: "request", ServiceID: "service", ServiceResult: result}
+	rt := new(Runtime)
+	reply := rt.serviceResult(t.Context(), &runtimeSession{}, command, Reply{})
+	if reply.Error == nil || reply.Error.Code != "validation" {
+		t.Fatalf("invalid result: %+v", reply)
+	}
+	result.AR.Position[2] = 3
+	key, detached, err := serviceReceipt(command)
+	if err != nil || key == "" {
+		t.Fatalf("receipt: %q, %v", key, err)
+	}
+	result.AR.Position[0] = 4
+	if detached.AR.Position[0] != 1 {
+		t.Fatal("receipt aliases caller data")
+	}
+	if cloneService(&ServiceRequest{Location: &location.Request{DistanceFilterMeters: math.Inf(1)}}) != nil {
+		t.Fatal("copied invalid request")
+	}
+}
+
+func TestMutationRestoresLocksOnPanic(t *testing.T) {
+	rt, session := new(Runtime), new(runtimeSession)
+	session.mu.Lock()
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("missing panic")
+			}
+		}()
+		rt.runMutation(session, true, func() { panic("handler") })
+	}()
+	if session.mu.TryLock() {
+		t.Fatal("session not reacquired")
+	}
+	session.mu.Unlock()
+	if !rt.mutations.TryLock() {
+		t.Fatal("commit lock leaked")
+	}
+	rt.mutations.Unlock()
 }

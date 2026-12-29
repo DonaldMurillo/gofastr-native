@@ -249,15 +249,10 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	session.recordAction(command.RequestID, record)
 	session.active = true
 	screen := runtime.actionScreen(session)
-	session.mu.Unlock()
-	if definition.Commit {
-		runtime.mutations.Lock()
-	}
-	response, err := runtime.app.dispatch(ctx, screen.Route, command.Action, values, &screen, !command.FileDrop)
-	if definition.Commit {
-		runtime.mutations.Unlock()
-	}
-	session.mu.Lock()
+	var response Response
+	runtime.runMutation(session, definition.Commit, func() {
+		response, err = runtime.app.dispatch(ctx, screen.Route, command.Action, values, &screen, !command.FileDrop)
+	})
 	session.active, record.finished, record.response = false, true, response
 	if err != nil {
 		record.failure = runtime.fail(ctx, err)
@@ -495,4 +490,17 @@ func continuationValues(session *runtimeSession, action string, original, submit
 	}
 	values, _, err := submittedComponents(session.screen, action, values, false)
 	return values, err
+}
+
+// runMutation lets checkpoints proceed while user code runs. Committing
+// handlers serialize across sessions. Release that lock before reacquiring the
+// session, including during panic unwinding through handleSession.
+func (runtime *Runtime) runMutation(session *runtimeSession, commit bool, run func()) {
+	session.mu.Unlock()
+	defer session.mu.Lock()
+	if commit {
+		runtime.mutations.Lock()
+		defer runtime.mutations.Unlock()
+	}
+	run()
 }

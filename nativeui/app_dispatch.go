@@ -215,31 +215,32 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		if result.Files != nil || result.Presentation != nil || result.Navigation != nil || result.Share != "" {
 			return Response{}, errors.New("nativeui: a service cannot compete with another foreground effect")
 		}
-		if result.Service.Print != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+		requiresExplicit := !explicitAction || result.Saved != nil || result.ClearDraft
+		if result.Service.Print != nil && requiresExplicit {
 			return Response{}, errors.New("nativeui: printing requires an explicit action that preserves the screen and editor")
 		}
-		if result.Service.Share != nil && len(result.Service.Share.StreamFiles) != 0 && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+		if result.Service.Share != nil && len(result.Service.Share.StreamFiles) != 0 && requiresExplicit {
 			return Response{}, errors.New("nativeui: streamed file sharing requires an explicit action that preserves the screen and editor")
 		}
 		if result.Service.SavePhoto != nil && (result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: photo save requires an action that preserves the screen and editor")
 		}
-		if result.Service.StatusBar != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+		if result.Service.StatusBar != nil && requiresExplicit {
 			return Response{}, errors.New("nativeui: status-bar appearance requires an explicit action that preserves the editor")
 		}
-		if result.Service.StoreReview != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+		if result.Service.StoreReview != nil && requiresExplicit {
 			return Response{}, errors.New("nativeui: store review requires an explicit action that preserves the screen and editor")
 		}
-		if result.Service.AudioRoute != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+		if result.Service.AudioRoute != nil && requiresExplicit {
 			return Response{}, errors.New("nativeui: audio route selection requires an explicit action that preserves the screen and editor")
 		}
-		if result.Service.Orientation != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+		if result.Service.Orientation != nil && requiresExplicit {
 			return Response{}, errors.New("nativeui: orientation requires an explicit action that preserves the screen and editor")
 		}
-		if result.Service.MediaControls != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+		if result.Service.MediaControls != nil && requiresExplicit {
 			return Response{}, errors.New("nativeui: media controls require an explicit action that preserves the screen and editor")
 		}
-		if result.Service.BluetoothLE != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+		if result.Service.BluetoothLE != nil && requiresExplicit {
 			return Response{}, errors.New("nativeui: Bluetooth LE requires an explicit action that preserves the screen and editor")
 		}
 		if hasWidgetActions(result.Service) && (result.Saved != nil || result.ClearDraft) {
@@ -255,7 +256,7 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 				}
 			}
 		}
-		if result.Service.NFC != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+		if result.Service.NFC != nil && requiresExplicit {
 			return Response{}, errors.New("nativeui: NFC requires an explicit action that preserves the screen and editor")
 		}
 		if result.Service.Passkey != nil && (result.Saved != nil || result.ClearDraft) {
@@ -273,16 +274,11 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 				}
 			}
 		}
-		response.Service = cloneService(result.Service)
-		if source := result.Service.OCR; source != nil {
-			// Keep the snapshot with the action until the runtime admits it.
-			response.Service.OCR.Image = source.Image
-			response.Service.OCR.Image.Data = slices.Clone(source.Image.Data)
+		snapshot, err := snapshotService(result.Service)
+		if err != nil {
+			return Response{}, err
 		}
-		if source := result.Service.Share; source != nil && len(source.StreamFiles) != 0 {
-			// Keep the validated snapshot handles with the action until the runtime admits or refuses it.
-			response.Service.Share.StreamFiles = slices.Clone(source.StreamFiles)
-		}
+		response.Service = snapshot
 	}
 	if result.Files != nil {
 		if err := validateFiles(*result.Files, route.Files, app.extensions); err != nil {
@@ -415,4 +411,21 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		}
 	}
 	return response, nil
+}
+
+func snapshotService(service *ServiceRequest) (*ServiceRequest, error) {
+	snapshot := cloneService(service)
+	if snapshot == nil {
+		return nil, errors.New("nativeui: invalid service request encoding")
+	}
+	if source := service.OCR; source != nil {
+		// Keep the snapshot with the action until the runtime admits it.
+		snapshot.OCR.Image = source.Image
+		snapshot.OCR.Image.Data = slices.Clone(source.Image.Data)
+	}
+	if source := service.Share; source != nil && len(source.StreamFiles) != 0 {
+		// Keep the validated snapshot handles with the action until the runtime admits or refuses it.
+		snapshot.Share.StreamFiles = slices.Clone(source.StreamFiles)
+	}
+	return snapshot, nil
 }
