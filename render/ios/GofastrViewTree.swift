@@ -256,10 +256,11 @@ final class MobileViewTreeHost: UIView {
 
     private func reconcileInternal(_ tree: MobileViewNode?, components: [MobileComponent]) {
         guard active else { return }
-        restorePendingPlacement(animated: false)
         let compMap = Dictionary(uniqueKeysWithValues: components.map { ($0.id, $0) })
         let compsChanged = compMap != currentComponents
         if tree == serverTree && rootRenderedView != nil {
+            // Go kept its tree: a node still shown in a dropped place goes back.
+            restorePendingPlacement(animated: false)
             guard compsChanged else { return }
             currentComponents = compMap
             for (compID, host) in slotHostsByID {
@@ -327,9 +328,9 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func mountTree(_ tree: MobileViewNode?, componentsChanged: Bool) {
-        // Go's tree is the authority: a node shown early in a dropped place goes back first.
-        restorePendingPlacement(animated: false)
+        // What the reader sees now, before a node shown early in a dropped place goes back: Go's tree is the authority.
         let readingPlace = captureReadingPlace()
+        restorePendingPlacement(animated: false)
         currentTree = tree
 
         // Preserve scroll offsets by node ID for any scroll view that gets replaced structurally.
@@ -3362,6 +3363,7 @@ final class MobileViewTreeHost: UIView {
         return order
     }
 
+    /// A node shown early in a dropped place is about to go back, so it marks nothing.
     private func captureReadingPlace() -> ReadingPlace? {
         guard let scroll = readingScrollView(), scroll.bounds.height > 0 else { return nil }
         // At the very top new rows above should show, unless they are an earlier page.
@@ -3372,6 +3374,7 @@ final class MobileViewTreeHost: UIView {
         for (id, mounted) in mountedByID {
             let view = mounted.rootView
             if view === scroll || mounted.innerView === scroll || view.isHidden || !view.isDescendant(of: scroll) { continue }
+            if let placed = pendingPlacement?.view, view.isDescendant(of: placed) { continue }
             ids.append(id)
             tops.append(Double(readingTop(of: view, in: scroll)))
             heights.append(Double(view.bounds.height))
