@@ -49,7 +49,9 @@ func TestWindowsOCR(t *testing.T) {
 
 func TestWindowsPDFDecoder(t *testing.T) {
 	doc := &files.Document{Name: "sample.pdf", MediaType: "application/pdf", Data: fixtures.TwoPagePDF(1536, 768)}
-	ctx, cancel := context.WithTimeout(t.Context(), PDFRenderTimeout)
+	// Exercise the installed PDF engine, including cold startup. The preview's
+	// per-page deadline is independent of this multi-document test.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	for index, want := range []color.RGBA{{R: 255, A: 255}, {B: 255, A: 255}} {
 		bitmap, count, err := DecodePDF(ctx, doc, uint32(index))
@@ -79,6 +81,9 @@ func TestWindowsPDFDecoder(t *testing.T) {
 		if _, _, err := DecodePDF(ctx, doc, 0); err == nil {
 			t.Errorf("accepted %s", name)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("decoder checks did not finish: %v", err)
 	}
 	doc.Data = fixtures.TwoPagePDF(300, 300)
 	cancel()
