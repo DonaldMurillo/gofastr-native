@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/previewhost"
@@ -543,5 +544,21 @@ func TestSameOriginFrameAncestors(t *testing.T) {
 		if got := previewhost.SameOriginFrameAncestors(policy); got != want {
 			t.Errorf("%q -> %q, want %q", policy, got, want)
 		}
+	}
+}
+
+func TestPreviewDrainsLongLines(t *testing.T) {
+	huge := strings.Repeat("x", 2<<20)
+	normal := strings.Repeat("y", 65<<10)
+	reader := io.MultiReader(strings.NewReader(huge+previewListening+"false\n"+normal+"\n"+previewListening[:5]),
+		strings.NewReader(previewListening[5:]+"127.0.0.1:42\r\n"+huge+"\n"+previewListening+"duplicate\ntail"))
+	var logs strings.Builder
+	ready := make(chan string, 2)
+	must(t, readPreviewOutput(reader, &logs, ready))
+	if len(ready) != 1 || <-ready != "127.0.0.1:42" || logs.String() != normal+"\n"+previewListening+"duplicate\ntail\n" {
+		t.Fatalf("unexpected announcement or output (%d bytes)", logs.Len())
+	}
+	if err := readPreviewOutput(iotest.ErrReader(io.ErrUnexpectedEOF), io.Discard, ready); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("read error = %v", err)
 	}
 }

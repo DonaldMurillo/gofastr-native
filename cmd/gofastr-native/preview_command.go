@@ -443,24 +443,20 @@ func startPreviewChild(ctx context.Context, exe string, args []string, dir strin
 	listening, copied := make(chan string, 1), make(chan struct{})
 	go func() {
 		defer close(copied)
-		scanner := bufio.NewScanner(stdout)
-		scanner.Buffer(make([]byte, 64<<10), 1<<20)
-		announced := false
-		for scanner.Scan() {
-			line := scanner.Text()
-			if addr, ok := strings.CutPrefix(line, previewListening); ok && !announced {
-				announced = true
-				listening <- strings.TrimSpace(addr)
-				continue
-			}
-			fmt.Fprintln(io.MultiWriter(logs, child.output), line)
+		if err := readPreviewOutput(stdout, io.MultiWriter(logs, child.output), listening); err != nil {
+			child.mu.Lock()
+			child.err = fmt.Errorf("read preview output: %w", err)
+			child.mu.Unlock()
+			_ = cmd.Process.Kill()
 		}
 	}()
 	go func() {
 		<-copied
 		err := cmd.Wait()
 		child.mu.Lock()
-		child.err = err
+		if child.err == nil {
+			child.err = err
+		}
 		child.mu.Unlock()
 		close(child.exited)
 	}()
@@ -482,6 +478,36 @@ func startPreviewChild(ctx context.Context, exe string, args []string, dir strin
 	case <-ctx.Done():
 		child.stop()
 		return nil, ctx.Err()
+	}
+}
+
+// Keep draining after readiness. An oversized log line can otherwise block
+// the app on its next write. Never parse a continuation as a new announcement.
+func readPreviewOutput(stdout io.Reader, logs io.Writer, listening chan<- string) error {
+	reader := bufio.NewReaderSize(stdout, 1<<20)
+	skipping := false
+	for {
+		line, err := reader.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			skipping = true
+			continue
+		}
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if !skipping && len(line) > 0 {
+			text := strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")
+			if addr, ok := strings.CutPrefix(text, previewListening); ok && listening != nil {
+				listening <- strings.TrimSpace(addr)
+				listening = nil
+			} else {
+				fmt.Fprintln(logs, text)
+			}
+		}
+		if err == io.EOF {
+			return nil
+		}
+		skipping = false
 	}
 }
 
