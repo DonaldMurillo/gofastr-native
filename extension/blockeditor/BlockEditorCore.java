@@ -168,7 +168,7 @@ final class BlockEditorCore {
             if (latest == null || doc.draft != null || !past.contains(doc.revision)) return doc;
             if (!opening && System.nanoTime() - savedAt > LATE_MILLIS * 1000000L) return doc;
             return new DocumentData(doc.id, latest.title, doc.subtitle, doc.badge, latest.markdown, doc.readOnly, doc.placeholder,
-                doc.saveSession, latest.revision, doc.autoSave, null, doc.tokens, doc.triggers, doc.toolbarActions);
+                doc.saveSession, latest.revision, doc.autoSave, doc.hideSaveButton, null, doc.tokens, doc.triggers, doc.toolbarActions, doc.pictureSession);
         }
 
         synchronized void leave(Leaving text) {

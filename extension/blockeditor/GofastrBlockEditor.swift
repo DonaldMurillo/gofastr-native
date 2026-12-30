@@ -5270,6 +5270,10 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         pruneCustomViews()
     }
 
+    var hasPendingFlush: Bool {
+        !disposed && canSaveNow() && (isDirty() || saveCoordinator.isSaving)
+    }
+
     func flush(completion: @escaping (Bool) -> Void) {
         guard !disposed else { completion(false); return }
         tableViews.values.forEach { $0.commitEditing() }

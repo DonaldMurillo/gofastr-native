@@ -210,6 +210,7 @@ import UIKit
 protocol MobileComponentExtensionView: AnyObject {
     var view: UIView { get }
     var awaitingSystemPermission: Bool { get }
+    var hasPendingFlush: Bool { get }
     func update(payload: String, emit: @escaping (String) -> Void) throws
     func flush(completion: @escaping (Bool) -> Void)
     func dispose()
@@ -217,6 +218,7 @@ protocol MobileComponentExtensionView: AnyObject {
 
 extension MobileComponentExtensionView {
     var awaitingSystemPermission: Bool { false }
+    var hasPendingFlush: Bool { false }
     func flush(completion: @escaping (Bool) -> Void) { completion(true) }
 }
 
@@ -326,17 +328,40 @@ final class MobileComponentViews: UIStackView {
         }
     }
 
+    var hasMountedComponents: Bool { !reconciler.resources.isEmpty }
+    var hasPendingFlush: Bool { reconciler.resources.contains { $0.hasPendingFlush } }
+
     func flush(completion: @escaping (Bool) -> Void) {
-        let targets = reconciler.resources
-        guard !targets.isEmpty else { completion(true); return }
-        func step(_ index: Int) {
-            guard index < targets.count else { completion(true); return }
-            targets[index].flush { ok in
-                guard ok else { completion(false); return }
-                step(index + 1)
+        Self.flushAll([self], completion: completion)
+    }
+
+    static func flushAll(_ groups: [MobileComponentViews], completion: @escaping (Bool) -> Void) {
+        let maxPasses = 4
+        func runPass(_ pass: Int) {
+            let targets = groups.flatMap { $0.reconciler.resources }
+            guard !targets.isEmpty else { completion(true); return }
+            let toFlush = pass == 0 ? targets : targets.filter { $0.hasPendingFlush }
+            guard !toFlush.isEmpty else { completion(true); return }
+            func step(_ index: Int) {
+                guard index < toFlush.count else {
+                    let stillDirty = groups.flatMap { $0.reconciler.resources }.contains { $0.hasPendingFlush }
+                    if !stillDirty {
+                        completion(true)
+                    } else if pass + 1 < maxPasses {
+                        runPass(pass + 1)
+                    } else {
+                        completion(false)
+                    }
+                    return
+                }
+                toFlush[index].flush { ok in
+                    guard ok else { completion(false); return }
+                    step(index + 1)
+                }
             }
+            step(0)
         }
-        step(0)
+        runPass(0)
     }
 
     func dispose() {

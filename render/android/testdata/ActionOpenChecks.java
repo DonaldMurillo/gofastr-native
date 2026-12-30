@@ -248,10 +248,6 @@ public final class ActionOpenChecks extends ActivityStub {
         frame.status(reply.getJSONObject("error").optString("message"));
         return true;
     }
-    private boolean flushComponentsBeforeCommit(Frame f, String action, java.util.function.Consumer<Boolean> done) {
-        return false;
-    }
-
     // Activity methods
 
     private static void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); }

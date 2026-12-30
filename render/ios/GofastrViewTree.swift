@@ -1445,6 +1445,10 @@ final class MobileViewTreeHost: UIView {
         return (row, makeSwitchAction(node))
     }
 
+    var mountedComponentHosts: [MobileComponentViews] {
+        mountedSlotIDs.sorted().compactMap { slotHostsByID[$0] }.filter(\.hasMountedComponents)
+    }
+
     private func buildSlot(_ node: MobileViewNode) -> UIView {
         guard let compID = node.componentId, !compID.isEmpty else {
             return UIView()

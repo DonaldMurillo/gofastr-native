@@ -2893,12 +2893,26 @@ import UIKit
 final class TestFlushComponentView: MobileComponentExtensionView {
     static var events: [String] = []
     static var flushResult = true
+    static var onSecondFlushEdit: (() -> Void)?
+    static var instances: [String: TestFlushComponentView] = [:]
     let view = UIView()
-    init() { view.accessibilityIdentifier = "test.flush.component" }
+    let id: String
+    var dirty = true
+    var hasPendingFlush: Bool { dirty }
+    init(_ id: String) {
+        self.id = id
+        view.accessibilityIdentifier = "test.flush.\(id)"
+        Self.instances[id] = self
+    }
     func update(payload: String, emit: @escaping (String) -> Void) throws {}
     func flush(completion: @escaping (Bool) -> Void) {
-        Self.events.append("flush")
+        Self.events.append("flush:" + id)
         let result = Self.flushResult
+        if result { dirty = false }
+        if id == "second", let edit = Self.onSecondFlushEdit {
+            Self.onSecondFlushEdit = nil
+            edit()
+        }
         DispatchQueue.main.async { completion(result) }
     }
     func dispose() {}
@@ -2908,7 +2922,8 @@ struct TestFlushComponentFactory: MobileComponentExtensionFactory {
     static let name = "test.flush/v1"
     static func capabilities() -> [String: String] { [name: "available"] }
     static func make(payload: String, compact: Bool, emit: @escaping (String) -> Void) throws -> MobileComponentExtensionView {
-        TestFlushComponentView()
+        let obj = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any] ?? [:]
+        return TestFlushComponentView((obj["id"] as? String) ?? "main")
     }
 }
 
@@ -3099,7 +3114,7 @@ enum StartupLoadingAndFormComponentsChecks {
         controller.perform("create") { doneOK = $0 }
         waitUntil(3.0) { doneOK != nil }
         check(doneOK == true, "commit action must succeed after flush")
-        check(TestFlushComponentView.events == ["flush", "dispatch:create"], "expected flush before dispatch, got \(TestFlushComponentView.events)")
+        check(TestFlushComponentView.events == ["flush:main", "dispatch:create"], "expected flush before dispatch, got \(TestFlushComponentView.events)")
 
         TestFlushComponentView.events = []
         TestFlushComponentView.flushResult = false
@@ -3107,7 +3122,51 @@ enum StartupLoadingAndFormComponentsChecks {
         controller.perform("create") { failOK = $0 }
         waitUntil(3.0) { failOK != nil }
         check(failOK == false, "commit action must abort when flush fails")
-        check(TestFlushComponentView.events == ["flush"], "dispatch must not run after failed flush, got \(TestFlushComponentView.events)")
+        check(TestFlushComponentView.events == ["flush:main"], "dispatch must not run after failed flush, got \(TestFlushComponentView.events)")
+
+        // 3. Multi-editor convergence flush revisits an earlier editor mutated during a later editor's flush.
+        TestFlushComponentView.events = []
+        TestFlushComponentView.flushResult = true
+        let multiHost = MobileComponentViews(compact: false)
+        let multiData = Data(#"""
+        [
+          {"id": "first", "name": "test.flush/v1", "payload": "{\"id\":\"first\"}"},
+          {"id": "second", "name": "test.flush/v1", "payload": "{\"id\":\"second\"}"}
+        ]
+        """#.utf8)
+        let multiModels = try decoder.decode([MobileComponent].self, from: multiData)
+        multiHost.reconcile(multiModels)
+        TestFlushComponentView.onSecondFlushEdit = {
+            TestFlushComponentView.instances["first"]?.dirty = true
+        }
+        var multiOK: Bool?
+        multiHost.flush { multiOK = $0 }
+        waitUntil(3.0) { multiOK != nil }
+        check(multiOK == true && TestFlushComponentView.events == ["flush:first", "flush:second", "flush:first"],
+              "multi-editor convergence flush must revisit dirty earlier editor, got \(TestFlushComponentView.events)")
+        // Directly exercise flushAll convergence with a slotted screen too.
+        let slotScreenData = Data(#"""
+        {
+          "route": "/slotted",
+          "title": "Slotted",
+          "actions": [{"id": "create", "label": "Create", "primary": true, "commit": true}],
+          "view": {"kind": "slot", "componentId": "slot-ed"},
+          "components": [
+            {"id": "slot-ed", "name": "test.flush/v1", "payload": "{\"id\":\"slotted\"}"}
+          ]
+        }
+        """#.utf8)
+        TestFlushComponentView.events = []
+        TestFlushComponentView.flushResult = true
+        let slotController = NativeScreenController(try decoder.decode(MobileScreen.self, from: slotScreenData), host: formHost)
+        formWindow.rootViewController = UINavigationController(rootViewController: slotController)
+        slotController.loadViewIfNeeded()
+        slotController.view.layoutIfNeeded()
+        var slotOK: Bool?
+        slotController.perform("create") { slotOK = $0 }
+        waitUntil(3.0) { slotOK != nil }
+        check(slotOK == true && TestFlushComponentView.events == ["flush:slotted", "dispatch:create"],
+              "slotted editor must flush before commit, got \(TestFlushComponentView.events)")
     }
 }
 `

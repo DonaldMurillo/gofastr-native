@@ -672,6 +672,11 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         }
 
         @Override
+        public boolean needsFlush() {
+            return !disposed && doc != null && doc.canSave() && (isDirty() || saveCoordinator.isSaving());
+        }
+
+        @Override
         public void flush(Consumer<Boolean> done) {
             if (disposed) {
                 done.accept(false);

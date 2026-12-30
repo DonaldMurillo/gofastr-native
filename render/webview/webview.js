@@ -4116,6 +4116,15 @@
     try {
       await state.ready;
       if (!current(state) || !root.isConnected) return;
+      if (!rowButton && !reorderButton && state.config.commitActions?.includes(action) && typeof state.rendering?.flush === 'function') {
+        const flushed = await state.rendering.flush();
+        if (!current(state) || !root.isConnected) return;
+        if (!flushed) {
+          formResult(state, false);
+          status(root, 'Could not save changes before continuing.', true);
+          return;
+        }
+      }
       clearTimeout(state.checkpointTimer);
       const reply = await completeResponse(root, state, 'action', requestId, { action });
       await applyResponse(root, state, requestId, reply, opener);

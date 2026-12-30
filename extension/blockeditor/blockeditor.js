@@ -1301,15 +1301,21 @@
       // Saves that follow every pause would interrupt a screen reader.
       const quiet = customText ? failures > 1 : saving || !waiting;
       statusEl.setAttribute('aria-live', savesItself() && quiet ? 'off' : 'polite');
-      if (customText) { statusEl.textContent = customText; return; }
-      if (saving) { statusEl.textContent = 'Saving\u2026'; return; }
-      if (doc.readOnly) { statusEl.textContent = 'Read only'; return; }
-      if (!doc.saveSession) { statusEl.textContent = isDirty() ? 'Unsaved draft' : 'Draft'; return; }
+      if (customText) { statusEl.hidden = false; statusEl.textContent = customText; return; }
+      if (saving) { statusEl.hidden = false; statusEl.textContent = 'Saving\u2026'; return; }
+      if (doc.readOnly) { statusEl.hidden = false; statusEl.textContent = 'Read only'; return; }
+      if (!doc.saveSession) { statusEl.hidden = false; statusEl.textContent = isDirty() ? 'Unsaved draft' : 'Draft'; return; }
       if (waiting) {
+        statusEl.hidden = false;
         statusEl.textContent = 'Newer version available';
         showWaitingText();
         return;
       }
+      if (doc.hideSaveButton) {
+        statusEl.hidden = true;
+        return;
+      }
+      statusEl.hidden = false;
       statusEl.textContent = isDirty() ? 'Unsaved changes' : 'Saved';
     };
 
@@ -3627,6 +3633,26 @@
         if (sameDoc && !modeChanged && (picturesChanged || fewer)) renderBlocks();
 
         showText(!sameDoc || modeChanged);
+      },
+      needsFlush() {
+        return !disposed && canSave() && (saving || isDirty());
+      },
+      async flush() {
+        if (disposed) return false;
+        clearTimeout(autoSaveTimer);
+        if (!canSave()) return true;
+        for (let tries = 0; tries < 4 && (saving || isDirty()); tries++) {
+          if (saving) {
+            const done = await inFlight;
+            if (disposed) return false;
+            if (!(done && done.ok) && isDirty()) return false;
+          } else {
+            const done = await triggerSave();
+            if (disposed) return false;
+            if (!(done && done.ok) && isDirty()) return false;
+          }
+        }
+        return !disposed && !saving && !isDirty();
       },
       dispose() {
         leaveText();

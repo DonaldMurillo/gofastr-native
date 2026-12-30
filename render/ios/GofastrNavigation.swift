@@ -22,6 +22,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
     private let metadata: MobileNavigationMetadata?
     private var navigations: [UINavigationController] = []
     private var restoring = true
+    private var cancelled = false
     private var switching = false
     private var restoredRoutes = Set<String>()
     var ready: (() -> Void)?
@@ -82,7 +83,16 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
 
     func restore() { restoreTab(0) }
 
+    func cancel() {
+        guard !cancelled else { return }
+        cancelled = true
+        restoring = false
+        ready = nil
+        allRetainedScreens.forEach { $0.closeSession() }
+    }
+
     private func restoreTab(_ index: Int) {
+        guard !cancelled else { return }
         guard index < tabModels.count else {
             restoring = false
             tabBar.isUserInteractionEnabled = true
@@ -116,6 +126,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         }
         openRestorationRoute(tab.route) { [weak self] result in
             guard let self else { return }
+            guard !self.cancelled else { self.host.closeStale(result); return }
             guard case .success(let reply) = result, reply.error == nil, let screen = reply.screen else {
                 self.navigations[index].tabBarItem.isEnabled = false
                 self.restoreTab(index + 1)
@@ -129,6 +140,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
     }
 
     private func restoreStack(_ index: Int, routes: [String], depth: Int) {
+        guard !cancelled else { return }
         guard depth < routes.count, !restoredRoutes.contains(routes[depth]),
               (navigations[index].topViewController as? NativeScreenController)?.hasUncertainEditor != true else {
             restoreTab(index + 1)
@@ -136,6 +148,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         }
         openRestorationRoute(routes[depth]) { [weak self] result in
             guard let self else { return }
+            guard !self.cancelled else { self.host.closeStale(result); return }
             guard case .success(let reply) = result, reply.error == nil, let screen = reply.screen else {
                 self.restoreTab(index + 1)
                 return
@@ -149,15 +162,21 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
 
     private func openRestorationRoute(_ route: String, completion: @escaping (Result<MobileReply, Error>) -> Void) {
         host.render(route, values: [:]) { [weak self] result in
-            guard let self else { return }
+            guard let self, !self.cancelled else { return }
             guard case .success(let response) = result, let screen = response.screen else { completion(.failure(MobileHost.failure(nil))); return }
-            let retained = self.retainedScreens + (self.initial.navigationController == nil ? [self.initial] : [])
+            let retained = self.allRetainedScreens
             guard MobileRestorationSafety.canOpen(route: screen.route, draftKey: screen.form?.draft?.key, editor: screen.form != nil,
                 retained: retained.map { MobileRetainedRoute(route: $0.route, draftKey: $0.draftKey, uncertain: $0.hasUncertainEditor) }) else {
                 completion(.failure(MobileHost.failure(nil)))
                 return
             }
-            self.host.open(route, completion: completion)
+            self.host.open(route) { [weak self] openResult in
+                guard let self, !self.cancelled else {
+                    self?.host.closeStale(openResult)
+                    return
+                }
+                completion(openResult)
+            }
         }
     }
 
@@ -261,6 +280,11 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
     }
 
     var retainedScreens: [NativeScreenController] { navigations.flatMap(\.viewControllers).compactMap { $0 as? NativeScreenController } }
+
+    var allRetainedScreens: [NativeScreenController] {
+        let mounted = retainedScreens
+        return initial.navigationController == nil ? mounted + [initial] : mounted
+    }
 
     func retireProtectedScreens() {
         for navigation in navigations {
