@@ -248,6 +248,10 @@ public final class ActionOpenChecks extends ActivityStub {
         frame.status(reply.getJSONObject("error").optString("message"));
         return true;
     }
+    private void runWithFlushedComponents(Frame f, String actionId, Runnable dispatch) {
+        dispatch.run();
+    }
+
     // Activity methods
 
     private static void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); }

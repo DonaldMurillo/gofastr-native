@@ -162,6 +162,9 @@ type Document struct {
 	// AutoSave also saves a second after the last change, when the app goes to
 	// the background and when the editor closes. It needs a SaveSession.
 	AutoSave bool `json:"autoSave,omitempty"`
+	// HideSaveButton hides the editor's inline Save button when a surrounding
+	// screen action owns submission and flushes the editor before running.
+	HideSaveButton bool `json:"hideSaveButton,omitempty"`
 	// Draft is unsaved text a new editor opens with, such as the text of a
 	// Leaving save that failed. Revision must be the one the draft started
 	// from, so saving it cannot overwrite newer text.

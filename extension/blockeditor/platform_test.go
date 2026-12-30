@@ -2729,3 +2729,71 @@ func runChecks(_ e: EditorDriver) {
 `
 	runBlockEditorCatalyst(t, program, "PASS: block editor saves by itself")
 }
+
+func TestUIKitEditorHideSaveAndFlush(t *testing.T) {
+	t.Parallel()
+	const program = `
+func runChecks(_ e: EditorDriver) {
+    let embedded: [String: Any] = ["autoSave": false, "hideSaveButton": true]
+    e.open("embedded", "", extra: embedded)
+    let saveBtn = e.identified("gofastr.blockeditor.save").first
+    check(saveBtn?.isHidden == true, "inline save button must stay hidden")
+
+    var cleanFlush: Bool?
+    e.views.flush { cleanFlush = $0 }
+    e.wait("clean flush completes") { cleanFlush != nil }
+    check(cleanFlush == true && e.saves.isEmpty, "clean flush must not trigger save")
+
+    e.title.text = "Ship loading screen"
+    e.title.delegate?.textViewDidChange?(e.title)
+    e.type("Cover tab restore", in: 0)
+    e.answer(with: "{\"ok\":true,\"revision\":\"v2\"}")
+    var dirtyFlush: Bool?
+    e.views.flush { dirtyFlush = $0 }
+    e.wait("dirty flush saves") { dirtyFlush != nil }
+    check(dirtyFlush == true && e.saves.count == 1, "dirty flush must save once, got \(e.saves.count)")
+    check(e.saves[0].title == "Ship loading screen" && e.saves[0].markdown == "Cover tab restore", "saved \(e.saves[0])")
+
+    // Typing during an in-flight save must be flushed before completion resolves.
+    let gate = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var replies = ["{\"ok\":true,\"revision\":\"v3\"}", "{\"ok\":true,\"revision\":\"v4\"}"]
+    var chainedSaves: [String] = []
+    let prevBridge = GofastrBlockEditorComponent.bridge
+    GofastrBlockEditorComponent.bridge = IOSBlockEditorBridge(
+        save: { _, rev, _, md in
+            if rev == "v2" { gate.wait() }
+            lock.lock()
+            chainedSaves.append(md)
+            let reply = replies.isEmpty ? "{\"ok\":true}" : replies.removeFirst()
+            lock.unlock()
+            return reply
+        },
+        leave: { _, _, _, _ in "{\"ok\":true}" },
+        cancel: { _ in }
+    )
+    e.type("!", in: 0)
+    var chainedFlush: Bool?
+    e.views.flush { chainedFlush = $0 }
+    e.settle(0.05)
+    e.type("?", in: 0)
+    gate.signal()
+    e.wait("chained flush finishes after latest text") { chainedFlush != nil }
+    lock.lock()
+    let latestChained = chainedSaves.last
+    lock.unlock()
+    check(chainedFlush == true && latestChained == "Cover tab restore!?", "got \(String(describing: latestChained))")
+
+    // Failed flush must return false.
+    GofastrBlockEditorComponent.bridge = prevBridge
+    e.answer(with: "{\"ok\":false}")
+    e.type("x", in: 0)
+    var failedFlush: Bool?
+    e.views.flush { failedFlush = $0 }
+    e.wait("failed flush completes") { failedFlush != nil }
+    check(failedFlush == false, "failed flush must report false")
+    print("PASS: block editor hideSaveButton and flush")
+}
+`
+	runBlockEditorCatalyst(t, program, "PASS: block editor hideSaveButton and flush")
+}

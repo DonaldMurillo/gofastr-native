@@ -133,6 +133,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 optStr(json, "saveSession"),
                 optStr(json, "revision"),
                 json.optBoolean("autoSave", false),
+                json.optBoolean("hideSaveButton", false),
                 draft == null ? null : new BlockEditorCore.Draft(optStr(draft, "title"), optStr(draft, "markdown")),
                 parseTokens(json.optJSONArray("tokens")),
                 triggers,
@@ -265,6 +266,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         private String currentTitle = "";
         private final BlockEditorCore.TextBase base = new BlockEditorCore.TextBase();
         private final BlockEditorCore.AutoSave autoSave = new BlockEditorCore.AutoSave();
+        private final List<Consumer<Boolean>> pendingFlushes = new ArrayList<>();
         /** AutoSave was turned off before the text was saved. */
         private boolean owesSave = false;
         private final Runnable autoSaveTimer = () -> {
@@ -504,7 +506,10 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             boolean sessionChanged = doc != null && !doc.saveSession.equals(next.saveSession);
 
             if (!sameDocument || modeChanged || next.saveSession.isEmpty()) {
+                drainPendingFlushes(false);
                 leaveText();
+            } else if (sessionChanged) {
+                drainPendingFlushes(false);
             } else if (savesItself() && !next.autoSave && (saveCoordinator.isSaving() || isDirty())) {
                 owesSave = true;
             }
@@ -667,7 +672,46 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         }
 
         @Override
+        public boolean needsFlush() {
+            return !disposed && doc != null && doc.canSave() && (isDirty() || saveCoordinator.isSaving());
+        }
+
+        @Override
+        public void flush(Consumer<Boolean> done) {
+            if (disposed) {
+                done.accept(false);
+                return;
+            }
+            host.removeCallbacks(autoSaveTimer);
+            if (doc == null || !doc.canSave()) {
+                done.accept(true);
+                return;
+            }
+            if (saveCoordinator.isSaving()) {
+                pendingFlushes.add(done);
+                return;
+            }
+            if (!isDirty()) {
+                done.accept(true);
+                return;
+            }
+            pendingFlushes.add(done);
+            triggerSave();
+        }
+
+        private void drainPendingFlushes(boolean ok) {
+            if (pendingFlushes.isEmpty()) return;
+            List<Consumer<Boolean>> callbacks = new ArrayList<>(pendingFlushes);
+            pendingFlushes.clear();
+            for (Consumer<Boolean> cb : callbacks) {
+                cb.accept(ok);
+            }
+        }
+
+        @Override
         public void dispose() {
+            if (disposed) return;
+            drainPendingFlushes(false);
             leaveText();
             // An upload that still runs ends here: its picture is not added.
             String pictureSession = doc == null ? "" : doc.pictureSession;
@@ -713,7 +757,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             saveCoordinator.cancelInFlightSave();
             autoSave.reset();
             base.stopSaving();
-            saveButton.setEnabled(doc != null && doc.canSave());
+            saveButton.setEnabled(doc != null && doc.canSave() && !doc.hideSaveButton);
+            drainPendingFlushes(false);
         }
 
         private void dismissSlashDialog() {
@@ -741,8 +786,9 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             subtitleView.setVisibility(doc.subtitle.isEmpty() ? View.GONE : View.VISIBLE);
 
             boolean canSave = doc.canSave();
-            saveButton.setVisibility(canSave ? View.VISIBLE : View.GONE);
-            saveButton.setEnabled(canSave && !saveCoordinator.isSaving());
+            boolean showSave = canSave && !doc.hideSaveButton;
+            saveButton.setVisibility(showSave ? View.VISIBLE : View.GONE);
+            saveButton.setEnabled(showSave && !saveCoordinator.isSaving());
             toolbarScroll.setVisibility(doc.readOnly ? View.GONE : View.VISIBLE);
             if (pictureToolbarButton != null) pictureToolbarButton.setVisibility(doc.canAddPictures() ? View.VISIBLE : View.GONE);
             rebuildCustomToolbarActions();
@@ -826,28 +872,36 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             statusView.setAccessibilityLiveRegion(savesItself() && !announce
                 ? View.ACCESSIBILITY_LIVE_REGION_NONE : View.ACCESSIBILITY_LIVE_REGION_POLITE);
             if (saveCoordinator.isSaving()) {
+                statusView.setVisibility(View.VISIBLE);
                 statusView.setText("Saving\u2026");
                 statusView.setTextColor(0xFFD97706);
                 return;
             }
             if (doc.readOnly) {
+                statusView.setVisibility(View.VISIBLE);
                 statusView.setText("Read only");
                 statusView.setTextColor(host.muted());
                 return;
             }
             if (!doc.canSave()) {
+                statusView.setVisibility(View.VISIBLE);
                 statusView.setText(isDirty() ? "Unsaved draft" : "Draft");
                 statusView.setTextColor(host.muted());
                 return;
             }
             if (base.waiting) {
+                statusView.setVisibility(View.VISIBLE);
                 statusView.setText(newer);
                 statusView.setTextColor(0xFFD97706);
                 showWaitingText();
+            } else if (doc.hideSaveButton) {
+                statusView.setVisibility(View.GONE);
             } else if (isDirty()) {
+                statusView.setVisibility(View.VISIBLE);
                 statusView.setText("Unsaved changes");
                 statusView.setTextColor(0xFFD97706);
             } else {
+                statusView.setVisibility(View.VISIBLE);
                 statusView.setText("Saved");
                 statusView.setTextColor(0xFF15803D);
             }
@@ -1514,7 +1568,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             if (disposed || doc == null || !doc.canSave() || saveCoordinator.isSaving()) return;
             final String titleSnapshot = currentTitle;
             final String rendered = BlockEditorCore.renderMarkdown(blocks);
-            saveCoordinator.startSave(
+            boolean started = saveCoordinator.startSave(
                 doc.readOnly,
                 session(),
                 base.revision,
@@ -1524,7 +1578,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                     @Override
                     public void onSavingChanged(boolean saving) {
                         if (saving) base.saving(titleSnapshot, rendered);
-                        saveButton.setEnabled(!saving && doc != null && doc.canSave());
+                        saveButton.setEnabled(!saving && doc != null && doc.canSave() && !doc.hideSaveButton);
                         updateStatus();
                     }
 
@@ -1534,13 +1588,24 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                         if (ok) {
                             if (base.saved(title, markdown, revision)) showText(false);
                             updateStatus();
+                            if (!pendingFlushes.isEmpty()) {
+                                if (isDirty()) {
+                                    triggerSave();
+                                } else {
+                                    drainPendingFlushes(true);
+                                }
+                            }
                         } else {
                             base.failed();
                             if (base.stopSaving()) {
                                 showText(false);
                                 // The text the app sent was the text being saved.
-                                if (!isDirty()) return;
+                                if (!isDirty()) {
+                                    drainPendingFlushes(true);
+                                    return;
+                                }
                             }
+                            statusView.setVisibility(View.VISIBLE);
                             statusView.setAccessibilityLiveRegion(autoSave.firstFailure()
                                 ? View.ACCESSIBILITY_LIVE_REGION_POLITE : View.ACCESSIBILITY_LIVE_REGION_NONE);
                             statusView.setText("Save failed");
@@ -1551,10 +1616,14 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                                 host.postDelayed(autoSaveTimer, autoSave.retryDelayMillis());
                             }
                             scheduleAutoSave();
+                            drainPendingFlushes(false);
                         }
                     }
                 }
             );
+            if (!started) {
+                drainPendingFlushes(false);
+            }
         }
 
         /** The platform's button background follows the phone, not the screen's theme. */

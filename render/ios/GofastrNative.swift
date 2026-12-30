@@ -50,6 +50,7 @@ struct MobileForm: Decodable {
     var draft: MobileDraft?
     let style: String?
     let detailsTitle: String?
+    let componentsFirst: Bool?
 }
 
 struct MobileComposerDictation: Decodable, Equatable {
@@ -865,11 +866,97 @@ final class MobileHost {
     }
 }
 
+private struct MobileLaunchTheme: Codable {
+    let appearance: String?
+    let backgroundHex: String?
+    let accentHex: String?
+
+    init?(theme: MobileScreenTheme?) {
+        guard let theme else { return nil }
+        appearance = theme.appearance
+        backgroundHex = theme.background?.solidHex
+        accentHex = theme.accentHex
+        if (appearance ?? "").isEmpty && (backgroundHex ?? "").isEmpty && (accentHex ?? "").isEmpty {
+            return nil
+        }
+    }
+
+    var screenTheme: MobileScreenTheme {
+        MobileScreenTheme(
+            appearance: appearance,
+            background: backgroundHex.map { MobileViewFill(solidHex: $0, gradient: nil) },
+            accentHex: accentHex,
+            fullBleed: nil,
+            sheetStyle: nil
+        )
+    }
+}
+
+private final class MobileLaunchViewController: UIViewController {
+    private let titleLabel = UILabel()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+
+    init(theme: MobileScreenTheme?) {
+        super.init(nibName: nil, bundle: nil)
+        let name = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? ""
+        titleLabel.text = name
+        titleLabel.font = UIFont.systemFont(ofSize: 22, weight: .bold)
+        titleLabel.textAlignment = .center
+        titleLabel.numberOfLines = 2
+        titleLabel.isHidden = name.isEmpty
+        titleLabel.accessibilityTraits = .header
+
+        spinner.hidesWhenStopped = true
+        spinner.accessibilityLabel = "Loading"
+
+        let stack = UIStackView(arrangedSubviews: [titleLabel, spinner])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        view.accessibilityIdentifier = "native.launch"
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24)
+        ])
+        apply(theme: theme)
+        spinner.startAnimating()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func apply(theme: MobileScreenTheme?, window: UIWindow? = nil) {
+        let chrome = MobileFormChrome(theme: theme)
+        view.backgroundColor = chrome.canvas ?? .systemBackground
+        titleLabel.textColor = chrome.textColor
+        spinner.color = chrome.accentColor ?? chrome.secondaryTextColor
+        MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: self)
+        MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: navigationController)
+        if let window {
+            MobileFormChrome.applyWindowInterfaceStyle(chrome.interfaceStyle, to: window)
+            if let accent = chrome.accentColor {
+                window.tintColor = accent
+            }
+        }
+    }
+
+    func stopLoading() {
+        spinner.stopAnimating()
+    }
+}
+
 public final class GofastrNativeRenderer {
     private let host: MobileHost
     // Strong: the window outlives a scene that iOS disconnects and later
     // reconnects, so the Go backend starts once per process.
     private var window: UIWindow?
+    private var restoringTabs: MobileTabController?
     private var startQueued = false
     // Written and read only on host.queue, after the queued start.
     private final class StartOutcome { var error: Error? }
@@ -916,55 +1003,118 @@ public final class GofastrNativeRenderer {
         makeWindow(MobileNativeWindow(frame: UIScreen.main.bounds))
     }
 
+    private func launchThemeKey() -> String {
+        "gofastr.native.launch-theme.v1." + host.backend.root()
+    }
+
+    private func loadLaunchTheme() -> MobileScreenTheme? {
+        guard let data = UserDefaults.standard.data(forKey: launchThemeKey()), data.count <= 4096,
+              let cached = try? JSONDecoder().decode(MobileLaunchTheme.self, from: data) else { return nil }
+        return cached.screenTheme
+    }
+
+    private func saveLaunchTheme(_ theme: MobileScreenTheme?) {
+        guard let cached = MobileLaunchTheme(theme: theme),
+              let data = try? JSONEncoder().encode(cached), data.count <= 4096 else {
+            UserDefaults.standard.removeObject(forKey: launchThemeKey())
+            return
+        }
+        UserDefaults.standard.set(data, forKey: launchThemeKey())
+    }
+
+    private func installRootController(_ controller: UIViewController, in window: UIWindow) {
+        if !UIAccessibility.isReduceMotionEnabled && window.windowScene != nil {
+            UIView.transition(with: window, duration: 0.16, options: [.transitionCrossDissolve, .allowAnimatedContent]) {
+                window.rootViewController = controller
+            }
+        } else {
+            window.rootViewController = controller
+        }
+    }
+
     private func makeWindow(_ window: UIWindow) -> UIWindow {
         window.tintColor = MobileAppearance.accent
         self.window = window
-        let launch = UIViewController()
-        launch.view.backgroundColor = .systemBackground
-        let spinner = UIActivityIndicatorView(style: .large)
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-        launch.view.addSubview(spinner)
-        NSLayoutConstraint.activate([spinner.centerXAnchor.constraint(equalTo: launch.view.centerXAnchor), spinner.centerYAnchor.constraint(equalTo: launch.view.centerYAnchor)])
-        spinner.startAnimating()
+        let launch = MobileLaunchViewController(theme: loadLaunchTheme())
         let navigation = UINavigationController(rootViewController: launch)
         navigation.navigationBar.prefersLargeTitles = true
+        navigation.setNavigationBarHidden(true, animated: false)
+        launch.apply(theme: loadLaunchTheme(), window: window)
         window.rootViewController = navigation
         window.makeKeyAndVisible()
         MobileNotificationRouter.shared.flush()
         start()
         let host = self.host
         let outcome = startOutcome
+        let failStartup: (Error) -> Void = { [weak self] error in
+            self?.starting = false
+            self?.pendingStartupRoute = nil
+            launch.stopLoading()
+            launch.showFailure(error)
+        }
         host.call({
             if let error = outcome.error { throw error }
             return try host.backend.render(host.backend.root(), "{}")
         }) { result in
-            spinner.stopAnimating()
+            guard !self.stopped else { launch.stopLoading(); return }
             switch result {
             case .success(let response):
-                guard let screen = response.screen else { launch.showFailure(MobileHost.failure(nil)); return }
+                guard let screen = response.screen else { failStartup(MobileHost.failure(nil)); return }
+                self.saveLaunchTheme(screen.theme)
+                launch.apply(theme: screen.theme, window: window)
                 if host.backend.command == nil {
+                    launch.stopLoading()
+                    navigation.setNavigationBarHidden(false, animated: false)
                     navigation.setViewControllers([NativeScreenController(screen, host: host)], animated: false)
                 } else {
                     host.connect { result in
-                        guard !self.stopped else { host.closeAppEvents(); return }
-                        guard case .success(let hello) = result, hello.error == nil else { launch.showFailure(MobileHost.failure(nil)); return }
+                        guard !self.stopped else { launch.stopLoading(); host.closeAppEvents(); return }
+                        guard case .success(let hello) = result, hello.error == nil else { failStartup(MobileHost.failure(nil)); return }
                         MobileNotificationRouter.shared.flushReplies()
                         host.publishVisibility(UIApplication.shared.applicationState != .background)
                         host.open(host.backend.root()) { result in
-                            guard case .success(let reply) = result, reply.error == nil, let model = reply.screen else { launch.showFailure(MobileHost.failure(nil)); return }
+                            guard !self.stopped else {
+                                host.closeStale(result)
+                                launch.stopLoading()
+                                return
+                            }
+                            guard case .success(let reply) = result, reply.error == nil, let model = reply.screen else { failStartup(MobileHost.failure(nil)); return }
+                            self.saveLaunchTheme(model.theme)
+                            launch.apply(theme: model.theme, window: window)
                             if model.tabs?.isEmpty == false {
                                 let tabs = MobileTabController(screen: model, host: host, reply: reply)
-                                window.rootViewController = tabs
-                                tabs.ready = { [weak self = self] in self?.finishStartup() }
+                                self.restoringTabs = tabs
+                                tabs.ready = { [weak self = self, weak window = window, weak tabs = tabs] in
+                                    guard let self, let window, let tabs else { return }
+                                    guard !self.stopped, self.restoringTabs === tabs else {
+                                        tabs.cancel()
+                                        return
+                                    }
+                                    self.restoringTabs = nil
+                                    if self.host.privacyShielded || self.privacyLockPending || UIApplication.shared.applicationState == .background {
+                                        tabs.retireProtectedScreens()
+                                    }
+                                    if !self.host.active {
+                                        tabs.allRetainedScreens.forEach { $0.suspendReads() }
+                                    }
+                                    launch.stopLoading()
+                                    self.installRootController(tabs, in: window)
+                                    self.finishStartup()
+                                }
                                 tabs.restore()
                             } else {
-                                navigation.setViewControllers([NativeScreenController(model, host: host, reply: reply)], animated: false)
+                                launch.stopLoading()
+                                navigation.setNavigationBarHidden(false, animated: false)
+                                let controller = NativeScreenController(model, host: host, reply: reply)
+                                if !self.host.active { controller.suspendReads() }
+                                navigation.setViewControllers([controller], animated: false)
                                 self.finishStartup()
                             }
                         }
                     }
                 }
-            case .failure(let error): launch.showFailure(error)
+            case .failure(let error):
+                failStartup(error)
             }
         }
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -1078,6 +1228,7 @@ public final class GofastrNativeRenderer {
         host.privacyShielded = false
         host.active = true
         retainedScreens.forEach { $0.resumeVisibleReads() }
+        if !starting { deliverPendingStartupRoute() }
         MobileNotificationRouter.shared.flush()
     }
 
@@ -1085,7 +1236,7 @@ public final class GofastrNativeRenderer {
         guard !privacyLockPending, retainedScreens.contains(where: { $0.protectionReturnRoute != nil }) else { return }
         privacyLockPending = true
         host.privacyShielded = true
-        if let tabs = window?.rootViewController as? MobileTabController {
+        if let tabs = (window?.rootViewController as? MobileTabController) ?? restoringTabs {
             tabs.retireProtectedScreens()
         } else if let navigation = window?.rootViewController as? UINavigationController {
             let retained = navigation.viewControllers.filter { controller in
@@ -1115,6 +1266,7 @@ public final class GofastrNativeRenderer {
 
     private var retainedScreens: [NativeScreenController] {
         if let tabs = window?.rootViewController as? MobileTabController { return tabs.retainedScreens }
+        if let tabs = restoringTabs { return tabs.allRetainedScreens }
         return (window?.rootViewController as? UINavigationController)?.viewControllers.compactMap { $0 as? NativeScreenController } ?? []
     }
 
@@ -1133,6 +1285,13 @@ public final class GofastrNativeRenderer {
 
     private func finishStartup() {
         starting = false
+        deliverPendingStartupRoute()
+    }
+
+    private func deliverPendingStartupRoute() {
+        guard !stopped, !starting, host.active, !privacyLockPending,
+              UIApplication.shared.applicationState == .active,
+              pendingStartupRoute != nil else { return }
         let pending = pendingStartupRoute
         pendingStartupRoute = nil
         if let route = pending?.routeIfSupported(by: host.routeCapabilities) {
@@ -1204,6 +1363,10 @@ public final class GofastrNativeRenderer {
         host.active = false
         host.foregroundGeneration += 1
         retainedScreens.forEach { $0.suspendReads() }
+        if let tabs = restoringTabs {
+            restoringTabs = nil
+            tabs.cancel()
+        }
         expireCheckpoints()
         host.foreground.cancel()
         pendingStartupRoute = nil
@@ -3518,7 +3681,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         secureStore.register(fields: form.fields)
         groupedCards.removeAll()
         let document = form.style == "document"
+        let componentsFirst = form.componentsFirst == true
         let chrome = MobileFormChrome(theme: screen.theme)
+        if componentsFirst {
+            addComponents(to: stack)
+        }
         let primaryFields = form.fields.filter { !document || $0.style != "detail" }
         var index = 0
         while index < primaryFields.count {
@@ -3540,7 +3707,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 index += 1
             }
         }
-        addImages(to: stack)
+        addImages(to: stack, includeComponents: !componentsFirst)
         let details = form.fields.filter { $0.style == "detail" }
         if document && !details.isEmpty {
             let group = MobileDisclosureGroup(form.detailsTitle ?? "Details", identifier: "native.document.details")
@@ -4586,8 +4753,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         return scroll.contentSize.height - last.contentHeight > scroll.bounds.height / 2
     }
 
-    private func addImages(to stack: UIStackView) {
-        addComponents(to: stack)
+    private func addImages(to stack: UIStackView, includeComponents: Bool = true) {
+        if includeComponents {
+            addComponents(to: stack)
+        }
         let gallery = MobileImageGallery()
         gallery.compact = screen.form?.style == "document"
         gallery.open = { [weak self] destination in self?.openDestination(destination) }
@@ -5030,10 +5199,49 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         viewTreeHost?.actionRejected()
     }
 
-    func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, composerImagePasteToken: Int? = nil, completion: ((Bool) -> Void)? = nil) {
+    private func mountedComponentGroups() -> [MobileComponentViews] {
+        var groups: [MobileComponentViews] = []
+        if let components = componentViews, components.hasMountedComponents {
+            groups.append(components)
+        }
+        if let slotted = viewTreeHost?.mountedComponentHosts {
+            groups.append(contentsOf: slotted)
+        }
+        return groups
+    }
+
+    func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, composerImagePasteToken: Int? = nil, componentsFlushed: Bool = false, completion: ((Bool) -> Void)? = nil) {
         let modalBlocking = presentedViewController != nil && !(allowDuringTriggerSheet && presentedViewController === activeTriggerSheet)
         guard !navigationBlocked, !listLoading, !modalBlocking else { completion?(false); return }
         if composerRefreshRefused, screen.composer?.action == action { completion?(false); return }
+        let commits = screen.actions?.first(where: { $0.id == action })?.commit == true || (screen.composer?.action == action && screen.composer?.disabled != true)
+        if !componentsFlushed, commits {
+            let groups = mountedComponentGroups()
+            if !groups.isEmpty {
+                let originInstance = instance
+                let originGeneration = host.foregroundGeneration
+                view.endEditing(true)
+                setBusy(true)
+                MobileComponentViews.flushAll(groups) { [weak self] ok in
+                    guard let self else { completion?(false); return }
+                    self.setBusy(false)
+                    guard ok, !self.privacyRevoked, self.instance == originInstance,
+                          self.host.foregroundGeneration == originGeneration,
+                          !self.navigationBlocked, !self.listLoading else {
+                        if !ok {
+                            self.announceFailure("Could not save changes before continuing.")
+                        }
+                        completion?(false)
+                        return
+                    }
+                    self.perform(action, extraValues: extraValues, numberLocale: numberLocale,
+                                 allowDuringTriggerSheet: allowDuringTriggerSheet,
+                                 composerImagePasteToken: composerImagePasteToken,
+                                 componentsFlushed: true, completion: completion)
+                }
+                return
+            }
+        }
         let target = SubmissionTarget(action: action, parameters: extraValues.mapValues {
             Data(HMAC<SHA256>.authenticationCode(for: Data($0.utf8), using: parameterKey))
         })
@@ -5055,7 +5263,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         actionValues = extraValues
         pendingSearch?.cancel()
         revision += 1
-        let commits = screen.actions?.first(where: { $0.id == action })?.commit == true || (screen.composer?.action == action && screen.composer?.disabled != true)
         let actionGeneration = host.foregroundGeneration
         submission = Submission(target: target, revision: current, source: instance,
                                 foregroundGeneration: actionGeneration, committing: commits,

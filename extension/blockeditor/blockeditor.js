@@ -998,6 +998,7 @@
       pictureSession,
       revision,
       autoSave: Boolean(doc.autoSave),
+      hideSaveButton: Boolean(doc.hideSaveButton),
       tokens,
       draft,
       triggers,
@@ -1300,15 +1301,21 @@
       // Saves that follow every pause would interrupt a screen reader.
       const quiet = customText ? failures > 1 : saving || !waiting;
       statusEl.setAttribute('aria-live', savesItself() && quiet ? 'off' : 'polite');
-      if (customText) { statusEl.textContent = customText; return; }
-      if (saving) { statusEl.textContent = 'Saving\u2026'; return; }
-      if (doc.readOnly) { statusEl.textContent = 'Read only'; return; }
-      if (!doc.saveSession) { statusEl.textContent = isDirty() ? 'Unsaved draft' : 'Draft'; return; }
+      if (customText) { statusEl.hidden = false; statusEl.textContent = customText; return; }
+      if (saving) { statusEl.hidden = false; statusEl.textContent = 'Saving\u2026'; return; }
+      if (doc.readOnly) { statusEl.hidden = false; statusEl.textContent = 'Read only'; return; }
+      if (!doc.saveSession) { statusEl.hidden = false; statusEl.textContent = isDirty() ? 'Unsaved draft' : 'Draft'; return; }
       if (waiting) {
+        statusEl.hidden = false;
         statusEl.textContent = 'Newer version available';
         showWaitingText();
         return;
       }
+      if (doc.hideSaveButton) {
+        statusEl.hidden = true;
+        return;
+      }
+      statusEl.hidden = false;
       statusEl.textContent = isDirty() ? 'Unsaved changes' : 'Saved';
     };
 
@@ -1337,8 +1344,8 @@
       subtitleEl.textContent = doc.subtitle;
       subtitleEl.hidden = !doc.subtitle;
       titleInput.disabled = doc.readOnly;
-      saveBtn.hidden = !canSave();
-      saveBtn.disabled = !canSave() || saving;
+      saveBtn.hidden = !canSave() || doc.hideSaveButton;
+      saveBtn.disabled = !canSave() || doc.hideSaveButton || saving;
       toolbar.hidden = doc.readOnly;
       pictureAdd.hidden = !canAddPictures();
       pictureSlash.hidden = !canAddPictures();
@@ -3220,7 +3227,7 @@
         if (activeAbort === currentAbort) activeAbort = null;
         activeSaveSession = '';
         saving = false;
-        saveBtn.disabled = !canSave();
+        saveBtn.disabled = !canSave() || doc.hideSaveButton;
         saveError = !ok;
         if (!saveError) {
           failures = 0;
@@ -3245,7 +3252,7 @@
         if (activeAbort === currentAbort) activeAbort = null;
         activeSaveSession = '';
         saving = false;
-        saveBtn.disabled = !canSave();
+        saveBtn.disabled = !canSave() || doc.hideSaveButton;
         saveFailed();
       }
     };
@@ -3626,6 +3633,31 @@
         if (sameDoc && !modeChanged && (picturesChanged || fewer)) renderBlocks();
 
         showText(!sameDoc || modeChanged);
+      },
+      needsFlush() {
+        return !disposed && canSave() && (saving || isDirty());
+      },
+      async flush() {
+        if (disposed) return false;
+        clearTimeout(autoSaveTimer);
+        if (!canSave()) return true;
+        const startDoc = doc.id;
+        const startSession = doc.saveSession;
+        const unchanged = () => !disposed && doc.id === startDoc && doc.saveSession === startSession;
+        for (let tries = 0; tries < 4 && (saving || isDirty()); tries++) {
+          let pending;
+          if (saving) {
+            pending = inFlight;
+          } else {
+            const run = triggerSave();
+            pending = inFlight;
+            await run;
+          }
+          const done = pending ? await pending : null;
+          if (!unchanged()) return false;
+          if (!(done && done.ok)) return false;
+        }
+        return unchanged() && !saving && !isDirty();
       },
       dispose() {
         leaveText();

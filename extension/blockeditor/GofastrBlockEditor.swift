@@ -658,6 +658,7 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
     /// The token of the Go picture session.
     var pictureSession: String?
     let autoSave: Bool?
+    let hideSaveButton: Bool?
     let draft: GofastrBlockEditorDraft?
     let tokens: [GofastrBlockEditorToken]?
     let triggers: [GofastrBlockTrigger]?
@@ -666,6 +667,7 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
     var isReadOnly: Bool { readOnly ?? false }
     var canSave: Bool { !isReadOnly && !(saveSession ?? "").isEmpty }
     var savesItself: Bool { canSave && autoSave == true }
+    var hidesSaveButton: Bool { hideSaveButton == true }
     /// Whether people may add pictures: the session has an uploader.
     var canAddPictures: Bool { !isReadOnly && (pictureSession ?? "").hasPrefix("blu-") }
 
@@ -4864,6 +4866,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private var base: GofastrBlockEditorTextBase
     private var autoSave = GofastrBlockEditorAutoSave()
     private var autoSaveTimer: DispatchWorkItem?
+    private var pendingFlushes: [(Bool) -> Void] = []
     /// AutoSave was turned off before the text was saved.
     private var owesSave = false
     private var isPresentingSlash = false
@@ -5065,7 +5068,10 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         if !sameDocument || modeChanged { tableViews.values.forEach { $0.commitEditing() } }
 
         if !sameDocument || modeChanged || (next.saveSession ?? "").isEmpty {
+            drainPendingFlushes(false)
             leaveText()
+        } else if sessionChanged {
+            drainPendingFlushes(false)
         } else if savesItself, next.autoSave != true, saveCoordinator.isSaving || isDirty() {
             owesSave = true
         }
@@ -5264,8 +5270,34 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         pruneCustomViews()
     }
 
+    var hasPendingFlush: Bool {
+        !disposed && canSaveNow() && (isDirty() || saveCoordinator.isSaving)
+    }
+
+    func flush(completion: @escaping (Bool) -> Void) {
+        guard !disposed else { completion(false); return }
+        tableViews.values.forEach { $0.commitEditing() }
+        autoSaveTimer?.cancel()
+        autoSaveTimer = nil
+        guard canSaveNow() else { completion(true); return }
+        if saveCoordinator.isSaving {
+            pendingFlushes.append(completion)
+            return
+        }
+        guard isDirty() else { completion(true); return }
+        pendingFlushes.append(completion)
+        triggerSave(announced: false)
+    }
+
+    private func drainPendingFlushes(_ ok: Bool) {
+        let callbacks = pendingFlushes
+        pendingFlushes.removeAll()
+        callbacks.forEach { $0(ok) }
+    }
+
     func dispose() {
         guard !disposed else { return }
+        drainPendingFlushes(false)
         // Text that is still being composed in a table cell is part of what is left.
         tableViews.values.forEach { $0.commitEditing() }
         leaveText()
@@ -5323,7 +5355,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         saveCoordinator.cancelInFlightSave(bridge: GofastrBlockEditorComponent.bridge)
         autoSave.reset()
         base.stopSaving()
-        saveButton.isEnabled = canSaveNow()
+        saveButton.isEnabled = canSaveNow() && !document.hidesSaveButton
+        drainPendingFlushes(false)
     }
 
     private func canSaveNow() -> Bool {
@@ -5516,8 +5549,9 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         subtitleLabel.isHidden = subtitle.isEmpty
 
         let hasSave = canSaveNow()
-        saveButton.isHidden = !hasSave
-        saveButton.isEnabled = hasSave && !saveCoordinator.isSaving
+        let showSave = hasSave && !document.hidesSaveButton
+        saveButton.isHidden = !showSave
+        saveButton.isEnabled = showSave && !saveCoordinator.isSaving
         addRow.isHidden = document.isReadOnly
 
         let customActions = document.isReadOnly ? [] : (document.toolbarActions ?? [])
@@ -5565,25 +5599,33 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private func updateDirtyStatus() {
         scheduleAutoSave()
         if saveCoordinator.isSaving {
+            statusPill.isHidden = false
             updateStatusPill(text: "Saving…", color: .systemOrange)
             return
         }
         if document.isReadOnly {
+            statusPill.isHidden = false
             updateStatusPill(text: "Read only", color: .secondaryLabel)
             return
         }
         if !canSaveNow() {
+            statusPill.isHidden = false
             updateStatusPill(text: isDirty() ? "Unsaved draft" : "Draft", color: .secondaryLabel)
             return
         }
         if base.waiting {
+            statusPill.isHidden = false
             let newer = "Newer version available"
             if statusLabel.text != newer { UIAccessibility.post(notification: .announcement, argument: newer) }
             updateStatusPill(text: newer, color: .systemOrange)
             showWaitingText()
+        } else if document.hidesSaveButton {
+            statusPill.isHidden = true
         } else if isDirty() {
+            statusPill.isHidden = false
             updateStatusPill(text: "Unsaved changes", color: .systemOrange)
         } else {
+            statusPill.isHidden = false
             updateStatusPill(text: "Saved", color: .systemGreen)
         }
     }
@@ -5623,7 +5665,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         if announced { autoSave.pressed() }
         let rendered = GofastrBlockMarkdown.render(blocks)
         let titleSnapshot = currentTitle
-        saveCoordinator.startSave(
+        let started = saveCoordinator.startSave(
             readOnly: document.isReadOnly,
             session: session,
             revision: base.revision,
@@ -5638,27 +5680,42 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             },
             onComplete: { [weak self] ok, title, markdown, revision in
                 guard let self, !self.disposed else { return }
-                self.saveButton.isEnabled = self.canSaveNow()
+                self.saveButton.isEnabled = self.canSaveNow() && !self.document.hidesSaveButton
                 self.autoSave.finished(ok)
                 if ok {
                     if self.base.saved(title: title, markdown: markdown, revision: revision) { self.showText(replacing: false) }
                     self.updateDirtyStatus()
                     if announced { UIAccessibility.post(notification: .announcement, argument: "Document saved") }
+                    if !self.pendingFlushes.isEmpty {
+                        if self.isDirty() {
+                            self.triggerSave(announced: false)
+                        } else {
+                            self.drainPendingFlushes(true)
+                        }
+                    }
                 } else {
                     self.base.failed()
                     if self.base.stopSaving() {
                         self.showText(replacing: false)
                         // The text the app sent was the text being saved.
-                        if !self.isDirty() { return }
+                        if !self.isDirty() {
+                            self.drainPendingFlushes(true)
+                            return
+                        }
                     }
+                    self.statusPill.isHidden = false
                     self.updateStatusPill(text: "Save failed", color: .systemRed)
                     self.showWaitingText()
                     if self.savesItself { self.startAutoSaveTimer(after: self.autoSave.retryDelay) }
                     self.scheduleAutoSave()
                     if self.autoSave.firstFailure { UIAccessibility.post(notification: .announcement, argument: "Save failed") }
+                    self.drainPendingFlushes(false)
                 }
             }
         )
+        if !started {
+            drainPendingFlushes(false)
+        }
     }
 
     // MARK: - Block Stack Management

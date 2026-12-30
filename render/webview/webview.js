@@ -379,6 +379,11 @@
     root.dataset.gfwInstance = reply.instance;
     root.dataset.gfwContract = JSON.stringify(hello.contract);
     root.dataset.gfwCapabilities = JSON.stringify({ ...capabilities(), ...hello.contract?.capabilities });
+    if (reply.screen) {
+      state.config.commitActions = Array.isArray(reply.screen.actions)
+        ? reply.screen.actions.filter(a => a && a.commit).map(a => a.id)
+        : [];
+    }
     showImages(root, state, reply.screen?.images || []);
     showAttachments(root, state, reply.screen?.attachments || []);
     showComponents(root, state, reply.screen?.components || []);
@@ -624,6 +629,9 @@
           state.config.scrollTo = screen.scrollTo;
           state.config.loadEarlier = screen.loadEarlier;
           state.config.components = screen.components || [];
+          state.config.commitActions = Array.isArray(screen.actions)
+            ? screen.actions.filter(a => a && a.commit).map(a => a.id)
+            : [];
           state.screenShell = screenShell(screen);
           state.dataVersion = screen.live?.version || reply.dataVersion || '';
           state.revision = reply.revision || 0;
@@ -697,6 +705,11 @@
     }
   };
 
+  const isCommitAction = (state, action) => Boolean(
+    state.config.commitActions?.includes(action) ||
+    (state.config.composer && !state.config.composer.disabled && state.config.composer.action === action)
+  );
+
   const dispatchComponentAction = async (root, state, action, currentComponent) => {
     if (!action || modalOpen() || state.busy || state.leaving || historyBarrier?.pending || state.queryPending || state.uncertain || state.composing.size) return;
     const route = state.config.routes.find((item) => components.matchRoutePath(item.path,
@@ -713,6 +726,15 @@
     try {
       await state.ready;
       if (!current(state) || !root.isConnected || !currentComponent()) return;
+      if (isCommitAction(state, action) && typeof state.rendering?.flush === 'function') {
+        const flushed = await state.rendering.flush();
+        if (!current(state) || !root.isConnected || !currentComponent()) return;
+        if (!flushed) {
+          if (state.form) formResult(state, false);
+          status(root, 'Could not save changes before continuing.', true);
+          return;
+        }
+      }
       clearTimeout(state.checkpointTimer);
       const reply = await completeResponse(root, state, 'action', requestId, { action });
       await applyResponse(root, state, requestId, reply, opener);
@@ -4059,6 +4081,14 @@
       try {
         await state.ready;
         if (!current(state) || !root.isConnected) return;
+        if (typeof state.rendering?.flush === 'function') {
+          const flushed = await state.rendering.flush();
+          if (!current(state) || !root.isConnected) return;
+          if (!flushed) {
+            status(root, 'Could not save changes before continuing.', true);
+            return;
+          }
+        }
         clearTimeout(state.checkpointTimer);
         const reply = await completeResponse(root, state, 'action', requestId, { action });
         if (!sentEdit && current(state) && root.isConnected && !reply.error && state.config.composer?.autoScroll) {
@@ -4116,6 +4146,15 @@
     try {
       await state.ready;
       if (!current(state) || !root.isConnected) return;
+      if (!rowButton && !reorderButton && isCommitAction(state, action) && typeof state.rendering?.flush === 'function') {
+        const flushed = await state.rendering.flush();
+        if (!current(state) || !root.isConnected) return;
+        if (!flushed) {
+          formResult(state, false);
+          status(root, 'Could not save changes before continuing.', true);
+          return;
+        }
+      }
       clearTimeout(state.checkpointTimer);
       const reply = await completeResponse(root, state, 'action', requestId, { action });
       await applyResponse(root, state, requestId, reply, opener);

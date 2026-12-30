@@ -2039,7 +2039,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(a.optString("id").equals(primaryID) && !primary) { bar.addView(actionButton(f,a,true)); primary=true; } else more.add(a);
         }
         if(!more.isEmpty()) {
-            Button overflow=iconButton("More actions","more","native.more",v->showActionMenu(v,more,null,()->!f.busy,a->action(f,a.optString("id"),null))); overflow.setContentDescription("More actions");overflow.setEnabled(!f.busy && !f.uncertain); bar.addView(overflow);
+            Button overflow=iconButton("More actions","more","native.more",v->showActionMenu(v,more,null,()->!f.busy,a->triggerScreenAction(f,a.optString("id")))); overflow.setContentDescription("More actions");overflow.setEnabled(!f.busy && !f.uncertain); bar.addView(overflow);
         }
         if (f.tableView != null) f.tableView.syncInteractive();
         if (f.composerBar != null) f.composerBar.setVisibility(inPictureInPictureMode ? View.GONE : View.VISIBLE);
@@ -2060,7 +2060,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private Button actionButton(Frame f,JSONObject action,boolean primary) {
         String icon=action.optString("icon"),label=action.optString("label");
-        Button b=icon.equals("info")?iconButton(label,icon,"native.action."+action.optString("id"),v->action(f,action.optString("id"),null)):button(label,"native.action."+action.optString("id"),v->action(f,action.optString("id"),null));
+        Button b=icon.equals("info")?iconButton(label,icon,"native.action."+action.optString("id"),v->triggerScreenAction(f,action.optString("id"))):button(label,"native.action."+action.optString("id"),v->triggerScreenAction(f,action.optString("id")));
         if(primary) {
             appearance.apply(b,Appearance.Tone.PRIMARY);b.setPadding(dp(18),dp(8),dp(18),dp(8));
             if(icon.equals("compose")){b.setCompoundDrawables(appearance.icon(icon,appearance.onAccent(),20),null,null,null);b.setCompoundDrawablePadding(dp(8));}
@@ -2240,6 +2240,68 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     @Override public boolean leftSinceAction() { return leftSinceAction; }
     @Override public String lastActionID() { return lastActionID; }
+    private void triggerScreenAction(Frame f, String actionId) {
+        runWithFlushedComponents(f, actionId, () -> action(f, actionId, null));
+    }
+    private void runWithFlushedComponents(Frame f, String actionId, Runnable dispatch) {
+        if (!canAct(f)) return;
+        if (!isCommitAction(f, actionId) || f.components.isEmpty()) {
+            dispatch.run();
+            return;
+        }
+        final long originGeneration = foregroundGeneration;
+        final String originInstance = f.instance;
+        f.busy = true;
+        toolbar();
+        flushFrameComponents(f, 0, ok -> {
+            f.busy = false;
+            boolean stillValid = Boolean.TRUE.equals(ok) && foreground && !destroyed && !isFinishing()
+                && f == current && !f.retired
+                && originGeneration == foregroundGeneration && originInstance.equals(f.instance);
+            if (!stillValid) {
+                if (f == current && !f.retired && !destroyed) toolbar();
+                if (!Boolean.TRUE.equals(ok) && !f.retired && !destroyed) {
+                    f.status("Could not save changes before continuing.");
+                }
+                return;
+            }
+            dispatch.run();
+        });
+    }
+    private boolean isCommitAction(Frame f, String action) {
+        JSONArray actions = JSON.array(f.screen, "actions");
+        for (int i = 0; i < actions.length(); i++) {
+            JSONObject a = actions.optJSONObject(i);
+            if (a != null && action.equals(a.optString("id")) && a.optBoolean("commit", false)) return true;
+        }
+        JSONObject composer = f.screen.optJSONObject("composer");
+        return composer != null && !composer.optBoolean("disabled", false) && action.equals(composer.optString("action"));
+    }
+    private void flushFrameComponents(Frame f, int pass, Consumer<Boolean> done) {
+        final int maxPasses = 4;
+        List<Extensions.Component> targets = new ArrayList<>();
+        for (ComponentSlot slot : f.components.values()) {
+            if (pass == 0 || slot.component.needsFlush()) targets.add(slot.component);
+        }
+        if (targets.isEmpty()) { done.accept(true); return; }
+        flushComponentAt(f, targets, 0, pass, maxPasses, done);
+    }
+    private void flushComponentAt(Frame f, List<Extensions.Component> targets, int index, int pass, int maxPasses, Consumer<Boolean> done) {
+        if (index >= targets.size()) {
+            boolean stillDirty = false;
+            for (ComponentSlot slot : f.components.values()) {
+                if (slot.component.needsFlush()) { stillDirty = true; break; }
+            }
+            if (!stillDirty) { done.accept(true); return; }
+            if (pass + 1 < maxPasses) { flushFrameComponents(f, pass + 1, done); return; }
+            done.accept(false);
+            return;
+        }
+        targets.get(index).flush(ok -> {
+            if (!Boolean.TRUE.equals(ok)) { done.accept(false); return; }
+            flushComponentAt(f, targets, index + 1, pass, maxPasses, done);
+        });
+    }
     BooleanSupplier foregroundAction(Object owner, long generation) {
         Frame frame = current;
         if (frame == null || owner != frame) return () -> false;
@@ -3244,7 +3306,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         final List<Submission> savedActions = new ArrayList<>();
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,recoveringSavedActions,updating,modal,selectionMode,retired;
         Dialog routeDialog,comboboxDialog,composerTriggerDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
-        ScrollView scroll, composerScrollObserved; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,composerCard,composerHeaderContainer,composerTriggerTray,composerTriggerList,composerAccessoryRow,composerLeadingRow,composerTrailingRow,content,rows,media,detailsPanel; View composerDivider; TextView status,richTextView,composerTriggerHeader; EditText composerInput; Button detailsToggle,composerSend;
+        ScrollView scroll, composerScrollObserved; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,composerCard,composerHeaderContainer,composerTriggerTray,composerTriggerList,composerAccessoryRow,composerLeadingRow,composerTrailingRow,content,rows,media,componentGroup,detailsPanel; View composerDivider; TextView status,richTextView,composerTriggerHeader; EditText composerInput; Button detailsToggle,composerSend;
         ViewTree composerHeaderTree;
         ComposerTriggerMatch composerActiveTrigger;
         String composerDismissedTriggerKey = "", composerLastActionTriggerKey = "", composerLastQueryKey = "";
@@ -3446,6 +3508,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             progressLayout.bottomMargin=dp(16);
             content.addView(progressControl.view(),progressLayout);
             JSONObject form=screen.optJSONObject("form"),list=screen.optJSONObject("list");
+            boolean componentsFirst=form!=null && form.optBoolean("componentsFirst",false);
+            componentGroup=column();
+            if(componentsFirst)content.addView(componentGroup);
             if(form!=null) {
                 status(form.optString("status"));
                 JSONArray fields=JSON.array(form,"fields");
@@ -3473,7 +3538,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(list.optBoolean("refreshable"))tools.addView(button("Refresh","native.refresh",v->{recovered=false;refresh(this);}));content.addView(tools);
                 filterControls.setPadding(dp(16),dp(8),dp(16),dp(12));appearance.apply(filterControls,Appearance.Tone.SURFACE);filterControls.setVisibility(View.GONE);content.addView(filterControls);
             }
-            rows=column();content.addView(rows); media=column();content.addView(media);if(detailsPanel!=null){LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,-2);layout.topMargin=dp(20);content.addView(detailsToggle,layout);content.addView(detailsPanel);}update();
+            rows=column();content.addView(rows); media=column();content.addView(media); if(!componentsFirst)content.addView(componentGroup);if(detailsPanel!=null){LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,-2);layout.topMargin=dp(20);content.addView(detailsToggle,layout);content.addView(detailsPanel);}update();
             } finally {
                 buildingTheme = previousTheme;
             }
@@ -4591,6 +4656,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             String raw = composerSerializedInput();
             if (!canSendComposer(composer, raw)) return;
             dismissComposerTriggerUI(false);
+            runWithFlushedComponents(this, composer.optString("action"), this::submitComposerNow);
+        }
+        private void submitComposerNow() {
+            JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
+            String raw = composerSerializedInput();
+            if (!canSendComposer(composer, raw)) return;
             final String sentEdit = composerEdits.editing();
             final long sentRevision = composerRevision;
             final long sentGeneration = composerGeneration;
@@ -5333,19 +5404,21 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         if(!isSafeComponentToken(key))return;
                         String act=componentActionTarget(componentActions,key);
                         if(!act.isEmpty()){
-                            if(screen!=null && screen.has("view")) viewAction(this,act,null);
-                            else action(this,act,null);
+                            runWithFlushedComponents(this, act, () -> {
+                                if(screen!=null && screen.has("view")) viewAction(this,act,null);
+                                else action(this,act,null);
+                            });
                             return;
                         }
                         String route=componentDestinationTarget(routes,key);
                         if(!route.isEmpty())navigate(route);
                     };
                     if(previous==null || !previous.name.equals(name)) {
-                        if(previous!=null){components.remove(id);previous.component.dispose();media.removeView(previous.component.view());}
+                        if(previous!=null){components.remove(id);previous.component.dispose();View pv=previous.component.view();if(pv.getParent() instanceof ViewGroup)((ViewGroup)pv.getParent()).removeView(pv);}
                         Extensions.Factory factory=Extensions.get(name);if(!(factory instanceof Extensions.ComponentFactory))throw new IllegalStateException("No compiled component adapter");
                         Extensions.Component component=((Extensions.ComponentFactory)factory).mount(GofastrActivity.this,new JSONObject(model.optString("payload")),emit);
                         components.put(id,new ComponentSlot(name,component,generation));
-                        media.addView(component.view());
+                        (componentGroup!=null?componentGroup:media).addView(component.view());
                         if(componentsVisible)component.resume();
                     }else {
                         previous.generation=generation;

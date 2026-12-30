@@ -146,7 +146,27 @@
       }
       if (failure) throw failure;
     };
-    return { reconcile, dispose() {
+    const flush = async () => {
+      if (disposed) return false;
+      const maxPasses = 4;
+      for (let pass = 0; pass < maxPasses; pass++) {
+        let ran = false;
+        for (const entry of Array.from(entries.values())) {
+          if (!entry.active || !entry.instance || typeof entry.instance.flush !== 'function') continue;
+          if (pass > 0 && typeof entry.instance.needsFlush === 'function' && !entry.instance.needsFlush()) continue;
+          ran = true;
+          const ok = await entry.instance.flush();
+          if (disposed || ok === false) return false;
+        }
+        const stillDirty = Array.from(entries.values()).some(
+          entry => entry.active && entry.instance && typeof entry.instance.needsFlush === 'function' && entry.instance.needsFlush()
+        );
+        if (!stillDirty) return true;
+        if (!ran) return false;
+      }
+      return false;
+    };
+    return { reconcile, flush, dispose() {
       if (disposed) return;
       disposed = true;
       for (const entry of entries.values()) release(entry);
