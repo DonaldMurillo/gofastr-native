@@ -474,6 +474,10 @@ type Request struct {
 	// Instance identifies the open runtime screen instance, or is empty for
 	// stateless App.Render and App.Dispatch calls. Clients cannot spoof it.
 	Instance string
+	// ForAction reports that the screen render was invoked internally while
+	// validating an action or continuation rather than opening or refreshing
+	// a screen.
+	ForAction bool
 }
 
 // Navigation requests push, sheet, replace, pop or dismiss. Replace opens a
