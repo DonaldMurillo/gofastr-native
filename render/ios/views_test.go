@@ -613,6 +613,48 @@ func TestUIKitViewLocalStateAndSequences(t *testing.T) {
 	runUIKitCatalystChecks(t, viewLocalStateChecks)
 }
 
+func TestUIKitToastSpacerSwipeAndLargeTitleScroll(t *testing.T) {
+	t.Parallel()
+	rt := newTestRuntime(t, "/", nativeui.Route{
+		Path: "/",
+		Screen: func(_ context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+			root := nativeui.ScrollView("vertical",
+				nativeui.VStack(8,
+					nativeui.HStack(8,
+						nativeui.Text("In review").Font(14.5, "bold", "#FFFFFF"),
+						nativeui.Spacer(1),
+						nativeui.Text("0").Font(13, "semibold", "#94A3B8"),
+					).Named("header-row").AlignItems("center").PaddingXY(4, 4),
+					nativeui.Text("No tasks").Font(13, "regular", "#94A3B8"),
+					nativeui.Spacer(1),
+				).Named("board-review").AlignItems("fill").Width(272).MinSize(272, 320).Padding(10),
+				nativeui.Box(nativeui.Text("Task").Font(15, "semibold", "#FFFFFF")).Named("swipe-card").
+					WithMotion(nativeui.ViewMotion{
+						Axis:          "x",
+						MinX:          -160,
+						MaxX:          0,
+						InitialSnapID: "closed",
+						SnapPoints:    []nativeui.MotionSnap{{ID: "closed", X: 0}, {ID: "open", X: -160}},
+					}),
+				nativeui.Button("Copy", "copy_link").Named("copy-btn"),
+			).Named("root-scroll")
+			return nativeui.Screen{
+				Title:      "Docs",
+				LargeTitle: true,
+				View:       &root,
+			}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"copy_link": func(_ context.Context, _ nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Announcement: "Link copied"}, nil
+			},
+		},
+	})
+	runUIKitCatalystCommandChecks(t, toastSpacerSwipeChecks, func(line string) (string, error) {
+		return rt.CommandJSON(t.Context(), line)
+	})
+}
+
 func TestViewportSwiftContract(t *testing.T) {
 	t.Parallel()
 	requireTokenMap(t, map[string][]string{
@@ -2161,6 +2203,94 @@ import UIKit
         precondition(!MobileViewport.attach(pad, to: &action, negotiated: ["viewport/v1": "available"]))
         precondition(action["viewport"] == nil)
         precondition(send(["kind": "viewport", "version": 1, "instance": "screen", "viewRevision": 3, "viewport": pad.wire]) == "ok")
+    }
+}
+`
+
+const toastSpacerSwipeChecks = `
+import UIKit
+@main enum ToastSpacerSwipeChecks {
+    static func send(_ wire: String) -> String {
+        print(wire)
+        fflush(stdout)
+        return readLine() ?? ""
+    }
+    static func wait(_ ready: () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !ready() && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        precondition(ready(), "The command did not finish")
+    }
+    static func all(_ view: UIView) -> [UIView] { view.subviews + view.subviews.flatMap(all) }
+    static func main() {
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" }, render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: { send($0) }))
+        var connected = false
+        host.connect(MobileHelloNegotiation(capabilities: [
+            "navigation/v1": "available", "editor/v1": "available", "view/v1": "available",
+            "announcement/v1": "available", "haptics/v1": "available",
+        ], operations: [:])) { result in
+            precondition(try! result.get().error == nil)
+            connected = true
+        }
+        wait { connected }
+        var opened: MobileReply?
+        host.command(["kind": "open", "route": "/"]) { result in opened = try! result.get() }
+        wait { opened != nil }
+        guard let reply = opened, let screen = reply.screen else { fatalError("missing screen") }
+        let controller = NativeScreenController(screen, host: host, reply: reply)
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.view.layoutIfNeeded()
+        controller.viewWillAppear(false)
+        controller.viewDidAppear(false)
+        controller.view.layoutIfNeeded()
+
+        guard let scroll = all(controller.view).compactMap({ $0 as? MobileScrollView }).first else {
+            fatalError("vertical scroll view missing")
+        }
+        precondition(controller.contentScrollView(for: .top) === scroll, "view-tree controller must register primaryVerticalScrollView for large titles")
+
+        // Popping back restores the scroll registration immediately in viewWillAppear.
+        controller.viewWillDisappear(false)
+        controller.viewWillAppear(false)
+        controller.view.layoutIfNeeded()
+        guard let restoredScroll = all(controller.view).compactMap({ $0 as? MobileScrollView }).first else {
+            fatalError("vertical scroll view missing after reappear")
+        }
+        precondition(controller.contentScrollView(for: .top) === restoredScroll, "reappearing view-tree controller must re-register primaryVerticalScrollView")
+
+        // Spacer absorbs extra height inside a 320pt board column so the header stays pinned at the top.
+        guard let column = all(controller.view).first(where: { $0.accessibilityIdentifier == "board-review" }),
+              let header = all(controller.view).first(where: { $0.accessibilityIdentifier == "header-row" }) else {
+            fatalError("board column or header missing")
+        }
+        let headerInColumn = header.convert(header.bounds, to: column)
+        precondition(column.bounds.height >= 319, "board column minHeight not applied: \(column.bounds.height)")
+        precondition(headerInColumn.height < 52 && headerInColumn.minY < 20, "header stretched instead of spacer: \(headerInColumn)")
+
+        // Horizontal ViewMotion pan cancels tap touches and requires failure of the vertical scroll pan.
+        guard let swipeCard = all(controller.view).first(where: { $0.accessibilityIdentifier == "swipe-card" }),
+              let motionPan = (swipeCard.gestureRecognizers ?? []).compactMap({ $0 as? UIPanGestureRecognizer }).first else {
+            fatalError("swipe-card motion pan recognizer missing")
+        }
+        precondition(motionPan.cancelsTouchesInView, "horizontal motion pan must cancel tap touches")
+        guard let del = motionPan.delegate else { fatalError("motion pan missing delegate") }
+        let requires = del.gestureRecognizer?(motionPan, shouldBeRequiredToFailBy: restoredScroll.panGestureRecognizer) ?? false
+        precondition(requires, "vertical scroll pan must wait for horizontal motion pan failure")
+
+        // View-tree announcements render a visible toast pill when status is unmounted.
+        guard let copyBtn = all(controller.view).compactMap({ $0 as? UIButton }).first(where: { $0.title(for: .normal) == "Copy" }) else {
+            fatalError("copy button missing")
+        }
+        copyBtn.sendActions(for: .primaryActionTriggered)
+        wait {
+            guard let toast = all(controller.view).first(where: { $0.accessibilityIdentifier == "native.announcement-toast" }) else { return false }
+            let labels = all(toast).compactMap { $0 as? UILabel }
+            return toast.alpha > 0.5 && labels.contains { $0.text == "Link copied" }
+        }
+        controller.viewWillDisappear(false)
+        if let toast = all(controller.view).first(where: { $0.accessibilityIdentifier == "native.announcement-toast" }) {
+            precondition(toast.alpha == 0, "announcement toast must hide on disappear")
+        }
     }
 }
 `

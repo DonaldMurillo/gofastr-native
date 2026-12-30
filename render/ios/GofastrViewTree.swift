@@ -717,8 +717,10 @@ final class MobileViewTreeHost: UIView {
             let spacer = UIView()
             spacer.backgroundColor = .clear
             spacer.isUserInteractionEnabled = false
-            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            spacer.setContentHuggingPriority(.defaultLow, for: .vertical)
+            spacer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+            spacer.setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
+            spacer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .horizontal)
+            spacer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .vertical)
             inner = spacer
         case "text":
             inner = buildText(node)
@@ -1733,7 +1735,16 @@ final class MobileViewTreeHost: UIView {
             wrapper.onCancelHold = { [weak self] in
                 self?.cancelHold(for: nodeKey) ?? false
             }
-            wrapper.configureTouchActions(tap: g.onTap, hold: g.onHold, multiTap: g.onMultiTap) { [weak self] action, vals, haptic, local in
+            wrapper.configureTouchActions(tap: g.onTap, hold: g.onHold, multiTap: g.onMultiTap) { [weak self, weak m] action, vals, haptic, local in
+                if let self, let m, let motion = m.node.gestures?.motion, motion.axis == "x",
+                   let initID = motion.initialSnapId,
+                   let snap = motion.snapPoints?.first(where: { $0.id == initID }) {
+                    let initX = CGFloat(snap.x ?? 0)
+                    if abs(m.motionTX - initX) > 2 {
+                        self.settleMotion(m, motion: motion, x: initX, y: m.motionTY, snap: snap)
+                        return
+                    }
+                }
                 if let haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
                 self?.runLocal(local)
                 if !action.isEmpty { self?.onAction?(action, vals) }
@@ -2010,7 +2021,7 @@ final class MobileViewTreeHost: UIView {
             } else {
                 let pan = MobileMotionPanRecognizer(mounted: m, motion: motion, target: self, action: #selector(handleMotionPan(_:)))
                 pan.maximumNumberOfTouches = 1
-                pan.cancelsTouchesInView = false
+                pan.cancelsTouchesInView = true
                 wrapper.addGestureRecognizer(pan)
                 m.motionRecognizer = pan
             }
@@ -2131,6 +2142,9 @@ final class MobileViewTreeHost: UIView {
         switch gr.state {
         case .began:
             cancelAllHolds(recordCooldownIfFired: false)
+            if motion.axis == "x", motion.initialSnapId != nil {
+                closeOtherHorizontalMotions(except: m)
+            }
             m.motionBaseTX = m.motionTX
             m.motionBaseTY = m.motionTY
         case .changed:
@@ -2167,6 +2181,21 @@ final class MobileViewTreeHost: UIView {
         default:
             break
         }
+    }
+
+    private func closeOtherHorizontalMotions(except current: MountedNode) {
+        func walk(_ node: MountedNode) {
+            if node !== current, let motion = node.node.gestures?.motion, motion.axis == "x",
+               let initID = motion.initialSnapId,
+               let snap = motion.snapPoints?.first(where: { $0.id == initID }) {
+                let initX = CGFloat(snap.x ?? 0)
+                if abs(node.motionTX - initX) > 2 {
+                    settleMotion(node, motion: motion, x: initX, y: node.motionTY, snap: snap)
+                }
+            }
+            for child in node.children { walk(child) }
+        }
+        if let rootMounted { walk(rootMounted) }
     }
 
     // MARK: - Directional & Multi-Finger Swipe
@@ -4841,13 +4870,37 @@ final class MobileDragSourceHoldRecognizer: UILongPressGestureRecognizer {
     }
 }
 
-private final class MobileMotionPanRecognizer: UIPanGestureRecognizer {
+private final class MobileMotionPanRecognizer: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
     weak var mounted: MobileViewTreeHost.MountedNode?
     let motion: MobileViewMotion
     init(mounted: MobileViewTreeHost.MountedNode, motion: MobileViewMotion, target: Any?, action: Selector?) {
         self.mounted = mounted
         self.motion = motion
         super.init(target: target, action: action)
+        delegate = self
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        let v = velocity(in: view)
+        switch motion.axis {
+        case "x":
+            if abs(v.x) <= abs(v.y) * 1.15 { return false }
+            // Preserve the system back-swipe along the leading screen edge when closed.
+            if v.x > 0, let win = view?.window, location(in: win).x < 28, abs(mounted?.motionTX ?? 0) < 1 {
+                return false
+            }
+            return true
+        case "y":
+            return abs(v.y) > abs(v.x) * 1.15
+        default:
+            return true
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard motion.axis == "x", let scroll = otherGestureRecognizer.view as? UIScrollView,
+              otherGestureRecognizer === scroll.panGestureRecognizer else { return false }
+        return !(scroll.contentSize.width > scroll.bounds.width + 1)
     }
 }
 
@@ -4915,7 +4968,16 @@ private final class MobileSwipeGestureRecognizer: UISwipeGestureRecognizer, UIGe
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        otherGestureRecognizer is MobileViewTouchCountRecognizer || otherGestureRecognizer is MobileSwipeGestureRecognizer
+        if otherGestureRecognizer is MobileViewTouchCountRecognizer || otherGestureRecognizer is MobileSwipeGestureRecognizer {
+            return true
+        }
+        if (direction == .left || direction == .right),
+           let scroll = otherGestureRecognizer.view as? UIScrollView,
+           otherGestureRecognizer === scroll.panGestureRecognizer,
+           !(scroll.contentSize.width > scroll.bounds.width + 1) {
+            return true
+        }
+        return false
     }
 }
 

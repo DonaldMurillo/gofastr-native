@@ -5716,7 +5716,9 @@ final class ViewTree {
                             float primary = (allowX && allowY)
                                     ? (float) Math.hypot(dxPx, dyPx)
                                     : (allowX ? Math.abs(dxPx) : Math.abs(dyPx));
-                            if (primary >= touchSlopPx) {
+                            boolean directional = !(allowX && !allowY && Math.abs(dyPx) > Math.abs(dxPx))
+                                    && !(allowY && !allowX && Math.abs(dxPx) > Math.abs(dyPx));
+                            if (primary >= touchSlopPx && directional) {
                                 dragging = true;
                                 mounted.motionDragging = true;
                                 cancelActiveHold(false);
