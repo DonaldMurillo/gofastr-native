@@ -569,7 +569,7 @@ func TestFilesForegroundAndSettlementContract(t *testing.T) {
 		`["kind": kind, "instance": target, "revision": privacyRevoked ? 0 : bufferRevision]`,
 		`let statusOnly = privacyRevoked || (kind == "file-result" && settlementInstance != nil && protectionReturnRoute != nil)`,
 		`fields.removeValue(forKey: "values")`, `if !statusOnly && host.supportsDraftNumbers && !numbers.isEmpty`,
-		"let chained = reply.response?.presentation != nil || reply.response?.files != nil",
+		"let chained = reply.error == nil && (reply.response?.presentation != nil || reply.response?.files != nil || reply.response?.service != nil)",
 		"if !chained && reply.revision == self.bufferRevision", "(!editor.dirty || serviceRevision == self.bufferRevision)",
 		"fileID: reply.fileId", "self.finishCompletedForeground(foregroundID, restoreFocus: restoreFocus, preserveFocus: chained)")
 	start, end := strings.Index(native, "private func fileResult("), strings.Index(native, "private func finishForeground(")
