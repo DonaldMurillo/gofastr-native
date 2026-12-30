@@ -4656,6 +4656,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             String raw = composerSerializedInput();
             if (!canSendComposer(composer, raw)) return;
             dismissComposerTriggerUI(false);
+            runWithFlushedComponents(this, composer.optString("action"), this::submitComposerNow);
+        }
+        private void submitComposerNow() {
+            JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
+            String raw = composerSerializedInput();
+            if (!canSendComposer(composer, raw)) return;
             final String sentEdit = composerEdits.editing();
             final long sentRevision = composerRevision;
             final long sentGeneration = composerGeneration;

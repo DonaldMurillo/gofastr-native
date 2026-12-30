@@ -4081,6 +4081,14 @@
       try {
         await state.ready;
         if (!current(state) || !root.isConnected) return;
+        if (typeof state.rendering?.flush === 'function') {
+          const flushed = await state.rendering.flush();
+          if (!current(state) || !root.isConnected) return;
+          if (!flushed) {
+            status(root, 'Could not save changes before continuing.', true);
+            return;
+          }
+        }
         clearTimeout(state.checkpointTimer);
         const reply = await completeResponse(root, state, 'action', requestId, { action });
         if (!sentEdit && current(state) && root.isConnected && !reply.error && state.config.composer?.autoScroll) {
