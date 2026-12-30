@@ -1992,15 +1992,16 @@ final class MobileViewTreeHost: UIView {
             wrapper.offersMotionActions = motion.axis != "press" && !(motion.snapPoints ?? []).isEmpty
             if motion.axis == "x", let initID = motion.initialSnapId {
                 wrapper.isMotionOpen = { [weak m] in
-                    guard let m, let snap = motion.snapPoints?.first(where: { $0.id == initID }) else { return false }
+                    guard let m, m.node.disabled != true,
+                          let snap = motion.snapPoints?.first(where: { $0.id == initID }) else { return false }
                     return abs(m.motionTX - CGFloat(snap.x ?? 0)) > 2
                 }
                 wrapper.onCloseMotionTap = { [weak self, weak m] in
-                    guard let self, let m,
+                    guard let self, let m, m.node.disabled != true,
                           let snap = motion.snapPoints?.first(where: { $0.id == initID }) else { return false }
                     let initX = CGFloat(snap.x ?? 0)
                     guard abs(m.motionTX - initX) > 2 else { return false }
-                    self.settleMotion(m, motion: motion, x: initX, y: m.motionTY, snap: snap)
+                    self.settleMotion(m, motion: motion, x: initX, y: m.motionTY, snap: snap, silent: motion.onSnap == nil)
                     return true
                 }
             }
@@ -2012,7 +2013,7 @@ final class MobileViewTreeHost: UIView {
             }
             if motion.axis == "press" {
                 wrapper.onPressChanged = { [weak self, weak m] pressed in
-                    guard let self, let m else { return }
+                    guard let self, let m, m.node.disabled != true else { return }
                     m.motionPressActive = pressed
                     let dur = self.reducesMotion() ? 0.0 : Double(motion.springDurationMs ?? 220) / 1000.0
                     let damp = CGFloat(motion.springDamping ?? 0.78)
@@ -2029,9 +2030,16 @@ final class MobileViewTreeHost: UIView {
                 let pan = MobileMotionPanRecognizer(mounted: m, motion: motion, target: self, action: #selector(handleMotionPan(_:)))
                 pan.maximumNumberOfTouches = 1
                 pan.cancelsTouchesInView = true
+                pan.isEnabled = m.node.disabled != true
                 wrapper.addGestureRecognizer(pan)
                 m.motionRecognizer = pan
             }
+        } else if abs(m.motionTX) > 0.01 || abs(m.motionTY) > 0.01 {
+            m.motionTX = 0
+            m.motionTY = 0
+            let ox = CGFloat(style?.offsetX ?? 0)
+            let oy = CGFloat(style?.offsetY ?? 0)
+            wrapper.transform = (abs(ox) > 0.01 || abs(oy) > 0.01) ? CGAffineTransform(translationX: ox, y: oy) : .identity
         }
     }
 
@@ -2137,7 +2145,7 @@ final class MobileViewTreeHost: UIView {
     }
 
     @objc private func handleMotionPan(_ gr: MobileMotionPanRecognizer) {
-        guard let m = gr.mounted else { return }
+        guard let m = gr.mounted, m.node.disabled != true else { return }
         let motion = gr.motion
         let allowX = motion.axis == "x" || motion.axis == "both"
         let allowY = motion.axis == "y" || motion.axis == "both"
@@ -2149,7 +2157,7 @@ final class MobileViewTreeHost: UIView {
         switch gr.state {
         case .began:
             cancelAllHolds(recordCooldownIfFired: false)
-            if motion.axis == "x", motion.initialSnapId != nil {
+            if motion.axis == "x", motion.initialSnapId != nil, motion.onSnap == nil {
                 closeOtherHorizontalMotions(except: m)
             }
             m.motionBaseTX = m.motionTX
@@ -2192,12 +2200,14 @@ final class MobileViewTreeHost: UIView {
 
     private func closeOtherHorizontalMotions(except current: MountedNode) {
         func walk(_ node: MountedNode) {
-            if node !== current, let motion = node.node.gestures?.motion, motion.axis == "x",
+            if node !== current, node.node.disabled != true,
+               let motion = node.node.gestures?.motion, motion.axis == "x",
+               motion.onSnap == nil,
                let initID = motion.initialSnapId,
                let snap = motion.snapPoints?.first(where: { $0.id == initID }) {
                 let initX = CGFloat(snap.x ?? 0)
                 if abs(node.motionTX - initX) > 2 {
-                    settleMotion(node, motion: motion, x: initX, y: node.motionTY, snap: snap)
+                    settleMotion(node, motion: motion, x: initX, y: node.motionTY, snap: snap, silent: true)
                 }
             }
             for child in node.children { walk(child) }
@@ -2527,7 +2537,7 @@ final class MobileViewTreeHost: UIView {
 
     /// Springs a motion node to its resting offset and reports the snap point
     /// it landed on. Finger pans and VoiceOver snap actions share this path.
-    private func settleMotion(_ m: MountedNode, motion: MobileViewMotion, x finalX: CGFloat, y finalY: CGFloat, snap: MobileMotionSnap?) {
+    private func settleMotion(_ m: MountedNode, motion: MobileViewMotion, x finalX: CGFloat, y finalY: CGFloat, snap: MobileMotionSnap?, silent: Bool = false) {
         m.motionTX = finalX
         m.motionTY = finalY
         let dur = reducesMotion() ? 0.0 : Double(motion.springDurationMs ?? 280) / 1000.0
@@ -2540,7 +2550,7 @@ final class MobileViewTreeHost: UIView {
         } else {
             UIView.animate(withDuration: dur, delay: 0, usingSpringWithDamping: damp, initialSpringVelocity: 0.5, options: [.allowUserInteraction], animations: settle)
         }
-        if let snap, let onSnap = motion.onSnap {
+        if !silent, let snap, let onSnap = motion.onSnap {
             if let haptic = onSnap.haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
             var vals = onSnap.values ?? [:]
             vals["snapId"] = snap.id
@@ -3046,7 +3056,7 @@ final class MobileViewTreeHost: UIView {
     }
 
     /// Draws the insertion line in the gap the dropped node would open. VoiceOver never sees it.
-    private func showDropLine(dropID: String, zone: MobileViewDropZone, slot: MobileDragBoard.Slot?) {
+    private func showDropLine(dropID: String, zone: MobileViewDropZone, slot: MobileDragBoard.Slot?, point: CGPoint? = nil) {
         guard let positions = zone.positions, let slot, !slot.same, let container = positionContainer(dropID, positions) else {
             dropLine.isHidden = true
             return
@@ -3080,6 +3090,11 @@ final class MobileViewTreeHost: UIView {
                 y = before.minY - gap / 2
             } else if let after {
                 y = after.maxY + gap / 2
+            } else if let point {
+                let visible = box.intersection(bounds)
+                let lo = (visible.isNull ? box.minY : visible.minY) + 12
+                let hi = max(lo, (visible.isNull ? box.maxY : visible.maxY) - 12)
+                y = min(max(point.y, lo), hi)
             } else {
                 y = box.minY + thick
             }
@@ -3129,7 +3144,7 @@ final class MobileViewTreeHost: UIView {
             return
         }
         let slot = boardSlot(dropID: dropID, zone: target.zone, source: boardSourceView, point: point, index: nil)
-        showDropLine(dropID: dropID, zone: target.zone, slot: slot)
+        showDropLine(dropID: dropID, zone: target.zone, slot: slot, point: point)
     }
 
     private func boardEnd() {
@@ -4893,13 +4908,22 @@ private final class MobileMotionPanRecognizer: UIPanGestureRecognizer, UIGesture
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard mounted?.node.disabled != true else { return false }
         let v = velocity(in: view)
         switch motion.axis {
         case "x":
             if abs(v.x) <= abs(v.y) * 1.15 { return false }
             // Preserve the system back-swipe along the leading screen edge when closed.
-            if v.x > 0, let win = view?.window, location(in: win).x < 28, abs(mounted?.motionTX ?? 0) < 1 {
-                return false
+            let initX: CGFloat = motion.initialSnapId.flatMap { id in
+                motion.snapPoints?.first(where: { $0.id == id })?.x.map { CGFloat($0) }
+            } ?? 0
+            let isClosed = abs((mounted?.motionTX ?? 0) - initX) < 1
+            if isClosed, let win = view?.window {
+                let rtl = (view?.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+                let locX = location(in: win).x
+                if (!rtl && v.x > 0 && locX < 28) || (rtl && v.x < 0 && win.bounds.width - locX < 28) {
+                    return false
+                }
             }
             return true
         case "y":
