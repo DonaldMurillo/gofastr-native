@@ -353,17 +353,24 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 }
 
 type instanceKey struct{}
+type refreshRenderKey struct{}
 
 func withInstance(ctx context.Context, instance string) context.Context {
-	if instance == "" {
-		return ctx
-	}
 	return context.WithValue(ctx, instanceKey{}, instance)
 }
 
 func instanceFrom(ctx context.Context) string {
 	id, _ := ctx.Value(instanceKey{}).(string)
 	return id
+}
+
+func withRefreshRender(ctx context.Context) context.Context {
+	return context.WithValue(ctx, refreshRenderKey{}, true)
+}
+
+func refreshFrom(ctx context.Context) bool {
+	ok, _ := ctx.Value(refreshRenderKey{}).(bool)
+	return ok
 }
 
 func (runtime *Runtime) handleSession(ctx context.Context, contract Contract, command Command, reply Reply) Reply {
