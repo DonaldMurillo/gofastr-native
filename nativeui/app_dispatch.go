@@ -12,6 +12,13 @@ import (
 )
 
 type actionRequestKey struct{}
+type requireComposerDraftKey struct{}
+
+// WithRequiredComposerDraftKey marks a stateless Dispatch context so Go
+// refuses submissions for a keyed composer unless ComposerDraftValueKey matches.
+func WithRequiredComposerDraftKey(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requireComposerDraftKey{}, true)
+}
 
 // A render or a continuation must never inherit permission to open media.
 func invokeAction(ctx context.Context, handle Handle, request Request) (Result, error) {
@@ -23,14 +30,10 @@ func invokeAction(ctx context.Context, handle Handle, request Request) (Result, 
 // Dispatch invokes a registered action directly and validates its effects.
 // Errors preserve the application's original wrapping chain.
 func (app *App) Dispatch(ctx context.Context, destination, action string, values map[string]string) (Response, error) {
-	return app.dispatchWithDraftCheck(ctx, destination, action, values, nil, true, false)
+	return app.dispatch(ctx, destination, action, values, nil, true)
 }
 
 func (app *App) dispatch(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure bool) (Response, error) {
-	return app.dispatchWithDraftCheck(ctx, destination, action, values, previous, submitSecure, false)
-}
-
-func (app *App) dispatchWithDraftCheck(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure, requireComposerDraftKey bool) (Response, error) {
 	route, request, err := app.resolve(destination, values)
 	if err != nil {
 		return Response{}, err
@@ -42,7 +45,7 @@ func (app *App) dispatchWithDraftCheck(ctx context.Context, destination, action 
 		}
 		return Response{}, fmt.Errorf("%w %q", ErrUnknownAction, action)
 	}
-	screen, request, err := app.actionRequestWithDraftCheck(ctx, destination, action, request.Values, previous, submitSecure, requireComposerDraftKey)
+	screen, request, err := app.actionRequest(ctx, destination, action, request.Values, previous, submitSecure)
 	if err != nil {
 		return Response{}, err
 	}
@@ -157,10 +160,7 @@ func (app *App) dispatchWithDraftCheck(ctx context.Context, destination, action 
 }
 
 func (app *App) actionRequest(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure bool) (Screen, Request, error) {
-	return app.actionRequestWithDraftCheck(ctx, destination, action, values, previous, submitSecure, false)
-}
-
-func (app *App) actionRequestWithDraftCheck(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure, requireComposerDraftKey bool) (Screen, Request, error) {
+	requireDraftKey, _ := ctx.Value(requireComposerDraftKey{}).(bool)
 	_, request, err := app.resolve(destination, values)
 	if err != nil {
 		return Screen{}, Request{}, err
@@ -180,7 +180,7 @@ func (app *App) actionRequestWithDraftCheck(ctx context.Context, destination, ac
 	}
 	if previous == nil {
 		currentDraftKey := screen.composerDraftKey()
-		if (hasDraftKey && expectedDraftKey != currentDraftKey) || (requireComposerDraftKey && currentDraftKey != "" && !hasDraftKey) {
+		if (hasDraftKey && expectedDraftKey != currentDraftKey) || (requireDraftKey && currentDraftKey != "" && !hasDraftKey) {
 			return Screen{}, Request{}, changedComposer()
 		}
 	}

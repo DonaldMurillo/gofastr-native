@@ -1365,6 +1365,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
     private static let maxQueuedViewActions = 128
     private var queuedViewActions: [QueuedViewAction] = []
+    private var queuedSentInputs: [MobileViewTreeHost.DispatchedTextInput?] = []
     private var actionValues: [String: String] = [:]
     // Parameters can include a password or message. Keep only keyed fingerprints
     // for comparing targets, including row IDs and the composer edit marker.
@@ -4858,41 +4859,40 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func performViewAction(_ action: String, extraValues: [String: String] = [:]) {
+        let sentInput = viewTreeHost?.takeDispatchedTextInput() ?? composerBar?.takeDispatchedHeaderTextInput()
         if busy && screen.view != nil && screen.form == nil && !privacyRevoked && host.active &&
            !operationUnconfirmed && !host.foreground.isActive && presentedViewController == nil &&
            !listLoading && editor?.pending != true && editor?.unknown != true {
             if queuedViewActions.count < Self.maxQueuedViewActions {
                 queuedViewActions.append(QueuedViewAction(action: action, extraValues: extraValues))
-                viewTreeHost?.actionQueued()
-                composerBar?.headerActionQueued()
+                queuedSentInputs.append(sentInput)
+                sentInput?.markQueued()
             } else {
+                sentInput?.reject()
                 viewTreeHost?.actionRejected()
-                composerBar?.headerActionRejected()
             }
             return
         }
-        performQueued(QueuedViewAction(action: action, extraValues: extraValues))
+        performQueued(QueuedViewAction(action: action, extraValues: extraValues), sentInput: sentInput)
     }
 
     /// Runs a view action. One that cannot start or fails puts a dropped node back.
-    private func performQueued(_ next: QueuedViewAction) {
+    private func performQueued(_ next: QueuedViewAction, sentInput: MobileViewTreeHost.DispatchedTextInput? = nil) {
+        let input = sentInput ?? (queuedSentInputs.isEmpty ? nil : queuedSentInputs.removeFirst())
         perform(next.action, extraValues: next.extraValues) { [weak self] accepted in
             if !accepted { self?.viewTreeHost?.actionRejected() }
-            if accepted {
-                self?.viewTreeHost?.actionAccepted()
-                self?.composerBar?.headerActionAccepted()
-            } else {
-                self?.composerBar?.headerActionRejected()
-            }
+            if accepted { input?.accept() } else { input?.reject() }
         }
     }
 
     /// Forgets waiting view actions. Go never saw them, so a node dropped by one goes back.
     private func discardQueuedViewActions() {
+        let droppedInputs = queuedSentInputs
+        queuedSentInputs.removeAll()
+        for input in droppedInputs { input?.reject() }
         guard !queuedViewActions.isEmpty else { return }
         queuedViewActions.removeAll()
         viewTreeHost?.actionRejected()
-        composerBar?.headerActionRejected()
     }
 
     func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, composerImagePasteToken: Int? = nil, completion: ((Bool) -> Void)? = nil) {
@@ -5628,7 +5628,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         case "replace", "push", "sheet":
             guard let model = response.screen else { return }
             let edited = submitted != nil && submitted?.revision != inputRevision
-            let losesInput = navigation.kind == "replace" && hasRemainingLocalInput
+            let losesFormInput = dirty && (screen.form?.draft != nil || !committed || edited)
+            let losesInput = navigation.kind == "replace" && (losesFormInput || hasRemainingNonFormInput)
             let isTop = navigationController == nil || navigationController?.topViewController === self
             let canNavigate = !ownerClosed && !privacyRevoked && !hasUncertainEditor
                 && host.active && !host.privacyShielded
@@ -5665,11 +5666,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private var hasRemainingLocalInput: Bool {
-        dirty || editor?.dirty == true
+    private var hasRemainingNonFormInput: Bool {
+        editor?.dirty == true
             || fields.contains(where: { $0.isSecureText && !secureStore.value(for: $0.key).isEmpty })
             || composerBar?.hasUnsentInput == true
             || viewTreeHost?.hasUnsentInput == true
+    }
+
+    private var hasRemainingLocalInput: Bool {
+        dirty || hasRemainingNonFormInput
     }
 
     private func replaceTop(with controller: NativeScreenController) {
@@ -5852,8 +5857,12 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         headerHost.setContentHuggingPriority(.required, for: .vertical)
         headerHost.setContentCompressionResistancePriority(.required, for: .vertical)
         headerHost.onAction = { [weak self] action, values in
-            guard let self, !self.sending, !self.isBusy, !self.isDisabled else { return }
-            self.onHeaderAction?(action, values)
+            guard let self else { return }
+            guard !self.sending, !self.isBusy, !self.isDisabled, let onHeaderAction = self.onHeaderAction else {
+                self.headerHost.takeDispatchedTextInput()?.reject()
+                return
+            }
+            onHeaderAction(action, values)
         }
         headerHost.onDestination = { [weak self] destination in
             guard let self, !self.sending, !self.isBusy, !self.isDisabled else { return }
@@ -6259,9 +6268,9 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         }
     }
 
-    func headerActionQueued() { headerHost.actionQueued() }
-    func headerActionAccepted() { headerHost.actionAccepted() }
-    func headerActionRejected() { headerHost.actionRejected() }
+    func takeDispatchedHeaderTextInput() -> MobileViewTreeHost.DispatchedTextInput? {
+        headerHost.takeDispatchedTextInput()
+    }
 
     private func updateHeaderInteractivity() {
         let enabled = !isDisabled && !sending && !isBusy

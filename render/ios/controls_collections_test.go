@@ -1878,7 +1878,10 @@ enum FormControlsRuntimeChecks {
             }))
         let reply = try! JSONDecoder().decode(MobileReply.self, from: Data(#"""
             {"version":1,"instance":"source","screen":{"route":"/items","title":"Items","actions":[{"id":"pin","label":"Pin","commit":true}],
-             "view":{"kind":"text-input","id":"note","label":"Note","action":"send","changeAction":"draft"}}}
+             "view":{"kind":"stack","children":[
+               {"kind":"button","id":"pin-btn","label":"Pin","action":"pin"},
+               {"kind":"text-input","id":"note","label":"Note","action":"send","changeAction":"draft"}
+             ]}}}
             """#.utf8))
         let source = NativeScreenController(reply.screen!, host: host, reply: reply)
         let nav = UINavigationController(rootViewController: UIViewController())
@@ -1886,8 +1889,9 @@ enum FormControlsRuntimeChecks {
         window.makeKeyAndVisible()
         wait("The app did not become active") { UIApplication.shared.applicationState == .active }
         nav.pushViewController(source, animated: false)
+        let pinButton: UIButton = control(in: source.view) { $0.accessibilityIdentifier == "pin-btn" }!
         let input: MobileViewTextInput = control(in: source.view)!
-        source.perform("pin")
+        pinButton.sendActions(for: .primaryActionTriggered)
         wait("The destination did not start opening") { lock.withLock { opening } }
         input.field!.text = "Another note"
         input.field!.sendActions(for: .editingChanged)
@@ -1912,6 +1916,68 @@ enum FormControlsRuntimeChecks {
         wait("The retained field could not submit") { lock.withLock { receipts.last == "completed" } }
         expect(!input.dirty && nav.topViewController?.title == "Result", "A submitted view field blocked replacement")
         expect(lock.withLock { actions == ["pin:", "send:Another note"] }, "Submitted a different value")
+        if !failed { checkComposerHeaderInput(window) }
+    }
+    static func checkComposerHeaderInput(_ window: UIWindow) {
+        let lock = NSLock()
+        let release = DispatchSemaphore(value: 0)
+        var actionStarted = false
+        var receipts: [String] = []
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: { wire in
+                let command = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+                switch command["kind"] as? String {
+                case "action":
+                    lock.withLock { actionStarted = true }
+                    expect(release.wait(timeout: .now() + 5) == .success, "Header action was not released")
+                case "complete":
+                    let id = command["requestId"] as! String
+                    return #"{"version":1,"revision":0,"committed":true,"effectIds":{"navigation":"\#(id)"},"response":{"version":1,"navigation":{"kind":"replace","route":"/result"}}}"#
+                case "ack":
+                    lock.withLock { receipts.append((command["receipt"] as! [String: String])["status"]!) }
+                default: break
+                }
+                return #"{"version":1}"#
+            }))
+        let reply = try! JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"source","screen":{"route":"/chat","title":"Chat","text":"Chat",
+             "actions":[{"id":"archive","label":"Archive","commit":true}],
+             "composer":{"action":"send","multiline":true,"header":{"kind":"text-input","id":"hdr-note","label":"Header","action":"hdr_send","changeAction":"hdr_draft"}}}}
+            """#.utf8))
+        let source = NativeScreenController(reply.screen!, host: host, reply: reply)
+        show(source, in: window)
+        let nav = source.navigationController!
+        let headerInput: MobileViewTextInput = control(in: source.view)!
+        source.perform("archive")
+        wait("Archive action did not start") { lock.withLock { actionStarted } }
+        headerInput.field!.text = "Header note"
+        headerInput.field!.sendActions(for: .editingChanged)
+        headerInput.sendChange()
+        release.signal()
+        wait("Header replacement did not settle") { lock.withLock { !receipts.isEmpty } }
+        expect(lock.withLock { receipts == ["cancelled"] } && nav.topViewController === source && headerInput.dirty && headerInput.field?.text == "Header note",
+               "Busy composer header dropped unsent text on replace")
+    }
+    static func checkLegacyWithoutDraft(_ window: UIWindow) {
+        let model = try! JSONDecoder().decode(MobileScreen.self, from: Data(#"""
+            {"route":"/new","title":"Create","actions":[{"id":"save","label":"Save","commit":true}],
+             "form":{"fields":[{"key":"name","kind":"text","label":"Name","value":"First"}]}}
+            """#.utf8))
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in
+                #"{"version":1,"navigation":{"kind":"replace","route":"/item"},"screen":{"route":"/item","title":"Item"}}"#
+            }))
+        let source = NativeScreenController(model, host: host)
+        show(source, in: window)
+        let nav = source.navigationController!
+        let name: UITextField = control(in: source.view) { $0.accessibilityIdentifier == "native.field.name" }!
+        name.text = "Saved name"
+        name.sendActions(for: .editingChanged)
+        var accepted: Bool?
+        source.perform("save") { accepted = $0 }
+        wait("Legacy draftless save did not settle") { accepted != nil }
+        expect(accepted == true && nav.topViewController?.title == "Item" && nav.viewControllers.count == 1,
+               "Legacy form without draft could not replace after saving")
     }
     static func checkLegacy(_ window: UIWindow, kind: String, interruption: String) {
         let key = "draft-" + UUID().uuidString
@@ -2132,6 +2198,7 @@ enum FormControlsRuntimeChecks {
                     checkLegacy(window, kind: kind, interruption: interruption)
                 }
             }
+            checkLegacyWithoutDraft(window)
             return
         }
         if mode == "targets", let window {

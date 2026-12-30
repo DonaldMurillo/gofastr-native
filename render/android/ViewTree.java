@@ -3616,6 +3616,47 @@ final class ViewTree {
         restorePendingPlacement(true);
     }
 
+    private static final class SentTextInput {
+        final TextInputControl input;
+        final String text;
+        SentTextInput(TextInputControl input, String text) {
+            this.input = input;
+            this.text = text;
+        }
+    }
+    private SentTextInput dispatchingTextInput;
+
+    boolean hasUnsentInput() {
+        return hasUnsentInput(rootMounted);
+    }
+
+    private static boolean hasUnsentInput(MountedNode node) {
+        if (node == null) return false;
+        if (node.textInput != null && node.textInput.dirty) return true;
+        for (MountedNode child : node.children) {
+            if (hasUnsentInput(child)) return true;
+        }
+        return false;
+    }
+
+    Object dispatchedTextInput() {
+        return dispatchingTextInput;
+    }
+
+    void textInputQueued(Object token) {
+        if (token instanceof SentTextInput) ((SentTextInput) token).input.dirty = true;
+    }
+
+    void textInputAccepted(Object token) {
+        if (!(token instanceof SentTextInput)) return;
+        SentTextInput sent = (SentTextInput) token;
+        if (sent.input.text().equals(sent.text)) sent.input.dirty = false;
+    }
+
+    void textInputRejected(Object token) {
+        if (token instanceof SentTextInput) ((SentTextInput) token).input.dirty = true;
+    }
+
     /**
      * While a positional drop hands its action to the host: what stands for the placement it
      * showed. The host keeps it with the action and passes it to placementRejected. Null for
@@ -6512,8 +6553,24 @@ final class ViewTree {
         void sendChange() {
             handler.removeCallbacks(changeTask);
             changePending = false;
+            String sent = text();
             dirty = false;
-            if (mounted != null) sendValue(mounted.node, mounted.node.optString("changeAction", ""), text());
+            if (mounted == null) {
+                dirty = true;
+                return;
+            }
+            String action = mounted.node.optString("changeAction", "");
+            if (action.isEmpty() || onAction == null || mounted.node.optBoolean("disabled", false)) {
+                dirty = true;
+                return;
+            }
+            SentTextInput previous = dispatchingTextInput;
+            dispatchingTextInput = new SentTextInput(this, sent);
+            try {
+                sendValue(mounted.node, action, sent);
+            } finally {
+                dispatchingTextInput = previous;
+            }
         }
 
         /** Sends a pending change now, as leaving the field does. */
@@ -6524,8 +6581,24 @@ final class ViewTree {
         void submit() {
             handler.removeCallbacks(changeTask);
             changePending = false;
+            String sent = text();
             dirty = false;
-            if (mounted != null) sendValue(mounted.node, mounted.node.optString("action", ""), text());
+            if (mounted == null) {
+                dirty = true;
+                return;
+            }
+            String action = mounted.node.optString("action", "");
+            if (action.isEmpty() || onAction == null || mounted.node.optBoolean("disabled", false)) {
+                dirty = true;
+                return;
+            }
+            SentTextInput previous = dispatchingTextInput;
+            dispatchingTextInput = new SentTextInput(this, sent);
+            try {
+                sendValue(mounted.node, action, sent);
+            } finally {
+                dispatchingTextInput = previous;
+            }
         }
     }
 

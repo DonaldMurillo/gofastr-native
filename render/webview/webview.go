@@ -803,7 +803,7 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 		editing = composer.Edit.Text()
 		editID = composer.Edit.ID
 	}
-	children = append(children, hidden(nativeui.ComposerEditValueKey, editID))
+	children = append(children, hidden(nativeui.ComposerEditValueKey, editID), hidden(nativeui.ComposerDraftValueKey, composer.DraftKey))
 	if !usesCard {
 		inputAttrs := map[string]string{
 			"type":                    "text",

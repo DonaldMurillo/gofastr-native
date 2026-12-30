@@ -21,7 +21,7 @@ public final class ActionOpenChecks extends ActivityStub {
     private final ReadQueue screenReads = new ReadQueue();
     private final ArrayDeque<Runnable> pendingReads = new ArrayDeque<>();
     private JSONObject nextResponse = new JSONObject(), nextRead;
-    private String completeError = "";
+    private String completeError = "", directError = "";
     private String receiptId = "", lastWrite = "", lastActionID = "";
     private Runnable duringWrite, duringComplete, duringRead, duringBuild;
     private boolean loseReply, loseComplete, committed, leftSinceAction, topResumed = true;
@@ -114,7 +114,7 @@ public final class ActionOpenChecks extends ActivityStub {
     private final class Frame {
         String instance = "", dataVersion = "", message = "";
         final List<Submission> savedActions = new ArrayList<>();
-        boolean retired, modal, disposed, recovered, recoveringSavedActions, checkpointDeferred, updating, uncertain, busy, settling, watching;
+        boolean retired, modal, disposed, recovered, recoveringSavedActions, checkpointDeferred, updating, uncertain, busy, settling, watching, viewHasUnsentInput;
         long revision, viewRevision, secureRevision, composerRevision, composerGeneration;
         String composerKey = "";
         JSONObject screen = new JSONObject(), editor, deferredResponse, deferredReply;
@@ -156,6 +156,7 @@ public final class ActionOpenChecks extends ActivityStub {
         }
         void dispose() { disposed = true; }
         void status(String text) { message = text; }
+        boolean hasViewUnsentInput() { return viewHasUnsentInput; }
         void update() {
             JSONObject composer = screen.optJSONObject("composer");
             resetComposerDraft(composer);
@@ -191,6 +192,11 @@ public final class ActionOpenChecks extends ActivityStub {
                 writes++;
                 lastWrite = cmd.optString("requestId");
                 if (duringWrite != null) { duringWrite.run(); duringWrite = null; }
+                if (!directError.isEmpty()) {
+                    String code = directError;
+                    directError = "";
+                    return JSON.object("error", JSON.object("code", code, "message", "The confirmation expired."));
+                }
                 if (loseReply) { loseReply = false; return JSON.object("error", JSON.object("code", "unknown")); }
                 return JSON.object("response", nextResponse);
             case "complete":
@@ -516,6 +522,42 @@ public final class ActionOpenChecks extends ActivityStub {
         form.changed("title", "Latest", false);
         action(form, "preview", target);
         check(writes == 5, "blocked changed input after a refused continuation");
+    }
+    private void directRespondErrorAfterCommit(String code) {
+        Map<String,String> target = Map.of("target", "first");
+        nextResponse = JSON.object("presentation", JSON.object("commit", true));
+        action(form, "preview", target);
+        committed = true;
+        nextResponse = JSON.object("presentation", JSON.object("commit", false));
+        continueTask("presentation");
+        check(form.continuation != null && form.continuation.saved, "missing intermediate receipt");
+        directError = code;
+        boolean[] dismissed = {false};
+        mutate(form, "respond", JSON.object("presentationId", "dialog-2", "choice", "yes"), null,
+                () -> dismissed[0] = true, null);
+        check(dismissed[0], "left confirmation open after direct " + code + " error");
+        check(!form.uncertain && form.continuation == null && form.message.startsWith("Saved."),
+                "lost saved receipt after direct " + code + ": " + form.message);
+        action(form, "preview", target);
+        check(writes == 3, "repeated write after direct " + code);
+    }
+    private void viewInputBlocksReplace() {
+        form.screen = JSON.object("route", "/items", "view", new JSONObject(),
+                "actions", new JSONArray().put(JSON.object("id", "pin", "commit", true)));
+        form.values.clear();
+        form.viewHasUnsentInput = true;
+        begin("replace", "pin");
+        check(current == form && !form.disposed && screenReads.isEmpty(), "replaced screen with unsent view text");
+        checkReceipt("cancelled");
+        action(form, "pin", null);
+        check(writes == 1 && form.message.startsWith("Saved."), "lost pin receipt with unsent view text");
+        form.viewHasUnsentInput = false;
+        commands.clear();
+        nextResponse = navigation("replace");
+        action(form, "submit", null);
+        deliver(destination());
+        checkReceipt("completed");
+        check(current != form && form.disposed, "blocked replace after view input cleared");
     }
     private JSONObject liveListScreen(String rowATitle) {
         return JSON.object("route", "/items", "list", JSON.object("rows", new JSONArray()
@@ -1010,6 +1052,8 @@ public final class ActionOpenChecks extends ActivityStub {
         for (boolean commit : new boolean[]{false, true}) {
             for (boolean pause : new boolean[]{false, true}) new ActionOpenChecks().chained(commit, pause);
         }
+        for (String code : List.of("expired", "superseded", "conflict")) new ActionOpenChecks().directRespondErrorAfterCommit(code);
+        new ActionOpenChecks().viewInputBlocksReplace();
         for (String code : List.of("stale", "expired")) new ActionOpenChecks().liveWatchRecovery(code);
         new ActionOpenChecks().replaceAgain();
         new ActionOpenChecks().multipleSaves();

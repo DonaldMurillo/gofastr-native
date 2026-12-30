@@ -62,7 +62,26 @@ final class MobileViewTreeHost: UIView {
     private var accessibleWrappers: [MountedNode] = []
     private var scrollViewsByID: [String: UIScrollView] = [:]
     private var savedScrollOffsets: [String: CGPoint] = [:]
-    private var pendingSentInputs: [(input: () -> MobileViewTextInput?, text: String)] = []
+    struct DispatchedTextInput {
+        private weak var input: MobileViewTextInput?
+        private let text: String
+
+        init(_ input: MobileViewTextInput, text: String) {
+            self.input = input
+            self.text = text
+        }
+
+        func markQueued() { input?.markUnsent() }
+        func accept() { input?.markSent(matching: text) }
+        func reject() { input?.markUnsent() }
+    }
+
+    private var dispatchingTextInput: DispatchedTextInput?
+
+    func takeDispatchedTextInput() -> DispatchedTextInput? {
+        defer { dispatchingTextInput = nil }
+        return dispatchingTextInput
+    }
     /// Keeps overlays closed while a returning screen reads itself again, so a
     /// menu its last action closed does not flash open.
     var holdsOverlays = false {
@@ -894,13 +913,17 @@ final class MobileViewTreeHost: UIView {
         case let input as MobileViewTextInput:
             input.onSubmit = { [weak self, weak m, weak input] text in
                 guard let self, let node = m?.node else { return }
-                if let input { self.pendingSentInputs.append(({ [weak input] in input }, text)) }
-                self.sendValue(node.action, node: node, value: text)
+                let sent = input.map { DispatchedTextInput($0, text: text) }
+                self.dispatchingTextInput = sent
+                defer { self.dispatchingTextInput = nil }
+                if !self.sendValue(node.action, node: node, value: text) { sent?.reject() }
             }
             input.onChange = { [weak self, weak m, weak input] text in
                 guard let self, let node = m?.node else { return }
-                if let input { self.pendingSentInputs.append(({ [weak input] in input }, text)) }
-                self.sendValue(node.changeAction, node: node, value: text)
+                let sent = input.map { DispatchedTextInput($0, text: text) }
+                self.dispatchingTextInput = sent
+                defer { self.dispatchingTextInput = nil }
+                if !self.sendValue(node.changeAction, node: node, value: text) { sent?.reject() }
             }
         case let slider as MobileViewSlider:
             slider.onCommit = { [weak self, weak m] value in
@@ -931,11 +954,13 @@ final class MobileViewTreeHost: UIView {
     }
 
     /// Sends a control's action with its value merged into the node's values.
-    private func sendValue(_ action: String?, node: MobileViewNode, value: String) {
-        guard active, let action, !action.isEmpty, node.disabled != true else { return }
+    @discardableResult
+    private func sendValue(_ action: String?, node: MobileViewNode, value: String) -> Bool {
+        guard active, let action, !action.isEmpty, node.disabled != true, let onAction else { return false }
         var values = node.values ?? [:]
         values["value"] = value
-        onAction?(action, values)
+        onAction(action, values)
+        return true
     }
 
     func applyTheme(_ theme: MobileScreenTheme?) {
@@ -3251,26 +3276,9 @@ final class MobileViewTreeHost: UIView {
         }
     }
 
-    /// Keeps queued text-input changes marked unsent until Go receives them.
-    func actionQueued() {
-        pendingSentInputs.last?.input()?.markUnsent()
-    }
-
-    /// Clears a confirmed text-input send unless the person typed newer text.
-    func actionAccepted() {
-        guard !pendingSentInputs.isEmpty else { return }
-        let entry = pendingSentInputs.removeFirst()
-        entry.input()?.markSent(matching: entry.text)
-    }
-
     /// The screen calls this when a view action was refused or failed: a dropped node goes back.
     func actionRejected() {
         restorePendingPlacement(animated: true)
-        let pending = pendingSentInputs
-        pendingSentInputs.removeAll()
-        for entry in pending {
-            entry.input()?.markUnsent()
-        }
     }
 
     /// Where an optimistically placed node sits now, by node ID: the stack's

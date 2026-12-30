@@ -1750,7 +1750,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         // A confirmed edit can restore a separate draft without a keystroke.
         // Only replace destroys the source and its remaining local input.
         boolean wouldLoseInput() {
-            return replace && (source.hasComposerDraft() || !source.secureValues.isEmpty());
+            return replace && (source.hasComposerDraft() || !source.secureValues.isEmpty() || source.hasViewUnsentInput());
         }
         boolean superseded() {
             return wouldLoseInput() || ((replace || submission.saved) && submission.edited(source));
@@ -2230,10 +2230,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         action(f,action,extra,null);
     }
     private void action(Frame f,String action,Map<String,String> extra,Runnable rejected) {
+        action(f, action, extra, null, rejected);
+    }
+    private void action(Frame f,String action,Map<String,String> extra,Runnable accepted,Runnable rejected) {
         // An action the screen cannot take now is refused like one Go refuses.
         if(!canAct(f)) { if(rejected!=null)rejected.run(); return; }
         JSONObject extras=JSON.object("action",action);
-        mutate(f,"action",extras,extra,null,rejected);
+        mutate(f,"action",extras,extra,null,rejected,null,null,accepted);
     }
     @Override public boolean leftSinceAction() { return leftSinceAction; }
     @Override public String lastActionID() { return lastActionID; }
@@ -2336,6 +2339,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     f.busy=false; f.adoptEditor(result,req.optLong("revision"));
                     JSONObject directErr = result.optJSONObject("error");
                     if (resolvedAfterCommit(submission, result) && (!"respond".equals(kind) || directErr == null || !"validation".equals(directErr.optString("code")))) {
+                        if ("respond".equals(kind) && accepted != null) accepted.run();
                         savedWithoutNavigation(f, submission, result, settledAccepted);
                         return;
                     }
@@ -2672,12 +2676,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         final long generation;
         final String instance;
         /** Puts back what the view tree showed early for this action; null when it showed nothing. */
+        final Runnable accepted;
         final Runnable undo;
-        QueuedViewAction(String action, Map<String, String> extra, long generation, String instance, Runnable undo) {
+        QueuedViewAction(String action, Map<String, String> extra, long generation, String instance, Runnable accepted, Runnable undo) {
             this.action = action;
             this.extra = extra == null ? null : new LinkedHashMap<>(extra);
             this.generation = generation;
             this.instance = instance == null ? "" : instance;
+            this.accepted = accepted;
             this.undo = undo;
         }
     }
@@ -2688,7 +2694,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
      */
     private void viewAction(Frame f, String action, Map<String, String> extra) {
         Object placement = f.viewTree == null ? null : f.viewTree.dispatchedPlacement();
-        Runnable undo = placement == null ? null : () -> { if (f.viewTree != null) f.viewTree.placementRejected(placement); };
+        ViewTree textTree = f.viewTree != null && f.viewTree.dispatchedTextInput() != null
+                ? f.viewTree
+                : (f.composerHeaderTree != null && f.composerHeaderTree.dispatchedTextInput() != null ? f.composerHeaderTree : null);
+        Object sentInput = textTree == null ? null : textTree.dispatchedTextInput();
+        Runnable accepted = sentInput == null ? null : () -> textTree.textInputAccepted(sentInput);
+        Runnable undo = (placement == null && sentInput == null) ? null : () -> {
+            if (placement != null && f.viewTree != null) f.viewTree.placementRejected(placement);
+            if (sentInput != null) textTree.textInputRejected(sentInput);
+        };
         if (!foreground || destroyed || f != current || f.retired) {
             if (undo != null) undo.run();
             return;
@@ -2696,14 +2710,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (f.busy && f.screen != null && f.screen.has("view") && !f.screen.has("form")
                 && !f.uncertain && !navigationPending && presentation == null && !services.busy()) {
             if (f.queuedViewActions.size() < MAX_QUEUED_VIEW_ACTIONS) {
-                f.queuedViewActions.addLast(new QueuedViewAction(action, extra, foregroundGeneration, f.instance, undo));
+                if (sentInput != null) textTree.textInputQueued(sentInput);
+                f.queuedViewActions.addLast(new QueuedViewAction(action, extra, foregroundGeneration, f.instance, accepted, undo));
             } else {
                 Log.w("gofastr-native", "Dropped view action " + action + ": action queue full (" + MAX_QUEUED_VIEW_ACTIONS + ")");
                 if (undo != null) undo.run();
             }
             return;
         }
-        action(f, action, extra, undo);
+        action(f, action, extra, accepted, undo);
     }
     /** Empties the queue; every drop in it that Go never saw is undone. */
     private void discardQueuedViewActions(Frame f) {
@@ -2724,7 +2739,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             return false;
         }
         f.queuedViewActions.removeFirst();
-        action(f, next.action, next.extra, next.undo);
+        action(f, next.action, next.extra, next.accepted, next.undo);
         return true;
     }
     private boolean tryRefreshView(Frame f, String route, Map<String, String> query, String instance, long revision, int generation) {
@@ -3290,6 +3305,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Runnable searchTask;
         void rememberFocus(){View root=displayRoot();retainedFocus=root!=null?root.findFocus():null;retainedFocusTag=retainedFocus!=null && retainedFocus.getTag() instanceof String?(String)retainedFocus.getTag():"";android.graphics.Rect visible=new android.graphics.Rect();View anchor=root!=null?root:scroll;if(anchor!=null){anchor.getWindowVisibleDisplayFrame(visible);retainedKeyboard=anchor.getRootView().getHeight()-visible.bottom>dp(180);}else{retainedKeyboard=false;}if(retainedFocus instanceof EditText){caretStart=((EditText)retainedFocus).getSelectionStart();caretEnd=((EditText)retainedFocus).getSelectionEnd();}}
         void restoreFocus(){if(retainedFocus!=null && retainedFocus.isAttachedToWindow() && retainedFocus.isEnabled()){retainedFocus.requestFocus();if(retainedFocus instanceof EditText){EditText input=(EditText)retainedFocus;int size=input.length();input.setSelection(Math.max(0,Math.min(caretStart,size)),Math.max(0,Math.min(caretEnd,size)));if(retainedKeyboard)((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);}return;}if(!retainedFocusTag.isEmpty())gridState.restoreFocus(retainedFocusTag);}
+        boolean hasViewUnsentInput() {
+            return (viewTree != null && viewTree.hasUnsentInput())
+                    || (composerHeaderTree != null && composerHeaderTree.hasUnsentInput());
+        }
         void status(String message) {
             if (COMPOSER_CHANGED.equals(message) && fullBleedHost != null && this == current && foreground) {
                 Toast.makeText(GofastrActivity.this, message, Toast.LENGTH_LONG).show();
@@ -4856,6 +4875,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                                 JSONObject cur = screen == null ? null : screen.optJSONObject("composer");
                                 if (this == current && !composerSending && cur != null && !cur.optBoolean("disabled", false)) {
                                     viewAction(this, act, extra);
+                                } else if (composerHeaderTree != null) {
+                                    Object sentInput = composerHeaderTree.dispatchedTextInput();
+                                    if (sentInput != null) composerHeaderTree.textInputRejected(sentInput);
                                 }
                             },
                             dest -> {
