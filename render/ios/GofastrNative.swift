@@ -1362,10 +1362,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private struct QueuedViewAction {
         let action: String
         let extraValues: [String: String]
+        var sentInput: MobileViewTreeHost.DispatchedTextInput? = nil
     }
     private static let maxQueuedViewActions = 128
     private var queuedViewActions: [QueuedViewAction] = []
-    private var queuedSentInputs: [MobileViewTreeHost.DispatchedTextInput?] = []
     private var actionValues: [String: String] = [:]
     // Parameters can include a password or message. Keep only keyed fingerprints
     // for comparing targets, including row IDs and the composer edit marker.
@@ -4865,7 +4865,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
            !listLoading && editor?.pending != true && editor?.unknown != true {
             if queuedViewActions.count < Self.maxQueuedViewActions {
                 queuedViewActions.append(QueuedViewAction(action: action, extraValues: extraValues))
-                queuedSentInputs.append(sentInput)
+                queuedViewActions[queuedViewActions.count - 1].sentInput = sentInput
                 sentInput?.markQueued()
             } else {
                 sentInput?.reject()
@@ -4873,25 +4873,31 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             return
         }
-        performQueued(QueuedViewAction(action: action, extraValues: extraValues), sentInput: sentInput)
+        var next = QueuedViewAction(action: action, extraValues: extraValues)
+        next.sentInput = sentInput
+        performQueued(next)
     }
 
     /// Runs a view action. One that cannot start or fails puts a dropped node back.
-    private func performQueued(_ next: QueuedViewAction, sentInput: MobileViewTreeHost.DispatchedTextInput? = nil) {
-        let input = sentInput ?? (queuedSentInputs.isEmpty ? nil : queuedSentInputs.removeFirst())
+    private func performQueued(_ next: QueuedViewAction) {
+        let input = next.sentInput
         perform(next.action, extraValues: next.extraValues) { [weak self] accepted in
             if !accepted { self?.viewTreeHost?.actionRejected() }
-            if accepted { input?.accept() } else { input?.reject() }
+            if accepted {
+                input?.accept()
+            } else {
+                input?.reject()
+                self?.discardQueuedViewActions()
+            }
         }
     }
 
     /// Forgets waiting view actions. Go never saw them, so a node dropped by one goes back.
     private func discardQueuedViewActions() {
-        let droppedInputs = queuedSentInputs
-        queuedSentInputs.removeAll()
-        for input in droppedInputs { input?.reject() }
         guard !queuedViewActions.isEmpty else { return }
+        let dropped = queuedViewActions
         queuedViewActions.removeAll()
+        for item in dropped { item.sentInput?.reject() }
         viewTreeHost?.actionRejected()
     }
 

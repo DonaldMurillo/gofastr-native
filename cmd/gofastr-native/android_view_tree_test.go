@@ -410,17 +410,18 @@ class ViewTreeFrames {
     static class Services { boolean busy() { return false; } }
     static class Component { Object view() { return this; } }
     static class ComponentSlot { final Component component = new Component(); }
-    static class Tree { Object dispatching; final List<Object> undone = new ArrayList<>(); Object dispatchedPlacement() { return dispatching; } void placementRejected(Object p) { undone.add(p); } BiConsumer<String, Map<String,String>> action; Consumer<String> destination; void bind(Object s, BiConsumer<String, Map<String,String>> a, Consumer<String> d, Function<String,Object> c) { action = a; destination = d; } }
+    static class ViewTree { Object dispatching; final List<Object> undone = new ArrayList<>(); Object dispatchedPlacement() { return dispatching; } void placementRejected(Object p) { undone.add(p); } Object dispatchedTextInput() { return null; } void textInputQueued(Object t) {} void textInputAccepted(Object t) {} void textInputRejected(Object t) {} BiConsumer<String, Map<String,String>> action; Consumer<String> destination; void bind(Object s, BiConsumer<String, Map<String,String>> a, Consumer<String> d, Function<String,Object> c) { action = a; destination = d; } }
     Frame current; Object presentation; final Services services = new Services();
     boolean foreground = true, destroyed, navigationPending; long foregroundGeneration; int refreshes;
     final List<String> events = new ArrayList<>(); final List<Map<String, String>> sentValues = new ArrayList<>();
-    void action(Frame f, String n, Map<String,String> v, Runnable r) { if (canAct(f)) { events.add(n); sentValues.add(v); } }
+    void action(Frame f, String n, Map<String,String> v, Runnable r) { action(f, n, v, null, r); }
+    void action(Frame f, String n, Map<String,String> v, Runnable a, Runnable r) { if (canAct(f)) { events.add(n); sentValues.add(v); } }
     void navigate(String d) { events.add(d); } void refresh(Frame f) { refreshes++; }
     void failure(String m, Exception c) { throw new AssertionError(m, c); }
 `+canAct+queue+handleError+`
     void settle(Frame f, JSONObject response) { f.busy = false; boolean orientationReceipt = false; JSONObject nav = response.optJSONObject("navigation"); `+settlement+`
     class Frame {
-        final JSONObject screen = new JSONObject(); final Tree viewTree = new Tree();
+        final JSONObject screen = new JSONObject(); final ViewTree viewTree = new ViewTree(); ViewTree composerHeaderTree;
         final Map<String,ComponentSlot> components = new HashMap<>(); final ArrayDeque<QueuedViewAction> queuedViewActions = new ArrayDeque<>();
         JSONObject lastError, fieldErrors; long revision; String instance = "instance"; boolean busy, uncertain, retired;
         Frame() { screen.put("view", true); } void status(String m) {} void showFieldErrors(String m, JSONObject e) { fieldErrors = e; }
@@ -1922,15 +1923,16 @@ class ViewActionFixture {
     static void put(JSONObject o, String k, Object v) { o.put(k, v); }
     static class Services { boolean busy; boolean busy() { return busy; } }
     // The view tree's side: the placement a drop is handing over, and what the host told it afterwards.
-    static class Tree {
-        Object dispatching; final List<Object> rejected = new ArrayList<>(); int settled;
+    static class ViewTree {
+        Object dispatching, dispatchingInput; final List<Object> rejected = new ArrayList<>(); int settled;
         Object dispatchedPlacement() { return dispatching; } void placementRejected(Object p) { rejected.add(p); } void settlePlacement() { settled++; }
+        Object dispatchedTextInput() { return dispatchingInput; } void textInputQueued(Object t) {} void textInputAccepted(Object t) {} void textInputRejected(Object t) { rejected.add(t); }
         boolean applyPatch(JSONObject patch) { return false; } JSONObject currentTree() { return null; }
     }
     static class Frame {
         static class ReadingPlace {}
         boolean busy, retired, uncertain; String instance = "i1", dataVersion = ""; long revision = 1, viewRevision = 5;
-        JSONObject screen = new JSONObject("{\"view\":{}}"); Tree viewTree = new Tree(); Map<String, String> values = new HashMap<>();
+        JSONObject screen = new JSONObject("{\"view\":{}}"); ViewTree viewTree = new ViewTree(); ViewTree composerHeaderTree; Map<String, String> values = new HashMap<>();
         final ArrayDeque<QueuedViewAction> queuedViewActions = new ArrayDeque<>();
         ReadingPlace captureReadingPlace() { return null; } boolean shouldAutoScrollOnRefresh(JSONObject c) { return false; }
         void scrollContentToBottom() {} void settleReadingPlace(ReadingPlace p) {} void reconcileComponents() {} void update() {}
@@ -1939,7 +1941,7 @@ class ViewActionFixture {
     final Services services = new Services(); final String connection = "c";
     final List<String> sent = new ArrayList<>(); Runnable lastRejected; Consumer<JSONObject> lastCall;
     // Go takes the action: the screen is busy until its reply.
-    void mutate(Frame f, String kind, JSONObject extras, Map<String, String> extra, Runnable accepted, Runnable rejected) { sent.add(extras.optString("action")); lastRejected = rejected; f.busy = true; }
+    void mutate(Frame f, String kind, JSONObject extras, Map<String, String> extra, Runnable accepted, Runnable rejected, Long b, Long o, Runnable settledAccepted) { sent.add(extras.optString("action")); lastRejected = rejected; f.busy = true; }
     void shortCall(JSONObject req, Consumer<JSONObject> done) { lastCall = done; }
     void stopWatch() {} void watch(Frame f) {} void toolbar() {} void open(String route, Map<String, String> query, String kind, Frame f) { opens++; }
     Frame screen() { Frame f = new Frame(); current = f; sent.clear(); lastRejected = null; return f; }

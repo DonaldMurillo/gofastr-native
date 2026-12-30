@@ -2273,6 +2273,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected,Long brightnessReceipt,Long orientationReceipt,Runnable settledAccepted) {
         if(f.busy || f.retired || destroyed)return;
         if ("action".equals(kind) && f.alreadySaved(extras.optString("action"), extra)) {
+            discardQueuedViewActions(f);
             if (rejected != null) rejected.run();
             return;
         }

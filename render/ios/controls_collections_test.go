@@ -1957,6 +1957,19 @@ enum FormControlsRuntimeChecks {
         wait("Header replacement did not settle") { lock.withLock { !receipts.isEmpty } }
         expect(lock.withLock { receipts == ["cancelled"] } && nav.topViewController === source && headerInput.dirty && headerInput.field?.text == "Header note",
                "Busy composer header dropped unsent text on replace")
+
+        // Pressing Return on a changeAction-only input must not mark already-sent text dirty.
+        let changeOnly = MobileViewTextInput(multiline: false)
+        let changeNode = try! JSONDecoder().decode(MobileViewNode.self, from: Data(#"{"kind":"text-input","id":"co","label":"Note","changeAction":"draft"}"#.utf8))
+        changeOnly.configure(changeNode, label: "Note")
+        var changedValues: [String] = []
+        changeOnly.onChange = { changedValues.append($0) }
+        changeOnly.field!.text = "abc"
+        changeOnly.field!.sendActions(for: .editingChanged)
+        changeOnly.sendChange()
+        expect(!changeOnly.dirty && changedValues == ["abc"], "Change-only input did not send")
+        changeOnly.submit()
+        expect(!changeOnly.dirty && changedValues == ["abc"], "Return on change-only input marked sent text dirty")
     }
     static func checkLegacyWithoutDraft(_ window: UIWindow) {
         let model = try! JSONDecoder().decode(MobileScreen.self, from: Data(#"""
