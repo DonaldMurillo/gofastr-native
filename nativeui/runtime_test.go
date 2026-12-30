@@ -687,3 +687,60 @@ func TestRuntimeExpiresIdleConnections(t *testing.T) {
 }
 
 func stringsOfSize(size int) string { return string(make([]byte, size)) }
+
+func TestRuntimeRequestInstanceMatchesOpenAndActions(t *testing.T) {
+	var renderInstances []string
+	var actionInstances []string
+	app, err := New("/edit", Route{
+		Path: "/edit",
+		Screen: func(_ context.Context, req Request) (Screen, error) {
+			renderInstances = append(renderInstances, req.Instance)
+			return Screen{
+				Title:   "Edit",
+				Actions: []Action{{ID: "save", Label: "Save", Commit: true}},
+				Form:    &Form{Fields: []Field{{Key: "title", Label: "Title", Kind: "text"}}},
+			}, nil
+		},
+		Actions: map[string]Handle{
+			"save": func(_ context.Context, req Request) (Result, error) {
+				actionInstances = append(actionInstances, req.Instance)
+				return Result{}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Render(context.Background(), "/edit", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(renderInstances) != 1 || renderInstances[0] != "" {
+		t.Fatalf("stateless Render got Instance %q, want empty", renderInstances)
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := rt.Handle(context.Background(), Command{Version: 1, Kind: "hello", Hello: &Hello{
+		Minimum: 1, Maximum: 1, Renderer: "uikit",
+		Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable},
+	}})
+	open1 := rt.Handle(context.Background(), Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/edit"})
+	if open1.Error != nil || open1.Instance == "" {
+		t.Fatalf("open1 failed: %+v", open1.Error)
+	}
+	act1 := rt.Handle(context.Background(), Command{Version: 1, Kind: "action", Connection: hello.Connection, Instance: open1.Instance, RequestID: "r1", Action: "save", Values: map[string]string{"title": "A"}})
+	if act1.Error != nil {
+		t.Fatalf("act1 failed: %+v", act1.Error)
+	}
+	open2 := rt.Handle(context.Background(), Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/edit"})
+	if open2.Error != nil || open2.Instance == "" || open2.Instance == open1.Instance {
+		t.Fatalf("open2 instance = %q, open1 = %q, err = %+v", open2.Instance, open1.Instance, open2.Error)
+	}
+	if len(renderInstances) != 4 || renderInstances[1] != open1.Instance || renderInstances[2] != open1.Instance || renderInstances[3] != open2.Instance {
+		t.Fatalf("renderInstances = %v, want [\"\" %s %s %s]", renderInstances, open1.Instance, open1.Instance, open2.Instance)
+	}
+	if len(actionInstances) != 1 || actionInstances[0] != open1.Instance {
+		t.Fatalf("actionInstances = %v, want [%s]", actionInstances, open1.Instance)
+	}
+}

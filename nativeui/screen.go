@@ -471,6 +471,9 @@ type Request struct {
 	// tablet or landscape layout. A "viewport" command renders the screen
 	// again when the window changes.
 	Viewport Viewport
+	// Instance identifies the open runtime screen instance, or is empty for
+	// stateless App.Render and App.Dispatch calls. Clients cannot spoof it.
+	Instance string
 }
 
 // Navigation requests push, sheet, replace, pop or dismiss. Replace opens a

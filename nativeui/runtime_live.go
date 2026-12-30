@@ -48,6 +48,7 @@ func (runtime *Runtime) watch(ctx context.Context, session *runtimeSession, comm
 		return reply
 	}
 	request.Viewport = viewportFrom(ctx)
+	request.Instance = instanceFrom(ctx)
 	runtime.cancelWatch(session)
 	if session.watchWorker {
 		reply.Error = commandFailure("pending", "The preceding live read is stopping.")

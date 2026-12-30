@@ -207,6 +207,7 @@ func (app *App) actionRequest(ctx context.Context, destination, action string, v
 		}
 	}
 	request.Viewport = viewportFrom(ctx)
+	request.Instance = instanceFrom(ctx)
 	request.ComposerDraftKey = screen.composerDraftKey()
 	return screen, request, err
 }
