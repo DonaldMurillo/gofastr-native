@@ -618,6 +618,15 @@ func TestUIKitToastSpacerSwipeAndLargeTitleScroll(t *testing.T) {
 	rt := newTestRuntime(t, "/", nativeui.Route{
 		Path: "/",
 		Screen: func(_ context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+			locked := nativeui.Box(nativeui.Text("Locked").Font(15, "semibold", "#FFFFFF")).Named("disabled-swipe").
+				WithMotion(nativeui.ViewMotion{
+					Axis:          "x",
+					MinX:          -160,
+					MaxX:          0,
+					InitialSnapID: "closed",
+					SnapPoints:    []nativeui.MotionSnap{{ID: "closed", X: 0}, {ID: "open", X: -160}},
+				})
+			locked.Disabled = true
 			root := nativeui.ScrollView("vertical",
 				nativeui.VStack(8,
 					nativeui.HStack(8,
@@ -636,6 +645,7 @@ func TestUIKitToastSpacerSwipeAndLargeTitleScroll(t *testing.T) {
 						InitialSnapID: "closed",
 						SnapPoints:    []nativeui.MotionSnap{{ID: "closed", X: 0}, {ID: "open", X: -160}},
 					}),
+				locked,
 				nativeui.Button("Copy", "copy_link").Named("copy-btn"),
 			).Named("root-scroll")
 			return nativeui.Screen{
@@ -2276,6 +2286,11 @@ import UIKit
         guard let del = motionPan.delegate else { fatalError("motion pan missing delegate") }
         let requires = del.gestureRecognizer?(motionPan, shouldBeRequiredToFailBy: restoredScroll.panGestureRecognizer) ?? false
         precondition(requires, "vertical scroll pan must wait for horizontal motion pan failure")
+        guard let disabledCard = all(controller.view).first(where: { $0.accessibilityIdentifier == "disabled-swipe" }),
+              let disabledPan = (disabledCard.gestureRecognizers ?? []).compactMap({ $0 as? UIPanGestureRecognizer }).first else {
+            fatalError("disabled-swipe motion pan recognizer missing")
+        }
+        precondition(!disabledPan.isEnabled, "disabled motion node must disable its pan recognizer")
 
         // View-tree announcements render a visible toast pill when status is unmounted.
         guard let copyBtn = all(controller.view).compactMap({ $0 as? UIButton }).first(where: { $0.title(for: .normal) == "Copy" }) else {

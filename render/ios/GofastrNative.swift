@@ -1487,10 +1487,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         progressView?.update(screen.progress, animated: false)
         if host.active {
             componentViews?.activate(screen.components ?? [])
-            if screen.view == nil {
-                viewTreeHost?.holdsOverlays = appeared && viewNeedsRefresh
-                viewTreeHost?.activate(screen.view, components: screen.components ?? [])
-            }
             returnComposerToBottomIfNeeded()
             if appeared && screen.view != nil && (readFailed || viewNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
             else if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
@@ -2199,10 +2195,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func syncContentScrollView() {
-        guard screen.theme?.fullBleed != true else { return }
-        if let scroll = viewTreeHost?.primaryVerticalScrollView {
-            setContentScrollView(scroll, for: .top)
+        guard screen.theme?.fullBleed != true else {
+            setContentScrollView(nil, for: .top)
+            return
         }
+        setContentScrollView(viewTreeHost?.primaryVerticalScrollView, for: .top)
     }
 
     private func showAnnouncementToast(_ raw: String) {
@@ -2233,7 +2230,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             lbl.translatesAutoresizingMaskIntoConstraints = false
             lbl.font = .preferredFont(forTextStyle: .subheadline)
             lbl.adjustsFontForContentSizeCategory = true
-            lbl.numberOfLines = 2
+            lbl.numberOfLines = 0
             lbl.textAlignment = .center
             box.addSubview(lbl)
             NSLayoutConstraint.activate([
@@ -2247,21 +2244,31 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 box.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
                 box.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
                 box.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+                box.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
             ])
             announcementToast = box
             announcementToastLabel = lbl
             toast = box
             label = lbl
         }
-        let isDark = traitCollection.userInterfaceStyle == .dark || screen.theme?.appearance == "dark"
-        toast.backgroundColor = isDark
-            ? UIColor(red: 0.14, green: 0.15, blue: 0.22, alpha: 0.96)
-            : UIColor(red: 0.10, green: 0.11, blue: 0.16, alpha: 0.94)
+        let forcedDark = screen.theme?.appearance == "dark"
+        toast.backgroundColor = UIColor { traits in
+            (forcedDark || traits.userInterfaceStyle == .dark)
+                ? UIColor(red: 0.14, green: 0.15, blue: 0.22, alpha: 0.96)
+                : UIColor(red: 0.10, green: 0.11, blue: 0.16, alpha: 0.94)
+        }
         toast.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
         label.textColor = .white
         label.text = message
 
-        let anchor = composerBar?.topAnchor ?? view.safeAreaLayoutGuide.bottomAnchor
+        let anchor: NSLayoutYAxisAnchor
+        if let tray = composerTriggerTray, !tray.isHidden, tray.superview != nil {
+            anchor = tray.topAnchor
+        } else if let bar = composerBar, !bar.isHidden, bar.superview != nil {
+            anchor = bar.topAnchor
+        } else {
+            anchor = view.keyboardLayoutGuide.topAnchor
+        }
         announcementToastBottom?.isActive = false
         let bottom = toast.bottomAnchor.constraint(equalTo: anchor, constant: -14)
         bottom.isActive = true
@@ -2443,6 +2450,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.applyChrome()
                 self.syncComposer(model.composer)
                 self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+                self.syncContentScrollView()
                 self.attachComposerScrollObserverIfNeeded()
                 if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
             }
