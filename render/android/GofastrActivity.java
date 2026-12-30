@@ -2241,28 +2241,31 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override public boolean leftSinceAction() { return leftSinceAction; }
     @Override public String lastActionID() { return lastActionID; }
     private void triggerScreenAction(Frame f, String actionId) {
+        runWithFlushedComponents(f, actionId, () -> action(f, actionId, null));
+    }
+    private void runWithFlushedComponents(Frame f, String actionId, Runnable dispatch) {
         if (!canAct(f)) return;
         if (!isCommitAction(f, actionId) || f.components.isEmpty()) {
-            action(f, actionId, null);
+            dispatch.run();
             return;
         }
         final long originGeneration = foregroundGeneration;
         final String originInstance = f.instance;
         f.busy = true;
-        updateBar(f);
+        toolbar();
         flushFrameComponents(f, 0, ok -> {
             f.busy = false;
             boolean stillValid = Boolean.TRUE.equals(ok) && foreground && !destroyed && !isFinishing()
                 && f == current && !f.retired
                 && originGeneration == foregroundGeneration && originInstance.equals(f.instance);
             if (!stillValid) {
-                if (f == current && !f.retired && !destroyed) updateBar(f);
+                if (f == current && !f.retired && !destroyed) toolbar();
                 if (!Boolean.TRUE.equals(ok) && !f.retired && !destroyed) {
                     f.status("Could not save changes before continuing.");
                 }
                 return;
             }
-            action(f, actionId, null);
+            dispatch.run();
         });
     }
     private boolean isCommitAction(Frame f, String action) {
@@ -5394,8 +5397,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         if(!isSafeComponentToken(key))return;
                         String act=componentActionTarget(componentActions,key);
                         if(!act.isEmpty()){
-                            if(screen!=null && screen.has("view")) viewAction(this,act,null);
-                            else action(this,act,null);
+                            runWithFlushedComponents(this, act, () -> {
+                                if(screen!=null && screen.has("view")) viewAction(this,act,null);
+                                else action(this,act,null);
+                            });
                             return;
                         }
                         String route=componentDestinationTarget(routes,key);

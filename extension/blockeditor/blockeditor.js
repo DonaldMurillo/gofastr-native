@@ -3227,7 +3227,7 @@
         if (activeAbort === currentAbort) activeAbort = null;
         activeSaveSession = '';
         saving = false;
-        saveBtn.disabled = !canSave();
+        saveBtn.disabled = !canSave() || doc.hideSaveButton;
         saveError = !ok;
         if (!saveError) {
           failures = 0;
@@ -3252,7 +3252,7 @@
         if (activeAbort === currentAbort) activeAbort = null;
         activeSaveSession = '';
         saving = false;
-        saveBtn.disabled = !canSave();
+        saveBtn.disabled = !canSave() || doc.hideSaveButton;
         saveFailed();
       }
     };
@@ -3641,18 +3641,23 @@
         if (disposed) return false;
         clearTimeout(autoSaveTimer);
         if (!canSave()) return true;
+        const startDoc = doc.id;
+        const startSession = doc.saveSession;
+        const unchanged = () => !disposed && doc.id === startDoc && doc.saveSession === startSession;
         for (let tries = 0; tries < 4 && (saving || isDirty()); tries++) {
+          let pending;
           if (saving) {
-            const done = await inFlight;
-            if (disposed) return false;
-            if (!(done && done.ok) && isDirty()) return false;
+            pending = inFlight;
           } else {
-            const done = await triggerSave();
-            if (disposed) return false;
-            if (!(done && done.ok) && isDirty()) return false;
+            const run = triggerSave();
+            pending = inFlight;
+            await run;
           }
+          const done = pending ? await pending : null;
+          if (!unchanged()) return false;
+          if (!(done && done.ok)) return false;
         }
-        return !disposed && !saving && !isDirty();
+        return unchanged() && !saving && !isDirty();
       },
       dispose() {
         leaveText();

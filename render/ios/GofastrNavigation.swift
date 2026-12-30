@@ -124,9 +124,9 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
             restoreStack(index, routes: metadata?.routes(for: tab) ?? [tab.route], depth: 1)
             return
         }
+        let host = self.host
         openRestorationRoute(tab.route) { [weak self] result in
-            guard let self else { return }
-            guard !self.cancelled else { self.host.closeStale(result); return }
+            guard let self, !self.cancelled else { host.closeStale(result); return }
             guard case .success(let reply) = result, reply.error == nil, let screen = reply.screen else {
                 self.navigations[index].tabBarItem.isEnabled = false
                 self.restoreTab(index + 1)
@@ -146,9 +146,9 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
             restoreTab(index + 1)
             return
         }
+        let host = self.host
         openRestorationRoute(routes[depth]) { [weak self] result in
-            guard let self else { return }
-            guard !self.cancelled else { self.host.closeStale(result); return }
+            guard let self, !self.cancelled else { host.closeStale(result); return }
             guard case .success(let reply) = result, reply.error == nil, let screen = reply.screen else {
                 self.restoreTab(index + 1)
                 return
@@ -170,13 +170,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
                 completion(.failure(MobileHost.failure(nil)))
                 return
             }
-            self.host.open(route) { [weak self] openResult in
-                guard let self, !self.cancelled else {
-                    self?.host.closeStale(openResult)
-                    return
-                }
-                completion(openResult)
-            }
+            self.host.open(route, completion: completion)
         }
     }
 
