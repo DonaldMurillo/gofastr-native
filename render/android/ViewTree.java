@@ -6003,6 +6003,7 @@ final class ViewTree {
                     }
                     mounted.motionTX = initX;
                     applyMotionTransformAndBindings(mounted, motion);
+                    dispatchMotionSnap(mounted, motion, initId, initX, mounted.motionTY);
                     return true;
                 }
                 return false;

@@ -2012,8 +2012,13 @@ final class MobileViewTreeHost: UIView {
                 applyMotionTransformAndBindings(m, motion: motion, tx: m.motionTX, ty: m.motionTY, press: 0)
             }
             if motion.axis == "press" {
+                if m.node.disabled == true && m.motionPressActive {
+                    m.motionPressActive = false
+                    applyMotionTransformAndBindings(m, motion: motion, tx: m.motionTX, ty: m.motionTY, press: 0)
+                }
                 wrapper.onPressChanged = { [weak self, weak m] pressed in
-                    guard let self, let m, m.node.disabled != true else { return }
+                    guard let self, let m else { return }
+                    if pressed && m.node.disabled == true { return }
                     m.motionPressActive = pressed
                     let dur = self.reducesMotion() ? 0.0 : Double(motion.springDurationMs ?? 220) / 1000.0
                     let damp = CGFloat(motion.springDamping ?? 0.78)
