@@ -62,6 +62,7 @@ final class MobileViewTreeHost: UIView {
     private var accessibleWrappers: [MountedNode] = []
     private var scrollViewsByID: [String: UIScrollView] = [:]
     private var savedScrollOffsets: [String: CGPoint] = [:]
+    private var pendingSentInputs: [(input: () -> MobileViewTextInput?, text: String)] = []
     /// Keeps overlays closed while a returning screen reads itself again, so a
     /// menu its last action closed does not flash open.
     var holdsOverlays = false {
@@ -891,12 +892,14 @@ final class MobileViewTreeHost: UIView {
     private func wireControl(_ m: MountedNode) {
         switch m.innerView {
         case let input as MobileViewTextInput:
-            input.onSubmit = { [weak self, weak m] text in
+            input.onSubmit = { [weak self, weak m, weak input] text in
                 guard let self, let node = m?.node else { return }
+                if let input { self.pendingSentInputs.append(({ [weak input] in input }, text)) }
                 self.sendValue(node.action, node: node, value: text)
             }
-            input.onChange = { [weak self, weak m] text in
+            input.onChange = { [weak self, weak m, weak input] text in
                 guard let self, let node = m?.node else { return }
+                if let input { self.pendingSentInputs.append(({ [weak input] in input }, text)) }
                 self.sendValue(node.changeAction, node: node, value: text)
             }
         case let slider as MobileViewSlider:
@@ -3248,9 +3251,26 @@ final class MobileViewTreeHost: UIView {
         }
     }
 
+    /// Keeps queued text-input changes marked unsent until Go receives them.
+    func actionQueued() {
+        pendingSentInputs.last?.input()?.markUnsent()
+    }
+
+    /// Clears a confirmed text-input send unless the person typed newer text.
+    func actionAccepted() {
+        guard !pendingSentInputs.isEmpty else { return }
+        let entry = pendingSentInputs.removeFirst()
+        entry.input()?.markSent(matching: entry.text)
+    }
+
     /// The screen calls this when a view action was refused or failed: a dropped node goes back.
     func actionRejected() {
         restorePendingPlacement(animated: true)
+        let pending = pendingSentInputs
+        pendingSentInputs.removeAll()
+        for entry in pending {
+            entry.input()?.markUnsent()
+        }
     }
 
     /// Where an optimistically placed node sits now, by node ID: the stack's

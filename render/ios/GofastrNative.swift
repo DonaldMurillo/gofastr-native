@@ -1392,6 +1392,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let source: String?
         var foregroundGeneration: Int
         let committing: Bool
+        let imagePasteToken: Int?
         var confirmed = false
     }
     private var submission: Submission?
@@ -1657,7 +1658,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         liveVisible = false
         remaskSecureFields()
-        if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
+        if isBeingRemovedFromHierarchy {
             clearSecureFields()
         }
         cancelWatch()
@@ -1676,7 +1677,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if screen.theme?.fullBleed == true {
             navigationController?.setNavigationBarHidden(false, animated: animated)
         }
-        if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
+        if isBeingRemovedFromHierarchy {
             host.foreground.cancelPrint(for: self)
             host.foreground.cancelPasskeys(for: self)
             host.foreground.cancelAudioRoute(for: self)
@@ -1693,9 +1694,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         collectionGrid?.endRefreshing()
     }
 
+    private var isBeingRemovedFromHierarchy: Bool {
+        let removedFromParent = navigationController.map { !$0.viewControllers.contains(self) } ?? isMovingFromParent
+        return removedFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
+        if isBeingRemovedFromHierarchy {
             closeSession()
         }
     }
@@ -3263,6 +3269,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         composerAutoScrollPending = false
         if !preservePermissionPrompts {
             composerBar?.stopDictationIfActive()
+            composerBar?.cancelImagePaste()
         }
         attachmentList?.stop()
         mediaRefreshGeneration.cancel()
@@ -4232,12 +4239,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self?.performViewAction(actionID, extraValues: values)
         }
         bar.onImagePaste = { [weak self, weak bar] action, values in
-            guard let self, let bar, self.composerBar === bar, self.canAcceptComposerImagePaste else {
+            guard let self, let bar, self.composerBar === bar, self.canAcceptComposerImagePaste,
+                  let pasteToken = bar.pendingPasteToken else {
                 bar?.cancelImagePaste()
                 return
             }
-            self.perform(action, extraValues: values) { [weak bar] accepted in
-                if !accepted { bar?.cancelImagePaste() }
+            self.perform(action, extraValues: values, composerImagePasteToken: pasteToken) { [weak bar] accepted in
+                if !accepted { bar?.cancelImagePaste(token: pasteToken) }
             }
         }
         bar.onDictationStatus = { [weak self] message in
@@ -4291,8 +4299,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             && (navigationController == nil || navigationController?.topViewController === self)
     }
 
-    func takeComposerImagePaste() -> MobileComposerImagePaste? {
-        canAcceptComposerImagePaste ? composerBar?.takeImagePaste() : nil
+    func takeComposerImagePaste(token: Int? = nil) -> MobileComposerImagePaste? {
+        guard let token, canAcceptComposerImagePaste else { return nil }
+        return composerBar?.takeImagePaste(token: token)
     }
 
     private func hideComposerTriggerUI() {
@@ -4854,8 +4863,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
            !listLoading && editor?.pending != true && editor?.unknown != true {
             if queuedViewActions.count < Self.maxQueuedViewActions {
                 queuedViewActions.append(QueuedViewAction(action: action, extraValues: extraValues))
+                viewTreeHost?.actionQueued()
+                composerBar?.headerActionQueued()
             } else {
                 viewTreeHost?.actionRejected()
+                composerBar?.headerActionRejected()
             }
             return
         }
@@ -4866,6 +4878,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func performQueued(_ next: QueuedViewAction) {
         perform(next.action, extraValues: next.extraValues) { [weak self] accepted in
             if !accepted { self?.viewTreeHost?.actionRejected() }
+            if accepted {
+                self?.viewTreeHost?.actionAccepted()
+                self?.composerBar?.headerActionAccepted()
+            } else {
+                self?.composerBar?.headerActionRejected()
+            }
         }
     }
 
@@ -4874,9 +4892,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         guard !queuedViewActions.isEmpty else { return }
         queuedViewActions.removeAll()
         viewTreeHost?.actionRejected()
+        composerBar?.headerActionRejected()
     }
 
-    func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, completion: ((Bool) -> Void)? = nil) {
+    func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, composerImagePasteToken: Int? = nil, completion: ((Bool) -> Void)? = nil) {
         let modalBlocking = presentedViewController != nil && !(allowDuringTriggerSheet && presentedViewController === activeTriggerSheet)
         guard !navigationBlocked, !listLoading, !modalBlocking else { completion?(false); return }
         if composerRefreshRefused, screen.composer?.action == action { completion?(false); return }
@@ -4904,7 +4923,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let commits = screen.actions?.first(where: { $0.id == action })?.commit == true || (screen.composer?.action == action && screen.composer?.disabled != true)
         let actionGeneration = host.foregroundGeneration
         submission = Submission(target: target, revision: current, source: instance,
-                                foregroundGeneration: actionGeneration, committing: commits)
+                                foregroundGeneration: actionGeneration, committing: commits,
+                                imagePasteToken: composerImagePasteToken)
         setBusy(true)
         let (submitted, numbers) = formSubmission(locale: numberLocale)
         let settlementNumbers = host.supportsDraftNumbers || commits ? numbers : [:]
@@ -4940,7 +4960,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             return
         }
-        host.dispatch(screen.route, action: action, values: submissionValues) { [weak self] result in
+        var legacyValues = submissionValues
+        if let draftKey = screen.composer?.draftKey, !draftKey.isEmpty {
+            legacyValues["_gfw_composer_draft"] = draftKey
+        }
+        host.dispatch(screen.route, action: action, values: legacyValues) { [weak self] result in
             guard let self else { completion?(false); return }
             self.setBusy(false)
             self.actionValues = [:]
@@ -4948,7 +4972,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             case .success(let response):
                 completion?(true)
                 self.clearAcceptedSecureFields(secureSnapshot)
-                self.apply(response)
+                self.apply(response, actionGeneration: actionGeneration)
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
                     if response.share == nil, response.screen == nil,
@@ -5370,7 +5394,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             report(MobileFailure(code: "protocol", message: "Only one foreground task may be presented at a time.", fields: nil))
             return
         }
-        if instance == nil, response.clearDraft == true, let draft = screen.form?.draft {
+        if instance == nil, response.clearDraft == true, let draft = screen.form?.draft,
+           submission == nil || submission?.revision == inputRevision {
             UserDefaults.standard.removeObject(forKey: draft.key)
             baseline = fieldValues
             updateBack()
@@ -5445,13 +5470,18 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             return
         }
         if let service = response.service {
+            let pasteToken = submission?.imagePasteToken
             guard let serviceID, !serviceID.isEmpty, !host.foreground.isActive else {
+                if let pasteToken { composerBar?.cancelImagePaste(token: pasteToken) }
                 report(MobileFailure(code: "protocol", message: "This service is no longer active. It was not repeated.", fields: nil))
                 return
             }
             guard observedServices.insert(serviceID).inserted else { return }
+            let isImagePaste = service.id == MobileComposerImagePaste.id && service.clipboard?.operation == "read-files"
+            if !isImagePaste, let pasteToken { composerBar?.cancelImagePaste(token: pasteToken) }
             if service.clipboard?.requiresForegroundAdmission == true,
                (!host.active || ownerClosed || host.foreground.clipboardGeneration != clipboardGeneration) {
+                if isImagePaste { composerBar?.cancelImagePaste(token: pasteToken) }
                 serviceResult(serviceID, result: MobileServiceResult(status: "cancelled"), clipboardGeneration: clipboardGeneration, commits: service.commit == true)
                 return
             }
@@ -5469,7 +5499,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     && self.viewIfLoaded?.window != nil
                     && (self.navigationController == nil || self.navigationController?.topViewController === self)
                     && UIApplication.shared.applicationState == .active
-            }, allowAudioRouteSelection: host.supportsAudioRouteSelection, passkeysConfiguration: host.backend.passkeys, openRoute: { [weak host] route in
+            }, allowAudioRouteSelection: host.supportsAudioRouteSelection, passkeysConfiguration: host.backend.passkeys,
+               composerImagePasteToken: isImagePaste ? pasteToken : nil, openRoute: { [weak host] route in
                 host?.openServiceRoute?(route) ?? false
             }, respond: { [weak self] result in
                 guard let self else { return }
@@ -5481,6 +5512,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 serviceResult(serviceID, result: MobileServiceResult(status: "failed", message: "Another foreground task is active."), clipboardGeneration: clipboardGeneration, commits: service.commit == true)
             }
             return
+        }
+        if let pasteToken = submission?.imagePasteToken {
+            composerBar?.cancelImagePaste(token: pasteToken)
         }
         if let share = response.share {
             let sheet = UIActivityViewController(activityItems: [share], applicationActivities: nil)
@@ -5506,15 +5540,19 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 func interrupted(_ controller: NativeScreenController) {
                     guard controller.instance == source, !controller.ownerClosed, !controller.privacyRevoked else { return }
                     let edited = original != controller.inputRevision
+                    let losesInput = navigation.kind == "replace" && controller.hasRemainingLocalInput
                     if committed { controller.rememberSavedSubmission(submitted) }
-                    if committed, !edited {
-                        controller.status.text = "Saved. Go back to see your changes."
-                    } else if edited {
+                    if edited {
                         controller.status.text = committed ? "Saved. Your newer edits are still here." : "Your latest edits are still here."
+                    } else if losesInput {
+                        controller.status.text = committed ? "Saved. Your unsent text is still here." : "Your unsent text is still here."
+                    } else if committed {
+                        controller.status.text = "Saved. Go back to see your changes."
                     }
                 }
                 guard source == instance, let generation = actionGeneration, generation == host.foregroundGeneration, host.active,
-                      !host.privacyShielded, original == inputRevision else {
+                      !host.privacyShielded, original == inputRevision,
+                      !(navigation.kind == "replace" && hasRemainingLocalInput) else {
                     interrupted(self)
                     settle(self, "cancelled")
                     return
@@ -5525,6 +5563,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     self.discardQueuedViewActions()
                     self.setBusy(false)
                     guard original == self.inputRevision, !self.hasUncertainEditor,
+                          !(navigation.kind == "replace" && self.hasRemainingLocalInput),
                           self.instance == source, !self.ownerClosed, !self.privacyRevoked, !host.privacyShielded,
                           host.active, host.foregroundGeneration == generation,
                           self.navigationController?.topViewController === self || (navigation.kind == "sheet" && self.navigationController == nil) else {
@@ -5586,31 +5625,51 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             return
         }
         switch navigation.kind {
-        case "replace":
-            if let model = response.screen {
-                let destination = NativeScreenController(model, host: host)
-                if dirty || hasUncertainEditor {
-                    navigationController?.pushViewController(destination, animated: true)
-                } else {
-                    replaceTop(with: destination)
-                    closeSession()
+        case "replace", "push", "sheet":
+            guard let model = response.screen else { return }
+            let edited = submitted != nil && submitted?.revision != inputRevision
+            let losesInput = navigation.kind == "replace" && hasRemainingLocalInput
+            let isTop = navigationController == nil || navigationController?.topViewController === self
+            let canNavigate = !ownerClosed && !privacyRevoked && !hasUncertainEditor
+                && host.active && !host.privacyShielded
+                && (actionGeneration == nil || actionGeneration == host.foregroundGeneration)
+                && isTop && !edited && !losesInput
+            guard canNavigate else {
+                if let submitted, committed { rememberSavedSubmission(submitted) }
+                if edited {
+                    status.text = committed ? "Saved. Your newer edits are still here." : "Your latest edits are still here."
+                } else if losesInput {
+                    status.text = committed ? "Saved. Your unsent text is still here." : "Your unsent text is still here."
+                } else if committed {
+                    status.text = "Saved. Go back to see your changes."
                 }
+                return
             }
-        case "push":
-            if let model = response.screen { navigationController?.pushViewController(NativeScreenController(model, host: host), animated: true) }
-        case "pop":
-            navigationController?.popViewController(animated: true)
-        case "sheet":
-            if let model = response.screen {
-                let sheet = UINavigationController(rootViewController: NativeScreenController(model, host: host))
+            let destination = NativeScreenController(model, host: host)
+            if navigation.kind == "replace" {
+                replaceTop(with: destination)
+                closeSession()
+            } else if navigation.kind == "push" {
+                navigationController?.pushViewController(destination, animated: true)
+            } else {
+                let sheet = UINavigationController(rootViewController: destination)
                 sheet.sheetPresentationController?.detents = [.medium(), .large()]
                 sheet.sheetPresentationController?.prefersGrabberVisible = true
                 present(sheet, animated: true)
             }
+        case "pop":
+            navigationController?.popViewController(animated: true)
         case "dismiss":
             dismiss(animated: true)
         default: showFailure(MobileHost.failure(nil))
         }
+    }
+
+    private var hasRemainingLocalInput: Bool {
+        dirty || editor?.dirty == true
+            || fields.contains(where: { $0.isSecureText && !secureStore.value(for: $0.key).isEmpty })
+            || composerBar?.hasUnsentInput == true
+            || viewTreeHost?.hasUnsentInput == true
     }
 
     private func replaceTop(with controller: NativeScreenController) {
@@ -5631,9 +5690,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func leaveSavedSourceIfClean() {
         guard let navigation = navigationController, navigation.topViewController === self,
-              !ownerClosed, !navigationBlocked, !dirty, editor?.dirty != true,
-              !fields.contains(where: { $0.isSecureText && !secureStore.value(for: $0.key).isEmpty }),
-              composerBar?.hasUnsentInput != true, viewTreeHost?.hasUnsentInput != true else { return }
+              !ownerClosed, !navigationBlocked, !hasRemainingLocalInput else { return }
         if navigation.viewControllers.count > 1 {
             navigation.popViewController(animated: true)
         } else if navigation.presentingViewController != nil {
@@ -6202,6 +6259,10 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         }
     }
 
+    func headerActionQueued() { headerHost.actionQueued() }
+    func headerActionAccepted() { headerHost.actionAccepted() }
+    func headerActionRejected() { headerHost.actionRejected() }
+
     private func updateHeaderInteractivity() {
         let enabled = !isDisabled && !sending && !isBusy
         headerHost.isUserInteractionEnabled = enabled
@@ -6222,13 +6283,20 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         onImagePaste(imagePaste.action, imagePaste.values ?? [:])
     }
 
-    func takeImagePaste() -> MobileComposerImagePaste? {
-        if let pendingPaste { loadingPaste = pendingPaste }
-        defer { pendingPaste = nil }
+    var pendingPasteToken: Int? {
+        pendingPaste == nil ? nil : imagePasteGeneration
+    }
+
+    func takeImagePaste(token: Int? = nil) -> MobileComposerImagePaste? {
+        if let token, imagePasteGeneration != token { return nil }
+        guard let pendingPaste else { return nil }
+        loadingPaste = pendingPaste
+        self.pendingPaste = nil
         return pendingPaste
     }
 
-    func cancelImagePaste() {
+    func cancelImagePaste(token: Int? = nil) {
+        if let token, token != imagePasteGeneration { return }
         imagePasteGeneration += 1
         loadingPaste?.cancel()
         loadingPaste = nil

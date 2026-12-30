@@ -29,6 +29,9 @@ public final class ActionOpenChecks extends ActivityStub {
     private Frame current = form;
     private String connection = "conn", activeTab = "items", pendingRoute = "";
     private boolean foreground = true, navigationPending, destroyed, viewportEnabled, retainingOpen;
+    private int watchGeneration;
+    private final Executor watches = Runnable::run;
+    private String watchError = "";
     private long foregroundGeneration = 3, clipboardGeneration;
     private int privacyGeneration, tabChoice, builds, writes;
     private ScreenViewport screenViewport, reportedViewport;
@@ -111,7 +114,7 @@ public final class ActionOpenChecks extends ActivityStub {
     private final class Frame {
         String instance = "", dataVersion = "", message = "";
         final List<Submission> savedActions = new ArrayList<>();
-        boolean retired, modal, disposed, recovered, checkpointDeferred, updating, uncertain, busy, settling;
+        boolean retired, modal, disposed, recovered, recoveringSavedActions, checkpointDeferred, updating, uncertain, busy, settling, watching;
         long revision, viewRevision, secureRevision, composerRevision, composerGeneration;
         String composerKey = "";
         JSONObject screen = new JSONObject(), editor, deferredResponse, deferredReply;
@@ -176,6 +179,13 @@ public final class ActionOpenChecks extends ActivityStub {
                 if (duringRead != null) duringRead.run();
                 return nextRead;
             case "checkpoint": return JSON.object("editor", JSON.object("canLeave", true));
+            case "watch":
+                if (!watchError.isEmpty()) {
+                    String code = watchError;
+                    watchError = "";
+                    return JSON.object("error", JSON.object("code", code, "message", "Expired."));
+                }
+                return JSON.object("dataVersion", "v1");
             case "ack": case "close": return new JSONObject();
             case "action": case "respond": case "file-result": case "service-result":
                 writes++;
@@ -199,7 +209,8 @@ public final class ActionOpenChecks extends ActivityStub {
                 if (!completeError.isEmpty()) {
                     reply.remove("effectIds");
                     reply.put("error", JSON.object("code", completeError, "message", "The draft could not be stored."));
-                    reply.put("editor", JSON.object("dirty", true, "values", cmd.optJSONObject("values")));
+                    reply.put("editor", JSON.object("dirty", true, "draftStored", completeError.equals("unsaved_changes"),
+                            "values", cmd.optJSONObject("values")));
                     completeError = "";
                 }
                 return reply;
@@ -218,10 +229,10 @@ public final class ActionOpenChecks extends ActivityStub {
     private boolean isFinishing() { return false; }
     private void leave(Frame f, String choice, Runnable r) { throw new AssertionError(choice); }
     private ArrayList<Frame> stack() { return stacks.computeIfAbsent(activeTab, key -> new ArrayList<>()); }
-    private void stopWatch() {}
-    private void watch(Frame f) {}
     private void toolbar() { current.updateComposerSendState(); }
-    private void refresh(Frame f) {}
+    private void refresh(Frame f) {
+        open(f.screen.optString("route"), new LinkedHashMap<>(f.values), "refresh", f);
+    }
     private void navigate(String route) { throw new AssertionError(route); }
     private void finish() { throw new AssertionError("unexpected finish"); }
     private static void put(JSONObject o, String key, Object value) { o.put(key, value); }
@@ -475,6 +486,80 @@ public final class ActionOpenChecks extends ActivityStub {
         check(writes == 3 && "Later".equals(commands.get(commands.size() - 2).getJSONObject("values").optString("title")),
                 "blocked newer edits after " + step + " " + code);
     }
+    private void refusedAfterCommit(String step, String code, boolean recover) {
+        Map<String,String> target = Map.of("target", "first");
+        nextResponse = JSON.object("presentation", JSON.object("commit", true));
+        action(form, "preview", target);
+        committed = true;
+        nextResponse = JSON.object(step, JSON.object("commit", false));
+        continueTask("presentation");
+        check(form.continuation != null && form.continuation.saved, "missing intermediate receipt");
+        completeError = code;
+        loseReply = recover;
+        if (step.equals("presentation")) {
+            boolean[] dismissed = {false};
+            mutate(form, "respond", JSON.object("presentationId", "dialog-2", "choice", "yes"), null,
+                    () -> dismissed[0] = true, null);
+            check(dismissed[0], "kept a resolved confirmation open");
+        } else continueTask(step);
+        action(form, "preview", target);
+        check(writes == 3, "repeated an earlier write after a later " + code);
+        check(!form.uncertain && !form.busy && !form.settling && form.continuation == null
+                && form.message.startsWith("Saved.") && form.message.contains("draft"), "lost earlier receipt: " + form.message);
+        check(form.editor.optBoolean("dirty") && "Submitted".equals(form.values.get("title"))
+                && (!code.equals("unsaved_changes") || form.editor.optBoolean("draftStored")), "lost the dirty form");
+        check(screenReads.isEmpty() && commands.stream().noneMatch(c -> "ack".equals(c.optString("kind"))),
+                "read or acknowledged a refused replacement");
+        action(form, "preview", Map.of("target", "second"));
+        action(form, "preview", target);
+        check(writes == 4, "guard covered a different target or was cleared by it");
+        form.changed("title", "Latest", false);
+        action(form, "preview", target);
+        check(writes == 5, "blocked changed input after a refused continuation");
+    }
+    private JSONObject liveListScreen(String rowATitle) {
+        return JSON.object("route", "/items", "list", JSON.object("rows", new JSONArray()
+                .put(JSON.object("id", "a", "title", rowATitle))
+                .put(JSON.object("id", "b", "title", "Second"))));
+    }
+    private void liveWatchRecovery(String watchCode) {
+        form.screen = liveListScreen("First");
+        form.values.clear();
+        form.dataVersion = "v1";
+        nextResponse = navigation("push");
+        action(form, "archive", Map.of("row", "a"));
+        foregroundGeneration++;
+        deliver(destination());
+        checkReceipt("cancelled");
+        check(writes == 1 && form.alreadySaved("archive", Map.of("row", "a")), "missing guard after interrupted row action");
+        watchError = watchCode;
+        watch(form);
+        deliver(JSON.object("instance", "form-2", "revision", 0, "dataVersion", "v2", "screen", liveListScreen("First")));
+        check("form-2".equals(form.instance) && form.recovered, "watch did not reopen the live screen");
+        action(form, "archive", Map.of("row", "a"));
+        check(writes == 1, "automatic " + watchCode + " recovery unlocked the same unchanged row");
+        action(form, "archive", Map.of("row", "b"));
+        check(writes == 2, "automatic " + watchCode + " recovery blocked a different row");
+        action(form, "archive", Map.of("row", "a"));
+        check(writes == 2, "acting on row b cleared row a guard");
+        // If automatic recovery sees the row itself changed, acting on the updated row is allowed.
+        form.recoveringSavedActions = true;
+        refresh(form);
+        deliver(JSON.object("instance", "form-3", "revision", 0, "dataVersion", "v3", "screen", liveListScreen("First updated")));
+        action(form, "archive", Map.of("row", "a"));
+        check(writes == 3, "guard stayed stuck after row a changed on recovery");
+        // Manual refresh clears prior saved-action guards.
+        form.savedActions.clear();
+        nextResponse = navigation("push");
+        action(form, "archive", Map.of("row", "b"));
+        foregroundGeneration++;
+        deliver(destination());
+        check(writes == 4 && form.alreadySaved("archive", Map.of("row", "b")), "missing second guard");
+        refresh(form);
+        deliver(JSON.object("instance", "form-4", "revision", 0, "dataVersion", "v4", "screen", liveListScreen("First updated")));
+        action(form, "archive", Map.of("row", "b"));
+        check(writes == 5, "manual refresh kept stale saved-action guard");
+    }
     private void targeted(String kind, boolean recover) {
         form.screen = JSON.object("list", new JSONObject(), "composer", JSON.object("action", "send"));
         form.values.clear();
@@ -533,13 +618,57 @@ public final class ActionOpenChecks extends ActivityStub {
         loseReply = recover;
         form.submitComposer();
         check("m1".equals(commands.get(0).getJSONObject("values").optString("_gfw_composer_edit")), "wrong edit");
-        deliver(JSON.object("error", new JSONObject()));
-        checkReceipt("failed");
+        if (kind.equals("replace")) {
+            if (!screenReads.isEmpty()) deliver(destination());
+            check(current == form && !form.disposed && !closed("form"), "replaced a restored composer draft");
+            checkReceipt("cancelled");
+            check(form.alreadySaved("send", Map.of("_gfw_composer_edit", "m1")), "re-enabled the confirmed edit");
+        } else {
+            deliver(JSON.object("error", new JSONObject()));
+            checkReceipt("failed");
+        }
         check(form.sendEnabled && "private-draft".equals(form.composerInput.getText()), "blocked restored draft after " + kind);
         form.submitComposer();
         JSONObject values = commands.get(commands.size() - 2).getJSONObject("values");
         check(writes == 2 && "private-draft".equals(values.optString("body")) && values.optString("_gfw_composer_edit").isEmpty(),
                 "sent restored draft as an edit");
+    }
+    private void toolbarWithDraft(boolean editing, boolean recover) {
+        form.screen = messages("room").put("actions", new JSONArray().put(JSON.object("id", "archive", "commit", true)));
+        form.values.clear();
+        form.update();
+        form.composerInput.setText("private-draft");
+        if (editing) {
+            form.composerEdits.follow("m1", form.composerField);
+            form.setComposerText("");
+        }
+        loseReply = recover;
+        begin("replace", "archive");
+        if (!screenReads.isEmpty()) deliver(destination());
+        check(current == form && !form.disposed && !navigationPending, "toolbar replaced a pending message");
+        checkReceipt("cancelled");
+        action(form, "archive", null);
+        check(writes == 1 && form.message.startsWith("Saved."), "lost the toolbar receipt");
+        if (editing) form.composerEdits.follow("", form.composerField);
+        check("private-draft".equals(form.composerSerializedInput()) && form.sendEnabled, "lost the unsent message");
+        form.submitComposer();
+        check(writes == 2 && form.composerSerializedInput().isEmpty(), "blocked the remaining send");
+        action(form, "archive", null);
+        check(writes == 2, "sending a draft released the toolbar receipt");
+    }
+    private void completedComposer(boolean editing, boolean recover) {
+        form.screen = messages("room");
+        form.values.clear();
+        form.update();
+        if (editing) form.composerEdits.follow("m1", form.composerField);
+        form.composerInput.setText("private-send");
+        loseReply = recover;
+        nextResponse = navigation("replace");
+        form.submitComposer();
+        check(form.composerSerializedInput().isEmpty() && navigationPending, "blocked a completed composer");
+        deliver(destination());
+        checkReceipt("completed");
+        check(current != form && form.disposed && closed("form"), "kept a completed composer");
     }
     private JSONObject messages(String key) {
         JSONObject screen = JSON.object("route", "/messages", "text", "Messages");
@@ -826,6 +955,9 @@ public final class ActionOpenChecks extends ActivityStub {
                 for (boolean reject : new boolean[]{false, true}) new ActionOpenChecks().lateSend(hidden, reject, recover);
             }
             for (String step : List.of("presentation", "files", "service")) {
+                for (String code : List.of("unsaved_changes", "draft", "validation")) {
+                    new ActionOpenChecks().refusedAfterCommit(step, code, recover);
+                }
                 for (String code : List.of("unsaved_changes", "draft")) {
                     for (boolean edit : new boolean[]{false, true}) new ActionOpenChecks().refused(step, code, recover, edit);
                 }
@@ -862,6 +994,12 @@ public final class ActionOpenChecks extends ActivityStub {
                 new ActionOpenChecks().failed(kind, reason, false);
             }
         }
+        for (boolean recover : new boolean[]{false, true}) {
+            for (boolean editing : new boolean[]{false, true}) {
+                new ActionOpenChecks().toolbarWithDraft(editing, recover);
+                new ActionOpenChecks().completedComposer(editing, recover);
+            }
+        }
         for (String kind : List.of("pop", "dismiss")) {
             ActionOpenChecks host = new ActionOpenChecks();
             host.begin(kind, "preview");
@@ -872,6 +1010,7 @@ public final class ActionOpenChecks extends ActivityStub {
         for (boolean commit : new boolean[]{false, true}) {
             for (boolean pause : new boolean[]{false, true}) new ActionOpenChecks().chained(commit, pause);
         }
+        for (String code : List.of("stale", "expired")) new ActionOpenChecks().liveWatchRecovery(code);
         new ActionOpenChecks().replaceAgain();
         new ActionOpenChecks().multipleSaves();
         new ActionOpenChecks().shutdown();

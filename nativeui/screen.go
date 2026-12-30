@@ -210,6 +210,10 @@ type ComposerEdit struct {
 // requested edit in the handler before saving it.
 const ComposerEditValueKey = "_gfw_composer_edit"
 
+// ComposerDraftValueKey carries the rendered Composer.DraftKey on stateless
+// legacy dispatch so Go can reject submissions after the destination changes.
+const ComposerDraftValueKey = "_gfw_composer_draft"
+
 // Text returns the text that sending the unchanged Content would submit,
 // before trimming.
 func (edit ComposerEdit) Text() string {

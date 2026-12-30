@@ -692,7 +692,8 @@ func TestAndroidActionOpenJVM(t *testing.T) {
 		section("    private void checkpoint(Frame", "    private void refresh(Frame")+
 		section("    private static final String COMPOSER_CHANGED", "    private boolean interactionsAllowed(")+
 		section("    private void switchTab(", "    @Override public void onBackPressed()")+
-		section("    private void back()", "    private void leave("), 1)
+		section("    private void back()", "    private void leave(")+
+		section("    private void stopWatch()", "    private boolean error("), 1)
 	src = strings.Replace(src, "// Navigation effects", section("        JSONObject nav=response.optJSONObject(\"navigation\");", "        if(response.has(\"presentation\"))"), 1)
 	src = strings.Replace(src, "// Deferred response", section("        if(!foreground){f.deferredResponse=", "        Map<String,String> effects=")+
 		section("        if (response.has(\"composerInsert\")", "        if(response.has(\"share\"))"), 1)

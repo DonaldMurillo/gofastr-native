@@ -544,6 +544,14 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
         changeTimer = nil
     }
 
+    func markUnsent() {
+        dirty = true
+    }
+
+    func markSent(matching sent: String) {
+        if text == sent { dirty = false }
+    }
+
     /// The replacement for range that fits what the rest of current keeps,
     /// by mobileViewFitText, or nil when string already fits. Go counts
     /// maxLength in runes, which are Unicode scalars here.

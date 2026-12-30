@@ -149,7 +149,7 @@ func (app *App) DispatchJSON(ctx context.Context, destination, action, valuesJSO
 	if err != nil {
 		return "", err
 	}
-	response, err := app.Dispatch(ctx, destination, action, values)
+	response, err := app.dispatchWithDraftCheck(ctx, destination, action, values, nil, true, true)
 	if err != nil {
 		return "", err
 	}

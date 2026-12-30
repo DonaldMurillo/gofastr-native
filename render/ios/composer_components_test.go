@@ -945,6 +945,22 @@ enum ComposerChecks {
         model.composer = try decoder.decode(MobileComposer.self, from: Data(unkeyed.utf8))
         controller.applyRefreshedList(model, list: model.list!, values: [:])
         precondition(!bar.isHidden && bar.currentSerializedText == "Unsent")
+
+        // Legacy dispatch must bind keyed composer submissions to their original draftKey.
+        var legacyValues: [String: String]?
+        let legacyHost = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/messages" },
+            render: { _, _ in #"{"version":1,"screen":{"route":"/messages","title":"Messages","text":"Messages"}}"# }, dispatch: { _, _, payload in
+                legacyValues = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
+                return #"{"version":1}"#
+            }))
+        let legacyScreen = try decoder.decode(MobileScreen.self, from: Data(#"{"route":"/messages","title":"Messages","text":"Messages","composer":\#(original)}"#.utf8))
+        let legacyController = NativeScreenController(legacyScreen, host: legacyHost)
+        legacyController.loadViewIfNeeded()
+        let legacyBar = legacyController.view.subviews.compactMap { $0 as? MobileComposerBar }.first!
+        legacyBar.insertFromResult(MobileComposerInsert(text: "Hello", tokenLabel: nil, tint: nil))
+        legacyBar.onSend?("Hello")
+        wait("Legacy composer send did not dispatch") { legacyValues != nil }
+        precondition(legacyValues?["body"] == "Hello" && legacyValues?["_gfw_composer_draft"] == "one", "Legacy dispatch missed draft binding: \(String(describing: legacyValues))")
     }
     static func checkOverlayOnReturn(_ decoder: JSONDecoder) throws {
         for menuRemainsOpen in [false, true] {

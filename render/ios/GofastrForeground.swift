@@ -220,12 +220,14 @@ final class MobileForegroundCoordinator {
               isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
               allowAudioRouteSelection: Bool = true,
               passkeysConfiguration: MobilePasskeysConfiguration = .disabled,
+              composerImagePasteToken: Int? = nil,
               openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
         let runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true,
                                           admittedAction: admittedAction, isForegroundActive: isForegroundActive,
                                           allowAudioRouteSelection: allowAudioRouteSelection,
                                           passkeysConfiguration: passkeysConfiguration,
+                                          composerImagePasteToken: composerImagePasteToken,
                                           queue: serviceRunnerQueue, clipboardAdapter: clipboardAdapter)
         return present(MobileServiceTask(model, identifier: identifier, source: source, focus: focus,
                                          queue: serviceWireQueue, runner: runner, respond: respond), from: source, focus: focus)

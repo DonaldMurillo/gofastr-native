@@ -157,6 +157,21 @@ func TestComposerDraftKeyKeepsAnOpenInstanceOnItsOriginalTarget(t *testing.T) {
 			if r := presentationCommand(t, rt, cmd); r.Error != nil || delivered != key {
 				t.Fatalf("wrong draft %q: %+v", delivered, r)
 			}
+			// Legacy stateless DispatchJSON must verify composer draft ownership too.
+			delivered = ""
+			key = replacement
+			if _, err := app.DispatchJSON(context.Background(), "/messages", "post", `{"body":"private","_gfw_composer_draft":"original"}`); err == nil || delivered != "" {
+				t.Fatalf("legacy DispatchJSON sent stale draft to %q: err=%v", delivered, err)
+			}
+			if replacement != "" && replacement != "hidden" {
+				if _, err := app.DispatchJSON(context.Background(), "/messages", "post", `{"body":"private"}`); err == nil || delivered != "" {
+					t.Fatalf("legacy DispatchJSON accepted unverified keyed draft for %q: err=%v", delivered, err)
+				}
+			}
+			key = "original"
+			if _, err := app.DispatchJSON(context.Background(), "/messages", "post", `{"body":"private","_gfw_composer_draft":"original"}`); err != nil || delivered != "original" {
+				t.Fatalf("legacy DispatchJSON failed with matching draft key: delivered=%q err=%v", delivered, err)
+			}
 		})
 	}
 }
@@ -206,6 +221,7 @@ func TestComposerValidation(t *testing.T) {
 		{name: "reserved value key _csrf", composer: &Composer{Action: "send", ValueKey: "_csrf"}},
 		{name: "reserved value key _gfw_selection", composer: &Composer{Action: "send", ValueKey: "_gfw_selection"}},
 		{name: "reserved composer edit value key", composer: &Composer{Action: "send", ValueKey: ComposerEditValueKey}},
+		{name: "reserved composer draft value key", composer: &Composer{Action: "send", ValueKey: ComposerDraftValueKey}},
 		{name: "invalid value key token", composer: &Composer{Action: "send", ValueKey: "bad key"}},
 		{name: "invalid draft key", composer: &Composer{Action: "send", DraftKey: "bad key"}},
 		{name: "control char in placeholder", composer: &Composer{Action: "send", Placeholder: "Line1\nLine2"}},

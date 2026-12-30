@@ -1579,9 +1579,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     // One foreground task per frame. Continuations get new request IDs, but
     // the action, foreground authority and edits belong to the original submission.
     private static final class Submission {
-        final String instance, action, composerEdit;
-        final byte[] parameters;
-        final long revision, secureRevision, composerRevision;
+        String instance;
+        final String action, composerEdit, rowId;
+        final byte[] parameters, rowDigest;
+        long revision;
+        final long secureRevision, composerRevision;
         final boolean committing;
         long generation, returnedGeneration = -1;
         int returnCode = -1;
@@ -1593,7 +1595,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             instance = frame.instance;
             this.action = action;
             composerEdit = extra == null ? null : extra.get("_gfw_composer_edit");
+            rowId = extra == null ? null : extra.get("row");
             parameters = parameters(extra);
+            rowDigest = rowDigest(frame.screen, rowId);
             this.generation = generation;
             committing = (extra != null && extra.containsKey("row")) || commits(frame.screen, action);
             revision = frame.revision;
@@ -1610,17 +1614,57 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         // sends use the edit ID and typing revision, even after clearing the field.
         static byte[] parameters(Map<String,String> extra) {
             if (extra == null || extra.isEmpty() || extra.containsKey("_gfw_composer_edit")) return null;
+            return sha256(new JSONObject(new TreeMap<>(extra)).toString());
+        }
+
+        static byte[] rowDigest(JSONObject screen, String rowId) {
+            if (screen == null || rowId == null || rowId.isEmpty()) return null;
+            JSONObject list = screen.optJSONObject("list");
+            if (list == null) return null;
+            JSONObject match = findRow(JSON.array(list, "rows"), rowId);
+            if (match == null) {
+                JSONArray sections = JSON.array(list, "sections");
+                for (int i = 0; i < sections.length() && match == null; i++) {
+                    JSONObject section = sections.optJSONObject(i);
+                    if (section != null) match = findRow(JSON.array(section, "rows"), rowId);
+                }
+            }
+            return match == null ? null : sha256(match.toString());
+        }
+
+        private static JSONObject findRow(JSONArray rows, String rowId) {
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                if (row != null && rowId.equals(row.optString("id"))) return row;
+            }
+            return null;
+        }
+
+        private static byte[] sha256(String text) {
             try {
-                String values = new JSONObject(new TreeMap<>(extra)).toString();
-                return java.security.MessageDigest.getInstance("SHA-256").digest(values.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                return java.security.MessageDigest.getInstance("SHA-256").digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             } catch (java.security.NoSuchAlgorithmException unavailable) {
                 throw new IllegalStateException("SHA-256 unavailable", unavailable);
             }
         }
 
         boolean inputChanged(Frame frame) {
-            return revision != frame.revision || secureRevision != frame.secureRevision
+            return inputChanged(frame, frame.revision);
+        }
+
+        boolean inputChanged(Frame frame, long frameRevision) {
+            return revision != frameRevision || secureRevision != frame.secureRevision
                     || (composerEdit != null && composerRevision != frame.composerRevision);
+        }
+
+        boolean matchesRecoveredRow(JSONObject screen) {
+            if (rowId == null || rowId.isEmpty()) return true;
+            return Arrays.equals(rowDigest, rowDigest(screen, rowId));
+        }
+
+        void rebind(String nextInstance, long nextRevision) {
+            instance = nextInstance;
+            revision = nextRevision;
         }
 
         void guardRetry(Frame frame) {
@@ -1703,7 +1747,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             return !settled && !destroyed && source == current && ownsSource() && !source.uncertain && !isFinishing()
                     && submission.generation == foregroundGeneration && !superseded();
         }
-        boolean superseded() { return (replace || submission.saved) && submission.edited(source); }
+        // A confirmed edit can restore a separate draft without a keystroke.
+        // Only replace destroys the source and its remaining local input.
+        boolean wouldLoseInput() {
+            return replace && (source.hasComposerDraft() || !source.secureValues.isEmpty());
+        }
+        boolean superseded() {
+            return wouldLoseInput() || ((replace || submission.saved) && submission.edited(source));
+        }
         boolean active() { return foreground && eligible(); }
 
         void settle(String status) {
@@ -1718,6 +1769,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (edited) {
                 source.status(submission.saved ? "Saved. Your newer edits are still here." : "Your latest edits are still here.");
                 checkpoint(source, null);
+            } else if (wouldLoseInput()) {
+                source.status(submission.saved ? "Saved. Your unsent text is still here." : "Your unsent text is still here.");
             } else if (submission.saved) {
                 source.status("failed".equals(status)
                         ? "Saved. The next screen could not open. Go back to see your changes."
@@ -1742,6 +1795,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         open(route, values, kind, reuse, target, null);
     }
     private void open(String route,Map<String,String> values,String kind,Frame reuse,String target,ActionOpen action) {
+        boolean automaticRecovery = reuse != null && reuse.recoveringSavedActions;
+        if (reuse != null) reuse.recoveringSavedActions = false;
         if(destroyed) return;
         if (action != null && !action.active()) { action.settle("cancelled"); return; }
         int id=opens.begin(reuse!=null);
@@ -1793,6 +1848,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             Frame f=reuse==null?new Frame():reuse;
             try {
                 String previous=f.instance;
+                JSONObject prevScreen = f.screen;
+                long prevRevision = f.revision;
+                Map<String,String> prevQuery = prevScreen == null ? Collections.emptyMap() : JSON.values(prevScreen.optJSONObject("values"));
                 f.instance=reply.getString("instance"); f.revision=reply.optLong("revision",0);
                 f.viewRevision=reply.optLong("viewRevision",0);
                 f.screen=reply.getJSONObject("screen"); f.values=JSON.values(f.screen.optJSONObject("values"));
@@ -1800,7 +1858,17 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(f.editor!=null) f.values.putAll(JSON.values(f.editor.optJSONObject("values")));
                 f.dataVersion=reply.optString("dataVersion");
                 if(!previous.isEmpty()) {
-                    f.savedActions.clear();
+                    boolean sameLiveScreen = automaticRecovery && prevScreen != null && !f.screen.has("form")
+                            && prevScreen.optString("route").equals(f.screen.optString("route"))
+                            && prevScreen.has("protection") == f.screen.has("protection")
+                            && sameComposerDraft(prevScreen, f.screen)
+                            && prevQuery.equals(f.values);
+                    if (sameLiveScreen && !f.savedActions.isEmpty()) {
+                        f.savedActions.removeIf(saved -> saved.inputChanged(f, prevRevision) || !saved.matchesRecoveredRow(f.screen));
+                        for (Submission saved : f.savedActions) saved.rebind(f.instance, f.revision);
+                    } else {
+                        f.savedActions.clear();
+                    }
                     f.continuation = null;
                     retire(previous);
                 }
@@ -2243,11 +2311,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         shortCall(recovery,settled->{
                             if (!f.retired) {
                                 f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);
-                                if (committedError(settled)) {
+                                if (resolvedAfterCommit(submission, settled)) {
                                     f.clearSubmittedSecure(sentSecure);
                                     if (accepted != null) accepted.run();
                                     savedWithoutNavigation(f, submission, settled, settledAccepted);
                                 } else if(settled.has("error") || !settled.has("response")){
+                                    f.continuation = null;
+                                    submission.guardRetry(f);
                                     f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");discardQueuedViewActions(f);if(rejected!=null)rejected.run();
                                 } else {
                                     f.clearSubmittedSecure(sentSecure);
@@ -2263,8 +2333,18 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         });
                         return;
                     }
-                    f.busy=false; f.adoptEditor(result,req.optLong("revision")); error(result,f);
-                    if(result.optJSONObject("error")!=null && result.optJSONObject("error").optString("code").equals("unknown")) f.uncertain=true;
+                    f.busy=false; f.adoptEditor(result,req.optLong("revision"));
+                    JSONObject directErr = result.optJSONObject("error");
+                    if (resolvedAfterCommit(submission, result) && (!"respond".equals(kind) || directErr == null || !"validation".equals(directErr.optString("code")))) {
+                        savedWithoutNavigation(f, submission, result, settledAccepted);
+                        return;
+                    }
+                    error(result,f);
+                    if(directErr!=null && directErr.optString("code").equals("unknown")) {
+                        f.continuation = null;
+                        submission.guardRetry(f);
+                        f.uncertain=true;
+                    }
                     if(rejected!=null)rejected.run(); toolbar(); return;
                 }
                 f.clearSubmittedSecure(sentSecure);
@@ -2274,11 +2354,19 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 shortCall(complete,settled->{
                     if(f.retired)return;
                     f.busy=false;f.settling=false; f.adoptEditor(settled,revision); toolbar();
-                    if (committedError(settled)) {
+                    if (resolvedAfterCommit(submission, settled)) {
                         savedWithoutNavigation(f, submission, settled, settledAccepted);
                         return;
                     }
-                    if(error(settled,f)) { JSONObject err=settled.optJSONObject("error");if(err!=null && (err.optString("code").equals("transport") || err.optString("code").equals("unknown")))f.uncertain=true;if(rejected!=null)rejected.run();toolbar();return; }
+                    if(error(settled,f)) {
+                        JSONObject err=settled.optJSONObject("error");
+                        if(err!=null && (err.optString("code").equals("transport") || err.optString("code").equals("unknown"))) {
+                            f.continuation = null;
+                            submission.guardRetry(f);
+                            f.uncertain=true;
+                        }
+                        if(rejected!=null)rejected.run();toolbar();return;
+                    }
                     if(settledAccepted!=null){if(composerSettledAccepted(settled))settledAccepted.run();else if(rejected!=null)rejected.run();}
                     JSONObject response=settled.optJSONObject("response");
                     fenceNavigation(f,response,settled,revision,req,submission);
@@ -2293,6 +2381,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     // explicit receipt proves that the handler succeeded despite the error.
     private static boolean committedError(JSONObject reply) {
         return Boolean.TRUE.equals(reply.opt("committed")) && reply.optJSONObject("error") != null;
+    }
+    private static boolean resolvedAfterCommit(Submission submission, JSONObject reply) {
+        if (committedError(reply)) return true;
+        if (!submission.saved) return false;
+        JSONObject err = reply.optJSONObject("error");
+        if (err == null) return false;
+        String code = err.optString("code");
+        return !"unknown".equals(code) && !"transport".equals(code) && !"stale".equals(code);
     }
     private void savedWithoutNavigation(Frame f, Submission submission, JSONObject reply, Runnable settledAccepted) {
         f.continuation = null;
@@ -2553,11 +2649,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 JSONObject err=result.optJSONObject("error");
                 if(err!=null) {
                     String code=err.optString("code");
-                    if((code.equals("stale") || code.equals("expired")) && !f.recovered) { f.recovered=true; refresh(f); }
+                    if((code.equals("stale") || code.equals("expired")) && !f.recovered) { f.recovered=true; f.recoveringSavedActions=true; refresh(f); }
                     else if(!code.equals("cancelled"))f.status(err.optString("message"));
                     return;
                 }
-                if(result.optBoolean("changed")) { f.recovered=false; refresh(f); }
+                if(result.optBoolean("changed")) { f.recovered=false; f.recoveringSavedActions=true; refresh(f); }
                 else { f.dataVersion=result.optString("dataVersion",f.dataVersion); main.postDelayed(()->watch(f),100); }
             });
         });
@@ -3130,7 +3226,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Map<String,String> values=new LinkedHashMap<>(); long revision, viewRevision; int scrollY;
         String lastHandoff = "", lastAudioRoute = "";
         final List<Submission> savedActions = new ArrayList<>();
-        boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
+        boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,recoveringSavedActions,updating,modal,selectionMode,retired;
         Dialog routeDialog,comboboxDialog,composerTriggerDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
         ScrollView scroll, composerScrollObserved; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,composerCard,composerHeaderContainer,composerTriggerTray,composerTriggerList,composerAccessoryRow,composerLeadingRow,composerTrailingRow,content,rows,media,detailsPanel; View composerDivider; TextView status,richTextView,composerTriggerHeader; EditText composerInput; Button detailsToggle,composerSend;
         ViewTree composerHeaderTree;
@@ -4439,14 +4535,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
             updateComposerSendState();
         }
-        // Check at delivery, before a full open can replace the old instance.
         // An empty edit can still have another draft set aside behind it.
+        boolean hasComposerDraft() {
+            CharSequence text = composerInput == null ? null : composerInput.getText();
+            return composerSending || composerEdits.hasEdit() || (text != null && text.length() != 0)
+                    || (continuation != null && continuation.composerEdit != null);
+        }
+        // Check at delivery, before a full open can replace the old instance.
         boolean canRefreshComposer(JSONObject updated) {
             if (updated == null) { status("The screen could not refresh. Your text is still here."); return false; }
-            if (sameComposerDraft(screen, updated)) return true;
-            CharSequence text = composerInput == null ? null : composerInput.getText();
-            if (!composerSending && !composerEdits.hasEdit() && (text == null || text.length() == 0)
-                    && (continuation == null || continuation.composerEdit == null)) return true;
+            if (sameComposerDraft(screen, updated) || !hasComposerDraft()) return true;
             status(COMPOSER_CHANGED);
             return false;
         }
@@ -5243,7 +5341,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { detachComposerScrollListener(); releaseComposerSettle(); dismissComposerTriggerUI(false); unwatchEarlier(); if(composerHeaderTree!=null){composerHeaderTree.clear();composerHeaderTree=null;} queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerCardMode=false;composerMultilineMode=false;composerActionModels.clear();composerActionViews.clear();composerActionsSignature="";composerHost=null;composerBar=null;composerCard=null;composerHeaderContainer=null;composerTriggerTray=null;composerTriggerList=null;composerTriggerHeader=null;composerAccessoryRow=null;composerLeadingRow=null;composerTrailingRow=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { detachComposerScrollListener(); releaseComposerSettle(); dismissComposerTriggerUI(false); unwatchEarlier(); if(composerHeaderTree!=null){composerHeaderTree.clear();composerHeaderTree=null;} savedActions.clear(); queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerCardMode=false;composerMultilineMode=false;composerActionModels.clear();composerActionViews.clear();composerActionsSignature="";composerHost=null;composerBar=null;composerCard=null;composerHeaderContainer=null;composerTriggerTray=null;composerTriggerList=null;composerTriggerHeader=null;composerAccessoryRow=null;composerLeadingRow=null;composerTrailingRow=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static final class ComposerTokenSpan extends android.text.style.ReplacementSpan {
         final String label;

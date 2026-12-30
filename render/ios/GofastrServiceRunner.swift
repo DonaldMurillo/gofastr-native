@@ -11,6 +11,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private let openRoute: (String) -> Bool
     private let nativeServices: Bool
     private let admittedAction: Bool
+    private let composerImagePasteToken: Int?
     private let allowAudioRouteSelection: Bool
     private let isForegroundActive: () -> Bool
     private let passkeysConfiguration: MobilePasskeysConfiguration
@@ -56,6 +57,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
          isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
          allowAudioRouteSelection: Bool? = nil,
          passkeysConfiguration: MobilePasskeysConfiguration = .disabled,
+         composerImagePasteToken: Int? = nil,
          audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)? = nil,
          queue: DispatchQueue? = nil,
          clipboardAdapter: MobileClipboardAdapter? = nil,
@@ -64,6 +66,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         self.openRoute = openRoute
         self.nativeServices = nativeServices
         self.admittedAction = admittedAction
+        self.composerImagePasteToken = composerImagePasteToken
         self.allowAudioRouteSelection = allowAudioRouteSelection ?? nativeServices
         self.passkeysConfiguration = passkeysConfiguration
         self.audioRoutePickerPresenterFactory = audioRoutePickerPresenterFactory
@@ -349,7 +352,8 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if let clipboard = request.clipboard {
             if request.id == MobileComposerImagePaste.id, clipboard.operation == "read-files" {
                 guard nativeServices, canPresent, clipboardForegroundActive,
-                      let screen = presenter as? NativeScreenController, let paste = screen.takeComposerImagePaste() else {
+                      let screen = presenter as? NativeScreenController,
+                      let paste = screen.takeComposerImagePaste(token: composerImagePasteToken) else {
                     finish(token, MobileServiceResult(status: "cancelled"))
                     return
                 }

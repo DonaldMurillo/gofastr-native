@@ -254,7 +254,7 @@ func validateComposerConfig(screen Screen, actions map[string]Handle) error {
 	if composer.DraftKey != "" && !behavior.SafeToken(composer.DraftKey) {
 		return definitionPart("composer", errors.New("nativeui: invalid composer draft key"))
 	}
-	if !behavior.SafeToken(composer.ValueKey) || composer.ValueKey == "row" || composer.ValueKey == "_csrf" || composer.ValueKey == "_gfw_selection" || composer.ValueKey == ComposerEditValueKey {
+	if !behavior.SafeToken(composer.ValueKey) || composer.ValueKey == "row" || composer.ValueKey == "_csrf" || composer.ValueKey == "_gfw_selection" || composer.ValueKey == ComposerEditValueKey || composer.ValueKey == ComposerDraftValueKey {
 		return definitionPart("composer", errors.New("nativeui: invalid composer value key"))
 	}
 	if strings.TrimSpace(composer.SendLabel) == "" || !uitext.Plain(composer.SendLabel, 64) {

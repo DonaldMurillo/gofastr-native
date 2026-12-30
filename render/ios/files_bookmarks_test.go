@@ -717,7 +717,7 @@ struct UIApplication {
 }
 struct GofastrServiceRunner {
     init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool, admittedAction: Bool, isForegroundActive: @escaping () -> Bool,
-         allowAudioRouteSelection: Bool?, passkeysConfiguration: MobilePasskeysConfiguration, queue: DispatchQueue?, clipboardAdapter: MobileClipboardAdapter?) { preconditionFailure("unexpected service") }
+         allowAudioRouteSelection: Bool?, passkeysConfiguration: MobilePasskeysConfiguration, composerImagePasteToken: Int? = nil, queue: DispatchQueue?, clipboardAdapter: MobileClipboardAdapter?) { preconditionFailure("unexpected service") }
 }
 class MobileServiceTask: MobileForegroundTask {
     let identifier: String

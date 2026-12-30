@@ -23,10 +23,14 @@ func invokeAction(ctx context.Context, handle Handle, request Request) (Result, 
 // Dispatch invokes a registered action directly and validates its effects.
 // Errors preserve the application's original wrapping chain.
 func (app *App) Dispatch(ctx context.Context, destination, action string, values map[string]string) (Response, error) {
-	return app.dispatch(ctx, destination, action, values, nil, true)
+	return app.dispatchWithDraftCheck(ctx, destination, action, values, nil, true, false)
 }
 
 func (app *App) dispatch(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure bool) (Response, error) {
+	return app.dispatchWithDraftCheck(ctx, destination, action, values, previous, submitSecure, false)
+}
+
+func (app *App) dispatchWithDraftCheck(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure, requireComposerDraftKey bool) (Response, error) {
 	route, request, err := app.resolve(destination, values)
 	if err != nil {
 		return Response{}, err
@@ -38,7 +42,7 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 		}
 		return Response{}, fmt.Errorf("%w %q", ErrUnknownAction, action)
 	}
-	screen, request, err := app.actionRequest(ctx, destination, action, request.Values, previous, submitSecure)
+	screen, request, err := app.actionRequestWithDraftCheck(ctx, destination, action, request.Values, previous, submitSecure, requireComposerDraftKey)
 	if err != nil {
 		return Response{}, err
 	}
@@ -153,10 +157,16 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 }
 
 func (app *App) actionRequest(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure bool) (Screen, Request, error) {
+	return app.actionRequestWithDraftCheck(ctx, destination, action, values, previous, submitSecure, false)
+}
+
+func (app *App) actionRequestWithDraftCheck(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure, requireComposerDraftKey bool) (Screen, Request, error) {
 	_, request, err := app.resolve(destination, values)
 	if err != nil {
 		return Screen{}, Request{}, err
 	}
+	expectedDraftKey, hasDraftKey := request.Values[ComposerDraftValueKey]
+	delete(request.Values, ComposerDraftValueKey)
 	var query map[string]string
 	if previous != nil {
 		query = authorizedQuery(*previous)
@@ -167,6 +177,12 @@ func (app *App) actionRequest(ctx context.Context, destination, action string, v
 	}
 	if previous != nil && previous.composerDraftKey() != screen.composerDraftKey() {
 		return Screen{}, Request{}, changedComposer()
+	}
+	if previous == nil {
+		currentDraftKey := screen.composerDraftKey()
+		if (hasDraftKey && expectedDraftKey != currentDraftKey) || (requireComposerDraftKey && currentDraftKey != "" && !hasDraftKey) {
+			return Screen{}, Request{}, changedComposer()
+		}
 	}
 	if previous != nil && previous.isReorderAction(action) != screen.isReorderAction(action) {
 		return Screen{}, Request{}, unavailableAction(action)

@@ -683,7 +683,7 @@ func TestUIKitScanARAdmissionSourceContract(t *testing.T) {
 		"admittedAction: Bool = false, actionGeneration: Int? = nil) {",
 		"self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier, actionGeneration: actionGeneration,",
 		"self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: presentationID, actionGeneration: actionGeneration,",
-		"self.apply(response)\n",
+		"self.apply(response, actionGeneration: actionGeneration)\n",
 		"let admittedClipboard = service.clipboard?.requiresForegroundAdmission == true && clipboardGeneration != nil")
 	if n := strings.Count(native, compactSwift("admittedAction: admittedAction, actionGeneration: actionGeneration)")); n != 1 {
 		t.Fatalf("only the action's own reply may pass admittedAction to apply, found %d", n)
