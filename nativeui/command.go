@@ -18,6 +18,7 @@ type Command struct {
 	Kind                    string                      `json:"kind"`
 	Connection              string                      `json:"connection,omitempty"`
 	Instance                string                      `json:"instance,omitempty"`
+	Retaining               string                      `json:"retaining,omitempty"` // Source instance kept under a push or sheet.
 	RequestID               string                      `json:"requestId,omitempty"`
 	Route                   string                      `json:"route,omitempty"`
 	Action                  string                      `json:"action,omitempty"`
@@ -115,6 +116,12 @@ type Reply struct {
 	ServiceID      string            `json:"serviceId,omitempty"`
 	DataVersion    string            `json:"dataVersion,omitempty"`
 	Changed        bool              `json:"changed"`
+	// Committed reports a successful write even when complete must withhold
+	// navigation or cannot persist the local draft.
+	Committed bool `json:"committed,omitempty"`
+	// RetainingOpen confirms that open accepts the retaining field. Older
+	// runtimes may echo navigation operations without supporting the field.
+	RetainingOpen bool `json:"retainingOpen,omitempty"`
 	// ViewPatch carries an incremental view/v1 diff for "refresh-view" when the
 	// renderer negotiated CapabilityViewPatch.
 	ViewPatch *ViewPatch `json:"viewPatch,omitempty"`

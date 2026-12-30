@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -19,6 +20,56 @@ import (
 func TestUIKitComposerRuntime(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, composerRuntimeChecks)
+}
+
+func TestUIKitComposerImagePasteService(t *testing.T) {
+	t.Parallel()
+	const paste = "composer_paste_image"
+	var results []nativeui.ServiceResult
+	route := nativeui.Route{
+		Path: "/chat",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			c := &nativeui.Composer{Action: "send", Multiline: true, ImagePaste: &nativeui.ComposerImagePaste{
+				Action: "attach", Values: map[string]string{"target": "one"},
+			}}
+			return nativeui.Screen{Title: "Chat", Text: "Welcome", Composer: c}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"attach": func(_ context.Context, r nativeui.Request) (nativeui.Result, error) {
+				if len(r.Values) != 1 || r.Values["target"] != "one" {
+					t.Errorf("paste must submit only its target, got %v", r.Values)
+				}
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: paste, Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadFiles}}}, nil
+			},
+			"send": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				t.Error("paste sent the draft")
+				return nativeui.Result{}, nil
+			},
+		},
+		Services: map[string]nativeui.ServiceRespond{paste: func(_ context.Context, r nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+			if r.Service == nil || r.Service.Commit || len(r.ServiceValues) != 1 || r.ServiceValues["target"] != "one" {
+				t.Error("paste continuation lost the admitted draft target or committed the draft")
+			}
+			results = append(results, result)
+			return nativeui.Result{}, nil
+		}},
+	}
+	command := formControlsRuntimeCommand(t, route, nativeui.RuntimeOptions{}, func(cmd nativeui.Command, reply nativeui.Reply) {
+		if reply.Error != nil {
+			t.Errorf("%s: %v", cmd.Kind, reply.Error)
+		}
+	})
+	runUIKitCatalystCommandChecks(t, composerPasteServiceChecks, command)
+	if len(results) != 2 || results[0].Status != nativeui.EffectCompleted || results[0].Clipboard == nil || len(results[0].Clipboard.Files) != 1 {
+		t.Fatalf("expected a completed read and a cancellation, got %d responses", len(results))
+	}
+	if results[1].Status != nativeui.EffectCancelled || results[1].Clipboard != nil {
+		t.Fatal("a paste returned image data after dismissal")
+	}
+	file := results[0].Clipboard.Files[0]
+	if file.MediaType != "image/jpeg" || file.Name != "image.jpg" || len(file.Data) == 0 || len(file.Data) > sharing.MaxImageBytes {
+		t.Errorf("unexpected clipboard result %s %s (%d bytes)", file.Name, file.MediaType, len(file.Data))
+	}
 }
 
 func TestComponentsWireRoutesAndState(t *testing.T) {
@@ -42,6 +93,8 @@ func TestComponentsUIKitOptimizedCompiles(t *testing.T) {
 }
 
 func TestComponentsUIKitContracts(t *testing.T) {
+	forbidTokens(t, readSource(t, Sources, "GofastrComposerPaste.swift"), "composer paste must use the supplied provider and verified input",
+		"UIPasteboard", "suggestedName", "CGImageSourceCreateWithURL", "Data(contentsOf:", "FileHandle(forReadingFrom:", "readToEnd(")
 	requireTokenMap(t, map[string][]string{
 		"GofastrNative.swift": {
 			`public func openURL(_ url: URL) -> Bool`, `public func checkpoint()`, `MobileLocalRoute.normalize(url)`, `return queue.sync`, `backend.render(route, "{}")`,
@@ -67,10 +120,10 @@ func TestComponentsUIKitContracts(t *testing.T) {
 		},
 	}, "%s lost component/lifecycle contract")
 	source := readSource(t, Sources, "GofastrNative.swift")
-	if got := strings.Count(source, `if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }`); got != 4 {
-		t.Errorf("pop/dismiss paths using the committing-only staleness decision = %d, want 4", got)
+	if got := strings.Count(source, `if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }`); got != 1 {
+		t.Errorf("expected one shared staleness decision before legacy and runtime navigation, got %d", got)
 	}
-	if strings.Count(source, "host.mutationRevision += 1") != 6 {
+	if strings.Count(source, "host.mutationRevision += 1") != 3 {
 		t.Errorf("GofastrNative.swift gained or lost a mutationRevision bump; update the reveal refresh policy and its checks")
 	}
 }
@@ -268,8 +321,90 @@ func writePDFUIKitRouteFixture(t *testing.T, directory string) {
 		[]byte(fmt.Sprintf("enum PDFUIKitRouteFixture {\n    static let hello = #\"%s\"#\n    static let draftRoute = #\"%s\"#\n}\n", reply, rendered)))
 }
 
+const composerPasteServiceChecks = `
+import UIKit
+@main
+final class ComposerApp: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: nil, sessionRole: session.role)
+        config.delegateClass = ComposerScene.self
+        return config
+    }
+}
+final class ComposerScene: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        let window = UIWindow(windowScene: scene as! UIWindowScene)
+        self.window = window
+        RunLoop.main.perform {
+            self.run(window)
+            exit(EXIT_SUCCESS)
+        }
+    }
+    func run(_ window: UIWindow) {
+        func wait(_ message: String, _ condition: () -> Bool) {
+            let deadline = Date().addingTimeInterval(8)
+            while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            precondition(condition(), message)
+        }
+        let lock = NSLock()
+        var settled = 0
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/chat" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: { wire in
+                try lock.withLock {
+                    FileHandle.standardOutput.write(Data((wire + "\n").utf8))
+                    guard let reply = readLine() else { throw URLError(.networkConnectionLost) }
+                    if wire.contains("\"service-result\"") { settled += 1 }
+                    return reply
+                }
+            }))
+        var opened: MobileReply?
+        let hello = MobileHelloNegotiation(capabilities: ["navigation/v1":"available","editor/v1":"available","clipboard/v1":"available"],
+                                           operations: ["clipboard/v1":["read-files"]])
+        host.connect(hello) { _ in host.command(["kind":"open","route":"/chat"]) { opened = try? $0.get() } }
+        wait("no composer screen") { opened?.screen != nil }
+        let screen = NativeScreenController(opened!.screen!, host: host, reply: opened!)
+        window.rootViewController = screen
+        window.isHidden = false
+        window.layoutIfNeeded()
+        screen.viewDidAppear(false)
+        func input(_ view: UIView) -> ComposerTextView? {
+            (view as? ComposerTextView) ?? view.subviews.lazy.compactMap { input($0) }.first
+        }
+        let field = input(screen.view)!
+        field.text = "unsent"
+        let jpeg = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).jpegData(withCompressionQuality: 0.9) { _ in }
+        func provider(_ onLoad: @escaping () -> Void) -> NSItemProvider {
+            let item = NSItemProvider()
+            item.suggestedName = "source-name.jpg"
+            item.registerDataRepresentation(forTypeIdentifier: "public.jpeg", visibility: .all) { reply in
+                DispatchQueue.main.async {
+                    precondition(host.foreground.isActive, "image data loaded before the clipboard action was admitted")
+                    onLoad()
+                    DispatchQueue.global().async { reply(jpeg, nil) }
+                }
+                return nil
+            }
+            return item
+        }
+        field.paste(itemProviders: [provider { host.foregroundGeneration += 1 }])
+        wait("paste never settled") { lock.withLock { settled == 1 } && !screen.navigationBlocked }
+        precondition(field.text == "unsent", "pasting must keep the draft")
+        field.paste(itemProviders: [provider {
+            screen.viewWillDisappear(false)
+            screen.viewDidDisappear(false)
+        }])
+        wait("dismissed paste never settled") { lock.withLock { settled == 2 } && !screen.navigationBlocked }
+        field.paste(itemProviders: [provider { preconditionFailure("hidden composer loaded a provider") }])
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        precondition(!screen.navigationBlocked, "a hidden composer cannot paste")
+    }
+}
+`
+
 const composerRuntimeChecks = `
 import UIKit
+import ImageIO
 final class ComposerBackend {
     private let lock = NSLock()
     private var sent: [String] = []
@@ -337,11 +472,17 @@ final class RetiredBackend {
     private let lock = NSLock()
     private var kinds: [String] = []
     private var watched: [String] = []
+    private var closed: [String] = []
     private var opened = 0
     private let refusesEveryWatch: Bool
-    init(refusesEveryWatch: Bool) { self.refusesEveryWatch = refusesEveryWatch }
+    private let replacementComposer: String?
+    init(refusesEveryWatch: Bool, replacementComposer: String? = nil) {
+        self.refusesEveryWatch = refusesEveryWatch
+        self.replacementComposer = replacementComposer
+    }
     func count(_ kind: String) -> Int { lock.withLock { kinds.filter { $0 == kind }.count } }
     var watchedInstances: [String] { lock.withLock { watched } }
+    var closedInstances: [String] { lock.withLock { closed } }
     func command(_ wire: String) throws -> String {
         let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
         let kind = request["kind"] as? String ?? ""
@@ -355,7 +496,10 @@ final class RetiredBackend {
                 return #"{"version":1,"changed":false,"viewRevision":1,"dataVersion":"v1"}"#
             case "open":
                 opened += 1
-                return Self.screen("chat-\(opened)", text: "Fresh")
+                return Self.screen("chat-\(opened)", text: "Fresh", composer: replacementComposer)
+            case "close":
+                closed.append(instance)
+                return #"{"version":1}"#
             case "watch":
                 watched.append(instance)
                 if refusesEveryWatch || instance == "chat-0" { return #"{"version":1,"error":{"code":"stale","message":"This live read belongs to an obsolete screen."}}"# }
@@ -365,8 +509,9 @@ final class RetiredBackend {
             }
         }
     }
-    static func screen(_ instance: String, text: String) -> String {
-        #"{"version":1,"instance":"\#(instance)","viewRevision":1,"dataVersion":"v1","screen":{"route":"/chat","title":"Chat","live":{"version":"v1"},"view":{"kind":"text","text":"\#(text)"}}}"#
+    static func screen(_ instance: String, text: String, composer: String? = nil) -> String {
+        let bar = composer.map { #","composer":\#($0)"# } ?? ""
+        return #"{"version":1,"instance":"\#(instance)","viewRevision":1,"dataVersion":"v1","screen":{"route":"/chat","title":"Chat","live":{"version":"v1"},"view":{"kind":"text","text":"\#(text)"}\#(bar)}}"#
     }
 }
 /// A board whose Go side accepts every move and changes nothing.
@@ -470,6 +615,170 @@ enum ComposerChecks {
     static func host(_ backend: ComposerBackend, root: String) -> MobileHost {
         MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { root }, render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: backend.command))
     }
+    static func checkImagePaste(_ decoder: JSONDecoder) throws {
+        let model = #"{"action":"post","multiline":true,"imagePaste":{"action":"image","values":{"target":"one"}}}"#
+        func composer(_ raw: String) throws -> MobileComposer {
+            try decoder.decode(MobileComposer.self, from: Data(raw.utf8))
+        }
+        func hasAccessory(_ view: UIView) -> Bool {
+            if let button = view as? UIButton, button.menu != nil || button.accessibilityIdentifier?.hasPrefix("native.composer.action.") == true { return true }
+            return view.subviews.contains(where: hasAccessory)
+        }
+        let bar = MobileComposerBar(try composer(model))
+        precondition(!hasAccessory(bar), "system Paste must not add a button or menu")
+        let input = find(ComposerTextView.self, "native.composer.input", in: bar)!
+        let types = input.pasteConfiguration!.acceptableTypeIdentifiers
+        precondition(types.contains("public.image") && types.contains("public.utf8-plain-text"))
+        var probes = 0
+        input.hasPasteImage = { probes += 1; return true }
+        precondition(input.canPerformAction(#selector(UIResponderStandardEditActions.paste(_:)), withSender: nil))
+        precondition(probes == 1 && input.text.isEmpty, "image availability must enable the standard Paste action without reading data")
+        input.hasPasteImage = { false }
+        bar.onSend = { _ in preconditionFailure("pasting cannot send") }
+        var actions: [String] = []
+        bar.onImagePaste = { action, values in actions.append(action + "-" + values["target"]!) }
+        input.text = "my draft"
+        input.selectedRange = NSRange(location: 0, length: 2)
+        let text = NSItemProvider(object: "our" as NSString)
+        input.paste(itemProviders: [text])
+        wait("text paste must still use UIKit's selected range") { input.text == "our draft" }
+        precondition(actions.isEmpty && bar.takeImagePaste() == nil)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2300, height: 40))
+        let data = renderer.pngData { $0.fill(CGRect(x: 0, y: 0, width: 2300, height: 40)) }
+        checkPasteDescriptor(data)
+        let provider = NSItemProvider(item: data as NSData, typeIdentifier: "public.png")
+        let selection = NSRange(location: 1, length: 3)
+        input.selectedRange = selection
+        input.paste(itemProviders: [provider])
+        wait("native paste must dispatch the declared action") { actions == ["image-one"] }
+        let paste = bar.takeImagePaste()!
+        precondition(bar.takeImagePaste() == nil, "a paste is consumed only once")
+        var outcome: MobileServiceResult?
+        _ = paste.load { outcome = $0 }
+        wait("provider paste did not settle") { outcome != nil }
+        precondition(outcome?.status == "completed", "paste failed: \(String(describing: outcome?.status))")
+        let file = outcome!.clipboard!.files!.first!
+        let bytes = Data(base64Encoded: file.data)!
+        precondition(file.mediaType == "image/png" && bytes.count <= MobileClipboardFiles.maxTotalBytes)
+        precondition(UIImage(data: bytes)!.size.width <= 2048)
+        precondition(input.text == "our draft" && input.selectedRange == selection, "no attachment character or draft replacement")
+        bar.setBusy(true)
+        input.paste(itemProviders: [provider])
+        settle()
+        precondition(actions.count == 1 && bar.takeImagePaste() == nil)
+        bar.setBusy(false)
+        input.paste(itemProviders: [provider])
+        wait("missing second paste") { actions.count == 2 }
+        let stale = bar.takeImagePaste()!
+        bar.update(try composer(model.replacingOccurrences(of: "one", with: "two")))
+        outcome = nil
+        _ = stale.load { outcome = $0 }
+        precondition(outcome?.status == "cancelled" && outcome?.clipboard == nil)
+        input.paste(itemProviders: [provider])
+        wait("missing paste into second target") { actions.last == "image-two" }
+        outcome = nil
+        let inFlight = bar.takeImagePaste()!.load { outcome = $0 }
+        bar.update(try composer(model))
+        precondition(inFlight?.isCancelled == true, "a replaced draft must stop image conversion")
+        bar.update(try composer(model.replacingOccurrences(of: "one", with: "two")))
+        wait("late provider never returned") { outcome != nil }
+        precondition(outcome?.status == "cancelled" && outcome?.clipboard == nil, "returning to a draft must not revive a stale paste")
+        for disallowed in [model.replacingOccurrences(of: #""action":"image""#, with: #""action":"post""#),
+                           model.replacingOccurrences(of: #""action":"image""#, with: #""action":"""#),
+                           model.replacingOccurrences(of: #""multiline":true"#, with: #""multiline":false"#),
+                           model.replacingOccurrences(of: #""multiline":true"#, with: #""multiline":true,"disabled":true"#),
+                           model.replacingOccurrences(of: #""multiline":true"#, with: #""multiline":true,"edit":{"id":"abc"}"#),
+                           #"{"action":"post","multiline":true,"leadingActions":[{"id":"add","label":"Add","menu":[{"id":"composer_paste_image","label":"Item","action":"image"}]}]}"#,
+                           #"{"action":"post","multiline":true}"#] {
+            bar.update(try composer(disallowed))
+            precondition(input.pasteDelegate == nil && input.pasteConfiguration == nil)
+        }
+        input.text = ""
+        input.paste(itemProviders: [text])
+        wait("ordinary text paste must survive disabling image paste") { input.text == "our" }
+        bar.update(try composer(model))
+        input.paste(itemProviders: [provider])
+        wait("missing paste before dismissal") { actions.count == 4 }
+        let dismissed = bar.takeImagePaste()!
+        bar.dispose()
+        outcome = nil
+        _ = dismissed.load { outcome = $0 }
+        precondition(outcome?.status == "cancelled" && outcome?.clipboard == nil)
+
+        let bitmap = CGContext(data: nil, width: 1400, height: 1400, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        arc4random_buf(bitmap.data!, bitmap.height * bitmap.bytesPerRow)
+        let large = UIImage(cgImage: bitmap.makeImage()!).pngData()!
+        precondition(large.count > MobileClipboardFiles.maxTotalBytes)
+        let photo = NSItemProvider(item: large as NSData, typeIdentifier: "public.png")
+        outcome = nil
+        _ = MobileComposerImagePaste(provider: photo, current: { true }).load { outcome = $0 }
+        wait("large image did not settle") { outcome != nil }
+        let compressed = outcome!.clipboard!.files!.first!
+        let result = Data(base64Encoded: compressed.data)!
+        precondition(compressed.mediaType == "image/jpeg" && result.count <= MobileClipboardFiles.maxTotalBytes)
+        precondition(UIImage(data: result) != nil)
+        if let formats = CGImageDestinationCopyTypeIdentifiers() as? [String], formats.contains("public.heic") {
+            let encoded = NSMutableData()
+            let dest = CGImageDestinationCreateWithData(encoded, "public.heic" as CFString, 1, nil)!
+            let metadata = [kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "Camera name"]]
+            let crop = bitmap.makeImage()!.cropping(to: CGRect(x: 0, y: 0, width: 96, height: 64))!
+            CGImageDestinationAddImage(dest, crop, metadata as CFDictionary)
+            precondition(CGImageDestinationFinalize(dest))
+            let heic = NSItemProvider(item: encoded, typeIdentifier: "public.heic")
+            outcome = nil
+            _ = MobileComposerImagePaste(provider: heic, current: { true }).load { outcome = $0 }
+            wait("HEIC conversion did not settle") { outcome != nil }
+            let file = outcome!.clipboard!.files!.first!
+            let jpeg = Data(base64Encoded: file.data)!
+            precondition(file.mediaType == "image/jpeg" && UIImage(data: jpeg) != nil)
+            precondition(jpeg.range(of: Data("Camera name".utf8)) == nil)
+        }
+        let invalid = NSItemProvider(item: Data("invalid".utf8) as NSData, typeIdentifier: "public.png")
+        outcome = nil
+        _ = MobileComposerImagePaste(provider: invalid, current: { true }).load { outcome = $0 }
+        wait("malformed image never settled") { outcome != nil }
+        precondition(outcome?.status != "completed" && outcome?.clipboard == nil)
+    }
+    static func checkPasteDescriptor(_ png: Data) {
+        let group = DispatchGroup()
+        DispatchQueue.global().async(group: group) {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+            defer { try? FileManager.default.removeItem(at: url) }
+            do {
+                try png.write(to: url)
+                let file = try MobileFileAccess.withStreamInput(url, allowedExtensions: [], limit: 20 << 20) { handle, size, _, _ in
+                    try Data("replacement".utf8).write(to: url, options: .atomic)
+                    let cancelled = Progress(totalUnitCount: 1)
+                    cancelled.cancel()
+                    do {
+                        _ = try MobileComposerImagePaste.image(from: handle, size: size, work: cancelled)
+                        preconditionFailure("cancelled input was read")
+                    } catch CocoaError.userCancelled {}
+                    let work = Progress(totalUnitCount: 1)
+                    do {
+                        _ = try MobileComposerImagePaste.image(from: handle, size: (20 << 20) + 1, work: work)
+                        preconditionFailure("oversized input was accepted")
+                    } catch MobileFileAccess.Failure.tooLarge {}
+                    return try MobileComposerImagePaste.image(from: handle, size: size, work: work)
+                }
+                precondition(file.name == "image.png" && file.mediaType == "image/png", "paste must decode the original descriptor")
+                for delta: Int64 in [1, -1] {
+                    try png.write(to: url)
+                    try MobileFileAccess.withStreamInput(url, allowedExtensions: [], limit: 20 << 20) { handle, size, _, _ in
+                        let writer = try FileHandle(forWritingTo: url)
+                        try writer.truncate(atOffset: UInt64(size + delta))
+                        try writer.close()
+                        do {
+                            _ = try MobileComposerImagePaste.image(from: handle, size: size, work: Progress(totalUnitCount: 1))
+                            preconditionFailure("a changed input size was accepted")
+                        } catch MobileFileAccess.Failure.invalid {}
+                    }
+                }
+            } catch { preconditionFailure("verified image read failed: \(error)") }
+        }
+        wait("verified image read timed out") { group.wait(timeout: .now()) == .success }
+    }
     /// A move Go accepts without changing the board, and one that never reaches Go, both go back.
     static func checkUnappliedMoves(_ decoder: JSONDecoder) throws {
         let backend = BoardBackend()
@@ -526,6 +835,133 @@ enum ComposerChecks {
         controller.viewWillDisappear(false)
         controller.viewDidDisappear(false)
     }
+    static func checkComposerOwnership(_ decoder: JSONDecoder) throws {
+        let original = #"{"action":"send","draftKey":"one","multiline":true}"#
+        let other = #"{"action":"send","draftKey":"two","multiline":true}"#
+        let unkeyed = #"{"action":"send"}"#
+        let editing = try decoder.decode(MobileComposer.self, from: Data(#"""
+            {"action":"send","draftKey":"one","multiline":true,"edit":{"id":"item","content":[{"text":"Editing"}]}}
+            """#.utf8))
+        for replacement in [original, other, unkeyed, nil] {
+            let backend = RetiredBackend(refusesEveryWatch: false, replacementComposer: replacement)
+            let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/chat" },
+                render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: backend.command))
+            let json = RetiredBackend.screen("chat-0", text: "Original", composer: original)
+            let reply = try decoder.decode(MobileReply.self, from: Data(json.utf8))
+            let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
+            var warning: String?
+            controller.announceFailure = { warning = $0 }
+            controller.loadViewIfNeeded()
+            let bar = controller.view.subviews.compactMap { $0 as? MobileComposerBar }.first!
+            let send = find(UIButton.self, "native.composer.send", in: bar)!
+            bar.insertFromResult(MobileComposerInsert(text: "Draft", tokenLabel: nil, tint: nil))
+            bar.update(editing)
+            controller.viewWillAppear(false)
+            controller.viewDidAppear(false)
+            wait("A stale watch did not settle its replacement") { !backend.closedInstances.isEmpty }
+            if replacement == original {
+                precondition(backend.closedInstances == ["chat-0"] && warning == nil && send.isEnabled)
+            } else {
+                precondition(backend.closedInstances == ["chat-1"] && warning?.contains("Reopen") == true)
+                precondition(bar.editID == "item" && bar.currentSerializedText == "Editing" && !bar.isHidden)
+                bar.finishSend(of: "item")
+                precondition(!send.isEnabled)
+                bar.onSend?("Draft")
+                controller.perform("send", extraValues: ["body": "Draft"])
+                precondition(!controller.navigationBlocked && backend.count("action") == 0)
+            }
+            precondition(bar.currentSerializedText == "Draft" && bar.draftKey == "one")
+            controller.viewWillDisappear(false)
+            controller.viewDidDisappear(false)
+        }
+
+        for conflict in [false, true] {
+            let backend = RetiredBackend(refusesEveryWatch: false, replacementComposer: other)
+            let releaseOpen = DispatchSemaphore(value: 0), releaseAction = DispatchSemaphore(value: 0)
+            let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/chat" },
+                render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: { wire in
+                    let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+                    let response = try backend.command(wire)
+                    switch request["kind"] as? String {
+                    case "open" where backend.count("open") == 1:
+                        precondition(releaseOpen.wait(timeout: .now() + 12) == .success)
+                    case "action":
+                        let values = request["values"] as! [String: String]
+                        precondition(request["instance"] as? String == "chat-0" && values["draftKey"] == nil)
+                        precondition(values["body"] == "Editing" && values["_gfw_composer_edit"] == "item")
+                        precondition(releaseAction.wait(timeout: .now() + 12) == .success)
+                    case "complete":
+                        return #"{"version":1,"revision":0,"committed":true,"response":{"version":1}}"#
+                    case "refresh-view":
+                        return conflict ? #"{"version":1,"error":{"code":"conflict","message":"Reopen this screen."}}"#
+                            : #"{"version":1,"error":{"code":"stale","message":"View expired."}}"#
+                    default: break
+                    }
+                    return response
+                }))
+            var connected = false
+            host.connect(MobileHelloNegotiation(capabilities: ["view/v1": "available", "view-patch/v1": "available", "live/v1": "available"], operations: [:])) { _ in connected = true }
+            wait("The composer backend did not connect") { connected }
+            let json = RetiredBackend.screen("chat-0", text: "Original", composer: original)
+            let reply = try decoder.decode(MobileReply.self, from: Data(json.utf8))
+            let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
+            var warning: String?
+            controller.announceFailure = { warning = $0 }
+            controller.loadViewIfNeeded()
+            let bar = controller.view.subviews.compactMap { $0 as? MobileComposerBar }.first!
+            bar.insertFromResult(MobileComposerInsert(text: "Draft", tokenLabel: nil, tint: nil))
+            bar.update(editing)
+            controller.viewWillAppear(false)
+            controller.viewDidAppear(false)
+            wait("A stale watch must start a full read") { backend.count("open") == 1 }
+            bar.onSend?(bar.currentSerializedText)
+            wait("The edit did not reach the original instance") { backend.count("action") == 1 }
+            releaseOpen.signal()
+            wait("The send must invalidate the outstanding read") { backend.closedInstances == ["chat-1"] }
+            precondition(warning == nil && bar.editID == "item" && controller.navigationBlocked)
+            releaseAction.signal()
+            wait("Saving the edit must keep the restored draft on its original screen") {
+                warning?.contains("Reopen") == true && backend.closedInstances == (conflict ? ["chat-1"] : ["chat-1", "chat-2"])
+            }
+            precondition(backend.count("refresh-view") == 1 && bar.editID == nil && bar.currentSerializedText == "Draft")
+            bar.onSend?(bar.currentSerializedText)
+            precondition(!controller.navigationBlocked && backend.count("action") == 1)
+            controller.viewWillDisappear(false)
+            controller.viewDidDisappear(false)
+        }
+
+        let list = #"{"route":"/items","title":"Items","list":{"rows":[]},"composer":\#(unkeyed)}"#
+        var model = try decoder.decode(MobileScreen.self, from: Data(list.utf8))
+        let controller = NativeScreenController(model, host: host(ComposerBackend(), root: "/items"))
+        controller.loadViewIfNeeded()
+        let bar = controller.view.subviews.compactMap { $0 as? MobileComposerBar }.first!
+        bar.insertFromResult(MobileComposerInsert(text: "Unsent", tokenLabel: nil, tint: nil))
+        model.composer = nil
+        controller.applyRefreshedList(model, list: model.list!, values: [:])
+        precondition(bar.isHidden)
+        model.composer = editing
+        controller.applyRefreshedList(model, list: model.list!, values: [:])
+        precondition(bar.isHidden && bar.editID == nil && bar.currentSerializedText == "Unsent")
+        model.composer = try decoder.decode(MobileComposer.self, from: Data(unkeyed.utf8))
+        controller.applyRefreshedList(model, list: model.list!, values: [:])
+        precondition(!bar.isHidden && bar.currentSerializedText == "Unsent")
+
+        // Legacy dispatch must bind keyed composer submissions to their original draftKey.
+        var legacyValues: [String: String]?
+        let legacyHost = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/messages" },
+            render: { _, _ in #"{"version":1,"screen":{"route":"/messages","title":"Messages","text":"Messages"}}"# }, dispatch: { _, _, payload in
+                legacyValues = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
+                return #"{"version":1}"#
+            }))
+        let legacyScreen = try decoder.decode(MobileScreen.self, from: Data(#"{"route":"/messages","title":"Messages","text":"Messages","composer":\#(original)}"#.utf8))
+        let legacyController = NativeScreenController(legacyScreen, host: legacyHost)
+        legacyController.loadViewIfNeeded()
+        let legacyBar = legacyController.view.subviews.compactMap { $0 as? MobileComposerBar }.first!
+        legacyBar.insertFromResult(MobileComposerInsert(text: "Hello", tokenLabel: nil, tint: nil))
+        legacyBar.onSend?("Hello")
+        wait("Legacy composer send did not dispatch") { legacyValues != nil }
+        precondition(legacyValues?["body"] == "Hello" && legacyValues?["_gfw_composer_draft"] == "one", "Legacy dispatch missed draft binding: \(String(describing: legacyValues))")
+    }
     static func checkOverlayOnReturn(_ decoder: JSONDecoder) throws {
         for menuRemainsOpen in [false, true] {
             let backend = OverlayReturnBackend(menuRemainsOpen: menuRemainsOpen)
@@ -572,8 +1008,11 @@ enum ComposerChecks {
     }
     static func main() throws {
         let decoder = JSONDecoder()
+        try checkImagePaste(decoder)
         precondition(MobileRevealRefresh.navigationMarksMutation("pop", committing: true))
         precondition(MobileRevealRefresh.navigationMarksMutation("dismiss", committing: true))
+        precondition(MobileRevealRefresh.navigationMarksMutation("replace", committing: true))
+        precondition(!MobileRevealRefresh.navigationMarksMutation("replace", committing: false))
         precondition(!MobileRevealRefresh.navigationMarksMutation("pop", committing: false), "a non-committing pop must not mark screens stale")
         precondition(!MobileRevealRefresh.navigationMarksMutation("dismiss", committing: false), "a Cancel dismissal must not mark screens stale")
         precondition(!MobileRevealRefresh.navigationMarksMutation("push", committing: true))
@@ -690,6 +1129,7 @@ enum ComposerChecks {
         revealed.viewWillAppear(false)
         wait("Re-appearing after a mutation must re-read the screen") { revealBackend.commands.contains("render-screen") }
         try checkOverlayOnReturn(decoder)
+        try checkComposerOwnership(decoder)
         try checkUnappliedMoves(decoder)
         for refusesEveryWatch in [false, true] {
             let retired = RetiredBackend(refusesEveryWatch: refusesEveryWatch)

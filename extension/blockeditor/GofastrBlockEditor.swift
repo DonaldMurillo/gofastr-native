@@ -1828,6 +1828,14 @@ enum GofastrBlockPictureRules {
         return (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
     }
 
+    /// Inline pictures stop at their native pixel size. The viewer uses the entire available area.
+    static func fitted(_ pixels: CGSize, in area: CGSize, displayScale: CGFloat? = nil) -> CGSize {
+        guard pixels.width > 0, pixels.height > 0, area.width > 0, area.height > 0 else { return CGSize(width: 0, height: 0) }
+        var scale = min(area.width / pixels.width, area.height / pixels.height)
+        if let displayScale { scale = min(scale, 1 / max(1, displayScale)) }
+        return CGSize(width: pixels.width * scale, height: pixels.height * scale)
+    }
+
     /// A plain file name ending in ".jpg" for a picked picture.
     static func name(_ raw: String?) -> String {
         var stem = raw ?? ""
@@ -3562,22 +3570,16 @@ private final class GofastrPictureBlockView: UIView {
     private let imageView = UIImageView()
     private let noteLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
+    private let actions = UIButton(type: .system)
     private let bar = GofastrBlockActionBar()
-    private var frameWidth: NSLayoutConstraint!
-    private var frameHeight: NSLayoutConstraint!
+    private lazy var blockHeight = heightAnchor.constraint(equalToConstant: 44)
     private var state = GofastrPictureBlockState()
     private var retryButton: UIButton!
     private var cancelButton: UIButton!
     private var removeButton: UIButton!
-    private var altButton: UIButton!
-    private var replaceButton: UIButton!
-    private var upButton: UIButton!
-    private var downButton: UIButton!
-    private var deleteButton: UIButton!
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        frameView.translatesAutoresizingMaskIntoConstraints = false
         frameView.backgroundColor = .secondarySystemFill
         frameView.layer.cornerRadius = 10
         frameView.layer.cornerCurve = .continuous
@@ -3585,66 +3587,85 @@ private final class GofastrPictureBlockView: UIView {
         frameView.isAccessibilityElement = true
         frameView.accessibilityIdentifier = "gofastr.blockeditor.picture"
         frameView.addAction(UIAction { [weak self] _ in self?.onOpen?() }, for: .touchUpInside)
-        imageView.translatesAutoresizingMaskIntoConstraints = false
         imageView.contentMode = .scaleAspectFit
         imageView.isUserInteractionEnabled = false
-        noteLabel.translatesAutoresizingMaskIntoConstraints = false
         noteLabel.font = GofastrInlineStyler.baseFont(for: .paragraph).withSize(14.5)
         noteLabel.textColor = .secondaryLabel
         noteLabel.numberOfLines = 0
         noteLabel.textAlignment = .center
         noteLabel.isUserInteractionEnabled = false
-        spinner.translatesAutoresizingMaskIntoConstraints = false
         spinner.hidesWhenStopped = true
         spinner.isUserInteractionEnabled = false
-        bar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(frameView)
         frameView.addSubview(imageView)
         frameView.addSubview(noteLabel)
         frameView.addSubview(spinner)
+        var config = UIButton.Configuration.filled()
+        config.image = UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .bold))
+        config.baseForegroundColor = .white
+        config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.75)
+        config.cornerStyle = .capsule
+        config.contentInsets = .zero
+        config.background.backgroundInsets = NSDirectionalEdgeInsets(top: 5, leading: 5, bottom: 5, trailing: 5)
+        config.background.strokeColor = UIColor.white.withAlphaComponent(0.6)
+        config.background.strokeWidth = 1
+        actions.configuration = config
+        actions.showsMenuAsPrimaryAction = true
+        actions.accessibilityLabel = "Picture actions"
+        actions.accessibilityIdentifier = "gofastr.blockeditor.picture.actions"
+        // A sibling so the picture's own accessible button does not hide the menu.
+        addSubview(actions)
         addSubview(bar)
 
         retryButton = gofastrBlockChip("Try again", label: "Try again", identifier: "gofastr.blockeditor.picture.retry") { [weak self] in self?.onRetry?() }
         cancelButton = gofastrBlockChip("Cancel", label: "Cancel adding picture", identifier: "gofastr.blockeditor.picture.cancel") { [weak self] in self?.onStop?() }
         removeButton = gofastrBlockChip("Remove", label: "Remove picture", identifier: "gofastr.blockeditor.picture.remove") { [weak self] in self?.onStop?() }
-        altButton = gofastrBlockChip("Alt text", label: "Edit alt text", identifier: "gofastr.blockeditor.picture.alt") { [weak self] in self?.onAlt?() }
-        replaceButton = gofastrBlockChip("Replace", label: "Replace picture", identifier: "gofastr.blockeditor.picture.replace") { [weak self] in self?.onReplace?() }
-        upButton = gofastrBlockChip("\u{2191}", label: "Move picture up", identifier: "gofastr.blockeditor.picture.up") { [weak self] in self?.onMove?(-1) }
-        downButton = gofastrBlockChip("\u{2193}", label: "Move picture down", identifier: "gofastr.blockeditor.picture.down") { [weak self] in self?.onMove?(1) }
-        deleteButton = gofastrBlockChip("Delete", label: "Delete picture", identifier: "gofastr.blockeditor.picture.delete") { [weak self] in self?.onDelete?() }
-        for button in [retryButton, cancelButton, removeButton, altButton, replaceButton, upButton, downButton, deleteButton] {
-            if let button { bar.add(button) }
-        }
-
-        frameWidth = frameView.widthAnchor.constraint(equalToConstant: 100)
-        frameWidth.priority = UILayoutPriority(999)
-        frameHeight = frameView.heightAnchor.constraint(equalToConstant: 100)
-        frameHeight.priority = UILayoutPriority(999)
-        NSLayoutConstraint.activate([
-            frameView.topAnchor.constraint(equalTo: topAnchor),
-            frameView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            frameView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-            frameWidth,
-            frameHeight,
-            imageView.topAnchor.constraint(equalTo: frameView.topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: frameView.bottomAnchor),
-            imageView.leadingAnchor.constraint(equalTo: frameView.leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: frameView.trailingAnchor),
-            noteLabel.centerYAnchor.constraint(equalTo: frameView.centerYAnchor),
-            noteLabel.leadingAnchor.constraint(equalTo: frameView.leadingAnchor, constant: 12),
-            noteLabel.trailingAnchor.constraint(equalTo: frameView.trailingAnchor, constant: -12),
-            spinner.centerXAnchor.constraint(equalTo: frameView.centerXAnchor),
-            spinner.bottomAnchor.constraint(equalTo: frameView.bottomAnchor, constant: -10),
-            bar.topAnchor.constraint(equalTo: frameView.bottomAnchor, constant: 6),
-            bar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            bar.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
+        bar.add(retryButton)
+        bar.add(cancelButton)
+        bar.add(removeButton)
+        blockHeight.priority = UILayoutPriority(999)
+        blockHeight.isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    private func menu(for next: GofastrPictureBlockState) -> UIMenu? {
+        guard next.editable else { return nil }
+        var items: [UIMenuElement] = []
+        func add(_ id: String, _ title: String, _ symbol: String, _ attributes: UIMenuElement.Attributes = [],
+                 perform: @escaping (GofastrPictureBlockView) -> Void) {
+            let action = UIAction(title: title, image: UIImage(systemName: symbol),
+                                  identifier: UIAction.Identifier("gofastr.blockeditor.picture." + id),
+                                  attributes: attributes) { [weak self] _ in
+                guard let self, self.window != nil, self.state.editable else { return }
+                perform(self)
+            }
+            items.append(action)
+        }
+        let adding = next.status == "uploading" || next.status == "refused"
+        if next.hasPicture && !adding {
+            add("alt", "Edit alt text", "text.bubble") { $0.onAlt?() }
+            if next.canReplace { add("replace", "Replace picture", "photo.on.rectangle") { $0.onReplace?() } }
+        }
+        add("up", "Move picture up", "arrow.up", next.canMoveUp ? [] : .disabled) { $0.onMove?(-1) }
+        add("down", "Move picture down", "arrow.down", next.canMoveDown ? [] : .disabled) { $0.onMove?(1) }
+        if !adding { add("delete", "Delete picture", "trash", .destructive) { $0.onDelete?() } }
+        return UIMenu(title: "Picture", children: items)
+    }
+
+    func updatePosition(_ index: Int, count: Int) {
+        let up = index > 0, down = index < count - 1
+        guard up != state.canMoveUp || down != state.canMoveDown else { return }
+        state.canMoveUp = up
+        state.canMoveDown = down
+        actions.menu = menu(for: state)
+    }
+
     func show(_ next: GofastrPictureBlockState) {
+        if next.editable != state.editable || next.canReplace != state.canReplace || next.hasPicture != state.hasPicture
+            || next.canMoveUp != state.canMoveUp || next.canMoveDown != state.canMoveDown || next.status != state.status {
+            actions.menu = menu(for: next)
+        }
         state = next
         imageView.image = next.image
         imageView.isHidden = next.image == nil
@@ -3658,10 +3679,11 @@ private final class GofastrPictureBlockView: UIView {
         case "none": text = next.alt.isEmpty ? "Picture without description" : next.alt
         default: text = ""
         }
-        noteLabel.text = text
-        noteLabel.isHidden = text.isEmpty
+        let reloading = next.size != nil && (next.status == "loading" || next.status == "idle")
+        noteLabel.text = reloading ? "" : text
+        noteLabel.isHidden = text.isEmpty || reloading
         noteLabel.backgroundColor = next.image != nil && !text.isEmpty ? UIColor.systemBackground.withAlphaComponent(0.85) : .clear
-        if next.status == "uploading" { spinner.startAnimating() } else { spinner.stopAnimating() }
+        if next.status == "uploading" || reloading { spinner.startAnimating() } else { spinner.stopAnimating() }
 
         let opens = next.status == "ready"
         let described = next.alt.isEmpty ? "no description" : next.alt
@@ -3671,49 +3693,54 @@ private final class GofastrPictureBlockView: UIView {
         frameView.accessibilityHint = opens ? "Opens the picture" : nil
 
         let failed = next.status == "failed" || next.status == "refused"
-        let adding = next.status == "uploading" || next.status == "refused"
-        let edits = next.editable && next.hasPicture && !adding
         retryButton.isHidden = !failed
         cancelButton.isHidden = next.status != "uploading"
         removeButton.isHidden = next.status != "refused"
-        altButton.isHidden = !edits
-        replaceButton.isHidden = !(edits && next.canReplace)
-        upButton.isHidden = !next.editable
-        downButton.isHidden = !next.editable
-        deleteButton.isHidden = !next.editable || adding
-        upButton.isEnabled = next.canMoveUp
-        downButton.isEnabled = next.canMoveDown
-        bar.isHidden = !next.editable && !failed
+        bar.isHidden = !failed && next.status != "uploading"
+        actions.isHidden = actions.menu == nil
+        actions.accessibilityValue = next.alt.isEmpty ? nil : next.alt
         setNeedsLayout()
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil { onLayout?() }
+        if window != nil {
+            setNeedsLayout()
+            onLayout?()
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let available = bounds.width
-        guard available > 0 else { return }
-        // About the right size before the picture is there, so the text below does not jump.
-        var width = available
-        var height = available * 9 / 16
+        guard let window, bounds.width > 0, window.bounds.height > 0 else { return }
+        let area = CGSize(width: bounds.width, height: window.bounds.height * 0.8)
+        let scale = window.screen.scale
+        var fit = GofastrBlockPictureRules.fitted(CGSize(width: 16, height: 9), in: area)
         if state.status == "none" {
-            height = max(44, noteLabel.sizeThatFits(CGSize(width: available - 24, height: .greatestFiniteMagnitude)).height + 20)
-        } else if let size = state.size, size.width > 0, size.height > 0 {
-            let scale = max(1, window?.screen.scale ?? traitCollection.displayScale)
-            // A small picture is not blown up to the width of the page.
-            width = min(available, max(48, size.width / scale))
-            height = width * size.height / size.width
+            fit.width = area.width
+        } else if let size = state.size {
+            fit = GofastrBlockPictureRules.fitted(size, in: area, displayScale: scale)
         }
-        let limit = (window?.bounds.height ?? 800) * 0.8
-        if height > limit {
-            if let size = state.size, size.height > 0, state.status != "none" { width = max(1, limit * size.width / size.height) }
-            height = limit
-        }
-        if abs(frameWidth.constant - width) > 0.5 { frameWidth.constant = width }
-        if abs(frameHeight.constant - height) > 0.5 { frameHeight.constant = height }
+        let width = min(area.width, max(noteLabel.isHidden ? 44 : 220, fit.width))
+        let beside = width < 88 && area.width >= width + 44
+        let inset: CGFloat = !actions.isHidden && !beside ? 44 : 0
+        let noteWidth = max(0, width - 24 - inset)
+        let noteHeight = noteLabel.sizeThatFits(CGSize(width: noteWidth, height: .greatestFiniteMagnitude)).height
+        if state.status == "none" { fit.height = min(area.height, noteHeight + 20) }
+        let height = max(44, fit.height, min(area.height, noteHeight + 20))
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        frameView.frame = CGRect(x: rtl ? area.width - width : 0, y: 0, width: width, height: height)
+        imageView.frame = CGRect(x: (width - fit.width) / 2, y: (height - fit.height) / 2, width: fit.width, height: fit.height)
+        noteLabel.frame = CGRect(x: 12 + (rtl ? inset : 0), y: max(0, (height - noteHeight) / 2),
+                                 width: noteWidth, height: min(height, noteHeight))
+        spinner.center = CGPoint(x: width / 2, y: state.status == "uploading" ? height - 20 : height / 2)
+        let edge = beside ? width + 44 : width
+        actions.frame = CGRect(x: rtl ? area.width - edge : edge - 44, y: 0, width: 44, height: 44)
+        bar.frame = CGRect(x: 0, y: height + 4, width: area.width, height: 44)
+        // Only the row height participates in the stack's layout. Neither the decoded image's
+        // intrinsic size nor a temporarily detached view can change the next fit.
+        let total = ceil((bar.isHidden ? height : bar.frame.maxY) * scale) / scale
+        if blockHeight.constant != total { blockHeight.constant = total }
         onLayout?()
     }
 }
@@ -3721,40 +3748,111 @@ private final class GofastrPictureBlockView: UIView {
 /// Shows one picture large. Two fingers zoom, a double tap enlarges, and the
 /// buttons do the same without a gesture.
 private final class GofastrPictureViewerController: UIViewController, UIScrollViewDelegate {
-    private let image: UIImage
-    private let alt: String
+    let address: String
+    var onDismiss: (() -> Void)?
+    private var blockID: UUID
     private let scroll = UIScrollView()
     private let imageView = UIImageView()
+    private let loading = UIActivityIndicatorView(style: .large)
+    private var fittedViewport = CGSize.zero
+    private var fittedSource = CGSize.zero
+    private var retired = false
     private var zoomOut: UIButton!
     private var zoomIn: UIButton!
 
-    init(image: UIImage, alt: String) {
-        self.image = image
-        self.alt = alt
+    init(image: UIImage, picture: GofastrBlockPicture, blockID: UUID) {
+        self.blockID = blockID
+        self.address = picture.address
         super.init(nibName: nil, bundle: nil)
-        modalPresentationStyle = .fullScreen
+        // A full-screen replacement makes the host dispose all its components.
+        modalPresentationStyle = .overFullScreen
+        modalTransitionStyle = .crossDissolve
+        imageView.image = image
+        imageView.accessibilityLabel = Self.label(picture.alt)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    private static func label(_ alt: String) -> String {
+        alt.isEmpty ? "Picture, no description" : alt
+    }
+
+    /// A revision can rebuild rows. Prefer the selected occurrence if an address is used twice.
+    func follow(in blocks: [GofastrEditorBlock]) -> Bool {
+        var match: (id: UUID, label: String)?
+        for block in blocks where block.kind == .picture {
+            guard let picture = GofastrBlockPicture.parse(block.text), picture.address == address else { continue }
+            let label = Self.label(picture.alt)
+            if block.id == blockID || match == nil || label == imageView.accessibilityLabel { match = (block.id, label) }
+            if block.id == blockID { break }
+        }
+        guard let match else { return false }
+        blockID = match.id
+        imageView.accessibilityLabel = match.label
+        return true
+    }
+
+    /// A renewed session must authorize the address again before any pixels are shown.
+    func reload() {
+        imageView.image = nil
+        imageView.isAccessibilityElement = false
+        loading.startAnimating()
+        updateButtons()
+    }
+
+    func show(_ image: UIImage) {
+        guard !retired else { return }
+        imageView.image = image
+        imageView.isAccessibilityElement = true
+        loading.stopAnimating()
+        viewIfLoaded?.setNeedsLayout()
+        updateButtons()
+    }
+
+    func retire() {
+        retired = true
+        imageView.image = nil
+        imageView.accessibilityLabel = nil
+        loading.stopAnimating()
+        // UIKit will ignore a dismissal during its presentation transition.
+        if presentingViewController != nil, !isBeingPresented, !isBeingDismissed { dismiss(animated: false) }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if retired { dismiss(animated: false) }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || presentingViewController == nil {
+            imageView.image = nil
+            onDismiss?()
+            onDismiss = nil
+        }
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        view.accessibilityViewIsModal = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.contentInsetAdjustmentBehavior = .never
         scroll.delegate = self
         scroll.minimumZoomScale = 1
         scroll.maximumZoomScale = 5
         scroll.showsVerticalScrollIndicator = false
         scroll.showsHorizontalScrollIndicator = false
-        imageView.image = image
         imageView.contentMode = .scaleAspectFit
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        imageView.isAccessibilityElement = true
+        imageView.isAccessibilityElement = imageView.image != nil
         imageView.accessibilityTraits = .image
-        imageView.accessibilityLabel = alt.isEmpty ? "Picture, no description" : alt
         imageView.accessibilityIdentifier = "gofastr.blockeditor.viewer.picture"
         view.addSubview(scroll)
         scroll.addSubview(imageView)
+        loading.translatesAutoresizingMaskIntoConstraints = false
+        loading.color = .white
+        loading.accessibilityLabel = "Loading picture"
+        view.addSubview(loading)
 
         func button(_ symbol: String, _ label: String, _ identifier: String, _ action: @escaping () -> Void) -> UIButton {
             var config = UIButton.Configuration.filled()
@@ -3780,16 +3878,12 @@ private final class GofastrPictureViewerController: UIViewController, UIScrollVi
         view.addSubview(bar)
 
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            imageView.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            imageView.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            imageView.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-            imageView.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+            scroll.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 10),
+            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            loading.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+            loading.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
             bar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
             bar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12)
         ])
@@ -3800,9 +3894,41 @@ private final class GofastrPictureViewerController: UIViewController, UIScrollVi
         updateButtons()
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let viewport = scroll.bounds.size
+        guard let source = imageView.image?.size, viewport.width > 0, viewport.height > 0,
+              viewport != fittedViewport || source != fittedSource else { return }
+        // Zoom transforms the fitted image alone. Never measure that transformed frame to fit it again.
+        let size = GofastrBlockPictureRules.fitted(source, in: viewport)
+        let zoom = scroll.zoomScale
+        let previous = scroll.contentSize
+        let x = (scroll.contentOffset.x + fittedViewport.width / 2) / max(previous.width, fittedViewport.width, 1)
+        let y = (scroll.contentOffset.y + fittedViewport.height / 2) / max(previous.height, fittedViewport.height, 1)
+        fittedViewport = viewport
+        fittedSource = source
+        scroll.setZoomScale(1, animated: false)
+        imageView.frame = CGRect(origin: .zero, size: size)
+        scroll.contentSize = size
+        scroll.setZoomScale(zoom, animated: false)
+        centerImage()
+        let content = scroll.contentSize
+        scroll.contentOffset = CGPoint(
+            x: max(0, min(content.width - viewport.width, x * content.width - viewport.width / 2)),
+            y: max(0, min(content.height - viewport.height, y * content.height - viewport.height / 2)))
+    }
+
+    private func centerImage() {
+        imageView.center = CGPoint(x: max(scroll.contentSize.width, scroll.bounds.width) / 2,
+                                   y: max(scroll.contentSize.height, scroll.bounds.height) / 2)
+    }
+
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
 
-    func scrollViewDidZoom(_ scrollView: UIScrollView) { updateButtons() }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centerImage()
+        updateButtons()
+    }
 
     override func accessibilityPerformEscape() -> Bool {
         dismiss(animated: true)
@@ -3810,6 +3936,7 @@ private final class GofastrPictureViewerController: UIViewController, UIScrollVi
     }
 
     @objc private func handleDoubleTap() {
+        guard imageView.image != nil else { return }
         scroll.setZoomScale(scroll.zoomScale > 1 ? 1 : 2.5, animated: true)
     }
 
@@ -3818,8 +3945,8 @@ private final class GofastrPictureViewerController: UIViewController, UIScrollVi
     }
 
     private func updateButtons() {
-        zoomOut?.isEnabled = scroll.zoomScale > scroll.minimumZoomScale + 0.01
-        zoomIn?.isEnabled = scroll.zoomScale < scroll.maximumZoomScale - 0.01
+        zoomOut?.isEnabled = imageView.image != nil && scroll.zoomScale > scroll.minimumZoomScale + 0.01
+        zoomIn?.isEnabled = imageView.image != nil && scroll.zoomScale < scroll.maximumZoomScale - 0.01
     }
 }
 
@@ -4948,7 +5075,10 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let picturesChanged = (next.pictureSession ?? "") != previousPictures
         document = next
         if !sameDocument || modeChanged || picturesChanged { cancelUploads(session: previousPictures) }
-        if !sameDocument || picturesChanged { dropPictures(session: previousPictures) }
+        if !sameDocument || picturesChanged {
+            let renewing = sameDocument && !(next.pictureSession ?? "").isEmpty && GofastrBlockEditorComponent.bridge?.loadPicture != nil
+            dropPictures(session: previousPictures, renewing: renewing)
+        }
         saveCoordinator.memory = memory
         if sessionChanged && saveCoordinator.isSaving {
             cancelInFlightSave()
@@ -4958,6 +5088,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
         showText(replacing: !sameDocument || modeChanged)
         if sameDocument && !modeChanged && picturesChanged { pruneCustomViews() }
+        if picturesChanged, let viewer = pictureViewer { wantPicture(viewer.address) }
     }
 
     /// Notes whether the cursor is on screen, so a change in the page's height
@@ -5167,9 +5298,11 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         saveCoordinator.dispose(bridge: GofastrBlockEditorComponent.bridge)
         let presentedMenu = activeSlashMenu
         let presentedTriggerSheet = activeTriggerSheet
+        let viewer = pictureViewer
         activeSlashMenu = nil
         activeTriggerSheet = nil
         let dismissPresented = {
+            viewer?.retire()
             if let presentedMenu, presentedMenu.presentingViewController != nil {
                 presentedMenu.dismiss(animated: false)
             }
@@ -5177,7 +5310,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                 presentedTriggerSheet.dismiss(animated: false)
             }
         }
-        if presentedMenu != nil || presentedTriggerSheet != nil {
+        if presentedMenu != nil || presentedTriggerSheet != nil || viewer != nil {
             if Thread.isMainThread {
                 dismissPresented()
             } else {
@@ -5657,6 +5790,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let tables = Set(blocks.filter { $0.kind == .table }.map { $0.id })
         pictureViews = pictureViews.filter { pictures.contains($0.key) }
         tableViews = tableViews.filter { tables.contains($0.key) }
+        if let viewer = pictureViewer, !viewer.follow(in: blocks) { closePictureViewer() }
         for (index, block) in blocks.enumerated() {
             if block.kind == .picture { showPicture(block.id) }
             if block.kind == .table, let table = GofastrBlockTable.parse(block.text) {
@@ -5722,6 +5856,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         }
         let screen = window.bounds.height
         var near = Set<String>()
+        if let viewer = pictureViewer { near.insert(viewer.address) }
         for block in blocks where block.kind == .picture {
             guard let view = pictureViews[block.id], view.window != nil,
                   let picture = GofastrBlockPicture.parse(block.text) else { continue }
@@ -5772,6 +5907,9 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                     } else {
                         self.pictureStates[address] = answer.none ? "none" : "failed"
                     }
+                    if let viewer = self.pictureViewer, viewer.address == address {
+                        if let image { viewer.show(image) } else { self.closePictureViewer() }
+                    }
                     self.showPictures(address: address)
                     self.pumpPictures()
                 }
@@ -5780,7 +5918,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     }
 
     /// Forgets every picture, for another document or another session.
-    private func dropPictures(session: String) {
+    private func dropPictures(session: String, renewing: Bool = false) {
         pictureGeneration += 1
         pictureLoads = 0
         let running = Array(pictureRequests.values)
@@ -5790,10 +5928,19 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         pictureRequests.removeAll()
         pictureQueue.removeAll()
         pictureStates.removeAll()
-        pictureSizes.removeAll()
         pictureMemory.clear()
         nearAddresses.removeAll()
-        if let viewer = pictureViewer, viewer.presentingViewController != nil { viewer.dismiss(animated: false) }
+        pictureViews.values.forEach { $0.show(GofastrPictureBlockState()) }
+        if renewing {
+            pictureViewer?.reload()
+        } else {
+            pictureSizes.removeAll()
+            closePictureViewer()
+        }
+    }
+
+    private func closePictureViewer() {
+        pictureViewer?.retire()
         pictureViewer = nil
     }
 
@@ -5801,7 +5948,11 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         guard !disposed, uploads[id] == nil, let block = blocks.first(where: { $0.id == id }),
               let picture = GofastrBlockPicture.parse(block.text), let image = pictureMemory.get(picture.address),
               let presenter = nearestViewController(), presenter.presentedViewController == nil else { return }
-        let viewer = GofastrPictureViewerController(image: image, alt: picture.alt)
+        root.endEditing(true)
+        let viewer = GofastrPictureViewerController(image: image, picture: picture, blockID: id)
+        viewer.onDismiss = { [weak self, weak viewer] in
+            if self?.pictureViewer === viewer { self?.pictureViewer = nil }
+        }
         pictureViewer = viewer
         presenter.present(viewer, animated: true)
     }
@@ -5977,6 +6128,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         uploads[id] = nil
         // The picture that was sent is the one to show. It is not loaded again.
         pictureStates[written.address] = nil
+        pictureSizes[written.address] = preview.size
         nearAddresses.insert(written.address)
         let dropped = pictureMemory.put(written.address, preview, bytes: GofastrPictureCodec.bytes(of: preview), onScreen: nearAddresses)
         for other in dropped { showPictures(address: other) }
@@ -6210,7 +6362,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     private func refreshNumbers() {
         var num = 0
-        for block in blocks {
+        for (index, block) in blocks.enumerated() {
+            if block.kind == .picture { pictureViews[block.id]?.updatePosition(index, count: blocks.count) }
             if block.kind == .numbered {
                 num += 1
                 rowViews[block.id]?.updateNumber(num)

@@ -71,6 +71,15 @@ type ComposerDictation struct {
 	Language string        `json:"language,omitempty"`
 }
 
+// ComposerImagePaste handles an image from the system Paste command in a
+// multiline UIKit composer. Action is a non-committing route action that
+// returns a clipboard read-files service with ID "composer_paste_image".
+// Values travel with the action, just as they do for a ComposerMenuItem.
+type ComposerImagePaste struct {
+	Action string            `json:"action"`
+	Values map[string]string `json:"values,omitempty"`
+}
+
 // ComposerMenuItem describes one item inside a ComposerAction popup menu.
 // Each item either dispatches a declared route Action or activates a declared
 // ComposerTrigger inline without navigating away.
@@ -137,6 +146,10 @@ type Composer struct {
 	// ValueKey is the submitted value key. It defaults to "body" and cannot
 	// be "row", "_csrf", "_gfw_selection" or ComposerEditValueKey.
 	ValueKey string `json:"valueKey,omitempty"`
+	// DraftKey binds transient input to a logical destination across refreshes.
+	// Use an opaque, non-secret token when one route can change recipients.
+	// This does not persist the composer's text.
+	DraftKey string `json:"draftKey,omitempty"`
 	// Placeholder is plain text of at most 256 bytes. Renderers also use it
 	// as the input's accessibility label ("Message" when empty).
 	Placeholder string `json:"placeholder,omitempty"`
@@ -158,6 +171,9 @@ type Composer struct {
 	// keyboards while Cmd/Ctrl+Enter or the Send button submits. When false,
 	// the composer retains single-line Return-to-send behavior.
 	Multiline bool `json:"multiline,omitempty"`
+	// ImagePaste enables image attachments through Paste without adding a
+	// button. It requires UIKit clipboard/v1 read-files and an enabled new draft.
+	ImagePaste *ComposerImagePaste `json:"imagePaste,omitempty"`
 	// LeadingActions places up to MaxComposerActions icon buttons on the
 	// bottom-left of the composer card's accessory rail.
 	LeadingActions []ComposerAction `json:"leadingActions,omitempty"`
@@ -193,6 +209,10 @@ type ComposerEdit struct {
 // when the reader pressed Send. It is empty for a new message. Authorize the
 // requested edit in the handler before saving it.
 const ComposerEditValueKey = "_gfw_composer_edit"
+
+// ComposerDraftValueKey carries the rendered Composer.DraftKey on stateless
+// legacy dispatch so Go can reject submissions after the destination changes.
+const ComposerDraftValueKey = "_gfw_composer_draft"
 
 // Text returns the text that sending the unchanged Content would submit,
 // before trimming.
@@ -439,6 +459,8 @@ type Request struct {
 	// Baseline is the immutable form baseline admitted by the runtime. Clients
 	// cannot replace it by submitting values with the same names.
 	Baseline map[string]string
+	// ComposerDraftKey comes from the admitted composer, never submitted values.
+	ComposerDraftKey string
 	// Service and ServiceValues are immutable admitted inputs, populated only
 	// for a device-service continuation. Values may contain newer editor text.
 	Service       *ServiceRequest
@@ -450,8 +472,10 @@ type Request struct {
 	Viewport Viewport
 }
 
-// Navigation requests one native stack operation. Push and sheet destinations
-// are rendered in Go before the renderer receives the result.
+// Navigation requests push, sheet, replace, pop or dismiss. Replace opens a
+// destination in place of the current screen. Runtime hosts without the replace
+// operation receive push. Hosts advertising deferred-open load the destination
+// after the action settles. Other hosts receive it with the action response.
 type Navigation struct {
 	Kind  string `json:"kind"`
 	Route string `json:"route,omitempty"`

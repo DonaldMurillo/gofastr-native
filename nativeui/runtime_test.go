@@ -249,6 +249,253 @@ func TestActionOriginIsScopedToTheAdmittedHandler(t *testing.T) {
 	}
 }
 
+func TestRuntimeOpensDestinationOnceAfterSettling(t *testing.T) {
+	for _, kind := range []string{"push", "sheet", "replace"} {
+		t.Run(kind, func(t *testing.T) {
+			var reads, writes int
+			app, err := New("/new",
+				Route{Path: "/new", Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "New", Form: &Form{Fields: []Field{{Key: "name", Label: "Name", Kind: "text"}}}, Actions: []Action{{ID: "save", Label: "Save", Commit: true}}}, nil
+				}, Actions: map[string]Handle{"save": func(context.Context, Request) (Result, error) {
+					writes++
+					return Result{Navigation: &Navigation{Kind: kind, Route: "/items/42"}}, nil
+				}}},
+				Route{Path: "/items/{id}", Screen: func(context.Context, Request) (Screen, error) {
+					reads++
+					return Screen{Title: "Item", Text: "Created"}, nil
+				}},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := serviceHello("uikit")
+			hello.Operations = map[Capability][]string{CapabilityNavigation: {"deferred-open", "replace"}}
+			handshake := presentationCommand(t, rt, Command{Kind: "hello", Hello: hello})
+			if handshake.Error != nil || !handshake.RetainingOpen {
+				t.Fatalf("retaining open not confirmed: %+v", handshake)
+			}
+			conn := handshake.Connection
+			open := Command{Version: 1, Kind: "open", Connection: conn, Route: "/new"}
+			first := rt.Handle(t.Context(), open)
+			cmd := Command{Version: 1, Kind: "action", Connection: conn, Instance: first.Instance, RequestID: "save-1", Action: "save", Revision: 1, Values: map[string]string{"name": "New item"}}
+			if r := rt.Handle(t.Context(), cmd); r.Error != nil || r.Response == nil || r.Response.Screen != nil {
+				t.Fatalf("action must leave loading to open: %+v", r)
+			}
+			cmd.Kind = "complete"
+			for range 2 {
+				r := rt.Handle(t.Context(), cmd)
+				if r.Error != nil || !r.Committed || r.Response == nil || r.Response.Navigation == nil || r.Response.Navigation.Kind != kind || r.Response.Screen != nil || reads != 0 || writes != 1 {
+					t.Fatalf("completion with %d reads and %d writes: %+v", reads, writes, r)
+				}
+				open.Route = r.Response.Navigation.Route
+			}
+			if r := rt.Handle(t.Context(), open); r.Error != nil || r.Screen == nil || r.Screen.Title != "Item" || reads != 1 {
+				t.Fatalf("open with %d reads: %+v", reads, r)
+			}
+			if r, err := app.Dispatch(t.Context(), "/new", "save", cmd.Values); err != nil || r.Screen == nil || r.Screen.Title != "Item" || reads != 2 {
+				t.Fatalf("legacy dispatch did not include the destination: %+v %v", r, err)
+			}
+			if kind == "replace" {
+				old := presentationCommand(t, rt, Command{Kind: "hello", Hello: serviceHello("uikit")})
+				if old.Error != nil || old.RetainingOpen {
+					t.Fatalf("legacy renderer received an unrequested operation: %+v", old)
+				}
+				legacy := old.Connection
+				open.Connection, open.Route = legacy, "/new"
+				cmd.Connection, cmd.Instance, cmd.Kind = legacy, rt.Handle(t.Context(), open).Instance, "action"
+				if r := rt.Handle(t.Context(), cmd); r.Error != nil || r.Response == nil || r.Response.Navigation == nil || r.Response.Navigation.Kind != "push" || reads != 3 {
+					t.Fatalf("older renderer did not get an eager push: %+v", r)
+				}
+				cmd.Kind = "complete"
+				if r := rt.Handle(t.Context(), cmd); r.Error != nil || r.Response == nil || r.Response.Navigation == nil || r.Response.Navigation.Kind != "push" {
+					t.Fatalf("older renderer completed with unsupported navigation: %+v", r)
+				}
+			}
+			contract, err := Negotiate(*hello)
+			if err != nil {
+				t.Fatal(err)
+			}
+			nested := withRendererContract(t.Context(), &contract)
+			if r, err := app.Dispatch(nested, "/new", "save", cmd.Values); err != nil || r.Screen == nil || r.Screen.Title != "Item" {
+				t.Fatalf("nested direct dispatch lost its destination: %+v %v", r, err)
+			}
+			if _, err := app.commandResult(nested, Route{}, Result{Navigation: &Navigation{Kind: kind, Route: "/missing"}}, nil, true); err == nil {
+				t.Fatal("deferred open accepted an unregistered destination")
+			}
+		})
+	}
+}
+
+func TestReplacementLeavesTheSourceDraftWritableUntilMounted(t *testing.T) {
+	for _, order := range []string{"cancel", "close-source-first", "edit-destination-first"} {
+		t.Run(order, func(t *testing.T) {
+			rt, conn, _ := runtimeFixture(t, func(context.Context, Request) (Result, error) { return Result{}, nil })
+			store, err := behavior.NewFileDraftStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt.options.Drafts = store
+			open := Command{Version: 1, Kind: "open", Connection: conn, Route: "/new"}
+			first := rt.Handle(t.Context(), open)
+			open.Instance, open.Route = first.Instance, "/missing"
+			if reply := rt.Handle(t.Context(), open); reply.Error == nil || reply.Instance != "" {
+				t.Fatalf("a refused open returned the source as its destination: %+v", reply)
+			}
+			open.Route = "/items/42"
+			retain := open
+			retain.Instance, retain.Retaining = "", first.Instance
+			if r := presentationCommand(t, rt, retain); r.Error == nil || r.Error.Code != "conflict" || r.Instance != "" {
+				t.Fatalf("pushing another owner of the retained draft: %+v", r)
+			}
+			if r := rt.Handle(t.Context(), Command{Version: 1, Kind: "checkpoint", Connection: conn, Instance: first.Instance, Values: map[string]string{"title": "edited"}}); r.Error != nil || !r.Editor.DraftStored {
+				t.Fatalf("retained editor lost the draft: %+v", r)
+			}
+			second := rt.Handle(t.Context(), open)
+			if second.Error != nil || second.Instance == "" || second.Instance == first.Instance {
+				t.Fatalf("replace: %+v", second)
+			}
+			closeScreen := func(id string) {
+				t.Helper()
+				if r := rt.Handle(t.Context(), Command{Version: 1, Kind: "close", Connection: conn, Instance: id}); r.Error != nil {
+					t.Fatal(r.Error)
+				}
+			}
+			checkpoint := func(id string, revision uint64) Reply {
+				return rt.Handle(t.Context(), Command{Version: 1, Kind: "checkpoint", Connection: conn, Instance: id, Revision: revision, Values: map[string]string{"title": order}})
+			}
+			retained := second.Instance
+			switch order {
+			case "cancel":
+				retained = first.Instance
+				if r := checkpoint(retained, 1); r.Error != nil {
+					t.Fatalf("a pending replacement stole newer edits: %+v", r)
+				}
+				closeScreen(second.Instance)
+			case "edit-destination-first":
+				if r := checkpoint(retained, 1); r.Error != nil {
+					t.Fatal(r.Error)
+				}
+				assertAudioErrCode(t, checkpoint(first.Instance, 1), "superseded", "retired source")
+				closeScreen(first.Instance)
+			default:
+				closeScreen(first.Instance)
+			}
+			if r := checkpoint(retained, 2); r.Error != nil || !r.Editor.DraftStored {
+				t.Fatalf("surviving editor lost the draft: %+v", r)
+			}
+			if got, found, err := store.Load(t.Context(), "test-draft"); err != nil || !found || got.Current["title"] != order {
+				t.Fatalf("surviving draft = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestRetainedOpenRequiresAnActiveSourceOnTheSameConnection(t *testing.T) {
+	rt, conn, source := runtimeFixture(t, func(context.Context, Request) (Result, error) { return Result{}, nil })
+	open := Command{Kind: "open", Connection: conn, Retaining: source, Route: "/items/7"}
+	if r := presentationCommand(t, rt, open); r.Error != nil || r.Instance == "" || r.Instance == source {
+		t.Fatalf("open without a draft collision: %+v", r)
+	}
+	open.Instance = source
+	assertAudioErrCode(t, presentationCommand(t, rt, open), "invalid_request", "both retain and replace")
+	open.Instance, open.Connection = "", connectServiceFixture(t, rt, serviceHello("android"))
+	assertAudioErrCode(t, presentationCommand(t, rt, open), "expired", "other connection")
+	open.Connection = conn
+	presentationCommand(t, rt, Command{Kind: "close", Connection: conn, Instance: source})
+	assertAudioErrCode(t, presentationCommand(t, rt, open), "expired", "source closed")
+}
+
+func TestCommittedContinuationSurvivesDeferredNavigationRecovery(t *testing.T) {
+	for _, renderer := range []string{"uikit", "android"} {
+		for _, kind := range []string{"push", "sheet", "replace"} {
+			t.Run(renderer+"/"+kind, func(t *testing.T) {
+				hello := serviceHello(renderer)
+				hello.Operations = map[Capability][]string{CapabilityNavigation: {"deferred-open", "replace"}}
+				request := &ServiceRequest{ID: "device", Commit: true, Network: &network.Request{Operation: network.Status}}
+				writes := 0
+				rt, command := serviceFixtureWithHello(t, request, func(context.Context, Request, ServiceResult) (Result, error) {
+					writes++
+					return Result{Navigation: &Navigation{Kind: kind, Route: "/device"}}, nil
+				}, nil, hello)
+				command.Values["body"] = "saved"
+				asked := admitService(t, rt, command)
+				if asked.Committed {
+					t.Fatal("the action only requested a service")
+				}
+				command.Kind, command.RequestID, command.ServiceID = "service-result", "returned", asked.ServiceID
+				command.ServiceResult = &ServiceResult{Status: EffectCompleted, Network: &network.Result{Transport: "none"}}
+				if r := presentationCommand(t, rt, command); r.Error != nil || r.Committed {
+					t.Fatalf("unexpected admission: %+v", r)
+				}
+				command.Kind, command.ServiceResult = "complete", nil
+				for range 2 {
+					r := presentationCommand(t, rt, command)
+					if r.Error != nil || !r.Committed || writes != 1 || r.Response == nil || r.Response.Saved != nil || r.Response.Navigation == nil || r.Response.Navigation.Kind != kind || r.Response.Screen != nil {
+						t.Fatalf("lost commit after %d writes: %+v", writes, r)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestConfirmedWriteSurvivesRefusedReplacement(t *testing.T) {
+	for _, renderer := range []string{"uikit", "android"} {
+		t.Run(renderer, func(t *testing.T) {
+			rt, _, calls := presentationFixture(t)
+			store, err := behavior.NewFileDraftStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt.options.Drafts = store
+			route := &rt.app.routes[0]
+			render, choose := route.Screen, route.Actions["choose"]
+			route.Screen = func(ctx context.Context, req Request) (Screen, error) {
+				s, err := render(ctx, req)
+				s.Text = ""
+				s.Form = &Form{Draft: &Draft{Key: "personal"}, Fields: []Field{{Key: "note", Label: "Note", Kind: "text"}}}
+				return s, err
+			}
+			route.Actions["choose"] = func(ctx context.Context, req Request) (Result, error) {
+				result, err := choose(ctx, req)
+				result.Presentation.Commit = true
+				return result, err
+			}
+			route.Presentations["choose"] = func(context.Context, Request, PresentationResult) (Result, error) {
+				calls.Add(1)
+				return Result{Navigation: &Navigation{Kind: "replace", Route: "/showcase"}}, nil
+			}
+			hello := serviceHello(renderer)
+			hello.Operations = map[Capability][]string{CapabilityNavigation: {"replace", "deferred-open"}}
+			hello.Capabilities[CapabilityDrafts] = SupportAvailable
+			conn := connectServiceFixture(t, rt, hello)
+			opened := presentationCommand(t, rt, Command{Kind: "open", Connection: conn, Route: "/showcase"})
+			cmd := Command{Kind: "action", Connection: conn, Instance: opened.Instance, RequestID: "choose", Action: "choose", Revision: 1, Values: map[string]string{"note": "unsent"}}
+			if reply := presentationCommand(t, rt, cmd); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			cmd.Kind = "complete"
+			show := presentationCommand(t, rt, cmd)
+			cmd.Kind, cmd.RequestID, cmd.PresentationID, cmd.Choice, cmd.Selected = "respond", "confirmed", show.PresentationID, "apply", []string{"first"}
+			if reply := presentationCommand(t, rt, cmd); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			cmd.Kind = "complete"
+			for range 2 {
+				r := presentationCommand(t, rt, cmd)
+				if r.Error == nil || r.Error.Code != "unsaved_changes" || !r.Committed || r.Response == nil || r.Response.Navigation != nil ||
+					r.Editor == nil || !r.Editor.DraftStored || !r.Editor.Dirty || r.Editor.Values["note"] != "unsent" || calls.Load() != 1 {
+					t.Fatalf("refused navigation lost the write or draft after %d writes: %+v", calls.Load(), r)
+				}
+			}
+		})
+	}
+}
+
 func TestRuntimePreservesNewerInputAndAdoptsCreatedIdentity(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
@@ -306,6 +553,7 @@ func TestRuntimeForwardNavigationRequiresPreservedDraft(t *testing.T) {
 		{"sheet with stored draft", "sheet", true, true},
 		{"push without draft storage", "push", false, false},
 		{"pop does not abandon dirty editor", "pop", true, false},
+		{"replace does not abandon dirty editor", "replace", true, false},
 	} {
 		t.Run(sc.name, func(t *testing.T) {
 			app, err := New("/editor",

@@ -325,9 +325,10 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
     private var customTextColor: UIColor?
     private var currentPlaceholder: String?
     private var maxLength = 0
-    private var dirty = false
+    private(set) var dirty = false
     private var changeTimer: Timer?
     private(set) var hasChangeAction = false
+    private(set) var hasSubmitAction = false
     var onSubmit: ((String) -> Void)?
     var onChange: ((String) -> Void)?
 
@@ -435,6 +436,7 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
     func configure(_ node: MobileViewNode, label: String?) {
         maxLength = node.maxLength ?? 0
         hasChangeAction = !(node.changeAction ?? "").isEmpty
+        hasSubmitAction = !(node.action ?? "").isEmpty
         let enabled = node.disabled != true
         currentPlaceholder = node.placeholder
         customTextColor = node.typography?.colorHex.map { MobileViewTreeHost.color(hex: $0) }
@@ -533,6 +535,10 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
     }
 
     @objc func submit() {
+        if !hasSubmitAction {
+            sendChange()
+            return
+        }
         changeTimer?.invalidate()
         changeTimer = nil
         dirty = false
@@ -542,6 +548,14 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
     func cancelPending() {
         changeTimer?.invalidate()
         changeTimer = nil
+    }
+
+    func markUnsent() {
+        dirty = true
+    }
+
+    func markSent(matching sent: String) {
+        if text == sent { dirty = false }
     }
 
     /// The replacement for range that fits what the rest of current keeps,

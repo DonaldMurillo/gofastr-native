@@ -1,6 +1,7 @@
 package nativeui
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -557,11 +558,10 @@ func availableAction(screen Screen, action string, values map[string]string) (Ac
 	}
 	if composer := screen.Composer; composer != nil && !composer.Disabled {
 		if composer.Action == action {
-			label := composer.SendLabel
-			if label == "" {
-				label = "Send"
-			}
-			return Action{ID: action, Label: label, Commit: true}, nil
+			return Action{ID: action, Label: cmp.Or(composer.SendLabel, "Send"), Commit: true}, nil
+		}
+		if paste := composer.ImagePaste; paste != nil && paste.Action == action {
+			return Action{ID: action, Label: action}, nil
 		}
 		for _, list := range [][]ComposerAction{composer.LeadingActions, composer.TrailingActions} {
 			for _, candidate := range list {
@@ -697,7 +697,15 @@ func adaptScreenForContract(contract Contract, screen *Screen) {
 }
 
 func adaptResponseForContract(contract Contract, response *Response) {
-	if response == nil || response.Screen == nil {
+	if response == nil {
+		return
+	}
+	if nav := response.Navigation; nav != nil && nav.Kind == "replace" && contract.OperationSupport(CapabilityNavigation, "replace") != SupportAvailable {
+		fallback := *nav
+		fallback.Kind = "push"
+		response.Navigation = &fallback
+	}
+	if response.Screen == nil {
 		return
 	}
 	screen := *response.Screen

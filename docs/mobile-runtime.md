@@ -24,6 +24,48 @@ Nil storage means memory-only editor sessions. The negotiated draft capability
 is unavailable in that case; sessionStorage is only a renderer backup.
 Notes uses `mobile-drafts/` in each app's existing data directory.
 
+## Leaving a completed form
+
+Return `Navigation{Kind: "replace", Route: "/items/42"}` to open an item
+in place of the form that created it. Back then returns to the preceding
+screen. A replacement removes the current editor, so pending, unknown or
+unsaved changes prevent it even when the renderer has a durable draft.
+
+UIKit and Android advertise two operations on `navigation/v1`. With
+`replace`, the host replaces only the top entry. Older command hosts get
+a push instead. With `deferred-open`, Go checks the destination route during
+the action and loads the screen only when the host sends `open` after
+`complete`. This applies to push, sheet and replace. Destination checks
+and reads still run during open. An open failure after a successful write
+must never repeat that write. Direct `App.Dispatch` still returns the
+rendered destination, even when called with a runtime handler's context.
+
+When opening a replacement, send the source screen's instance in
+`open.instance`. If both forms use the same draft key, the source can
+still checkpoint until the host closes it or starts using the new editor.
+Close the unused destination on cancellation. For an action-driven push
+or sheet, send the source instance in `open.retaining` only when the
+`hello` reply contains `retainingOpen: true`. Older runtimes can echo the
+navigation operations while still rejecting an unknown field. The source
+must still belong to this connection. A new editor cannot claim an active
+draft while retaining the old screen. A failed open never returns
+the source as an instance to close. If a confirmed save leaves the source
+visible because the destination failed or the app went into the background,
+UIKit and Android prevent another submission of the same unchanged input.
+That guard distinguishes row parameters, composer edits and new drafts.
+The action identity survives a confirmation, file picker or device service.
+
+A `complete` reply with `committed: true` confirms a write by the action or
+its continuation, even if the response omitted `Saved`. A later navigation
+refusal or local draft storage failure can put an error in that same reply.
+Report the error and keep the write receipt through the rest of the submission.
+Repeating `complete` recovers the outcome without running the handler again.
+
+Keep the original foreground generation through settlement. Count changes
+to secure fields and composer text as edits. Ignore programmatic clearing
+of submitted values. A destination read runs independently of later
+source checkpoints so typing can reach storage while navigation waits.
+
 ## Compiled renderer protocol
 
 `Runtime.CommandJSON(ctx, payload)` is the local gomobile boundary. Its typed

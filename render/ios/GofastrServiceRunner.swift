@@ -11,6 +11,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private let openRoute: (String) -> Bool
     private let nativeServices: Bool
     private let admittedAction: Bool
+    private let composerImagePasteToken: Int?
     private let allowAudioRouteSelection: Bool
     private let isForegroundActive: () -> Bool
     private let passkeysConfiguration: MobilePasskeysConfiguration
@@ -21,6 +22,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         pasteboard: GofastrSystemPasteboard(),
         isForeground: { [weak self] in self?.clipboardForegroundActive ?? false }
     )
+    private var imagePasteProgress: Progress?
     private var settlement = MobileServiceSettlement()
     private var completion: ((String) -> Void)?
     private var controller: UIViewController?
@@ -55,6 +57,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
          isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
          allowAudioRouteSelection: Bool? = nil,
          passkeysConfiguration: MobilePasskeysConfiguration = .disabled,
+         composerImagePasteToken: Int? = nil,
          audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)? = nil,
          queue: DispatchQueue? = nil,
          clipboardAdapter: MobileClipboardAdapter? = nil,
@@ -63,6 +66,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         self.openRoute = openRoute
         self.nativeServices = nativeServices
         self.admittedAction = admittedAction
+        self.composerImagePasteToken = composerImagePasteToken
         self.allowAudioRouteSelection = allowAudioRouteSelection ?? nativeServices
         self.passkeysConfiguration = passkeysConfiguration
         self.audioRoutePickerPresenterFactory = audioRoutePickerPresenterFactory
@@ -346,6 +350,21 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
         if let notification = request.notification { performNotification(notification, token: token); return }
         if let clipboard = request.clipboard {
+            if request.id == MobileComposerImagePaste.id, clipboard.operation == "read-files" {
+                guard nativeServices, canPresent, clipboardForegroundActive,
+                      let screen = presenter as? NativeScreenController,
+                      let paste = screen.takeComposerImagePaste(token: composerImagePasteToken) else {
+                    finish(token, MobileServiceResult(status: "cancelled"))
+                    return
+                }
+                imagePasteProgress = paste.load { [weak self, weak screen] result in
+                    guard let self, self.settlement.active == token else { return }
+                    // A permission prompt can briefly deactivate the scene. Backgrounding cancels the clipboard task.
+                    let active = self.clipboardForegroundActive && screen?.canAcceptComposerImagePaste == true
+                    self.finish(token, active ? result : MobileServiceResult(status: "cancelled"))
+                }
+                return
+            }
             performClipboard(clipboard, token: token)
             return
         }
@@ -688,6 +707,8 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private func finish(_ token: UUID, _ result: MobileServiceResult) {
         precondition(Thread.isMainThread)
         guard settlement.finish(token) else { return }
+        imagePasteProgress?.cancel()
+        imagePasteProgress = nil
         networkSnapshot?.cancel()
         networkSnapshot = nil
         printController = nil

@@ -555,6 +555,7 @@ struct MobileSecureFieldStore {
     private var entries: [String: Entry] = [:]
     private var secureKeys: Set<String> = []
     private var editableKeys: Set<String> = []
+    private(set) var editRevision = 0
     private var nextRevision = 0
 
     mutating func register(fields: [MobileField]) {
@@ -586,6 +587,7 @@ struct MobileSecureFieldStore {
         var current = entries[key] ?? Entry(value: "", revision: 0, masked: true)
         if !current.value.utf8.elementsEqual(value.utf8) {
             nextRevision += 1
+            editRevision = nextRevision
             current.value = value
             current.revision = nextRevision
             entries[key] = current

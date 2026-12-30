@@ -425,8 +425,24 @@ enum MobileMediaPickerPolicy {
         precondition(!Thread.isMainThread)
         if isCancelled() { throw CocoaError(.userCancelled) }
         guard maxAllowedBytes >= 1 else { throw MobileFileAccess.Failure.tooLarge }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              CGImageSourceGetCount(source) > 0,
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            throw MobileFileAccess.Failure.invalid
+        }
+        return try normalizePhoto(source: source, rawMediaType: rawMediaType, request: request,
+                                  maxAllowedBytes: maxAllowedBytes, isCancelled: isCancelled)
+    }
+
+    static func normalizePhoto(
+        source: CGImageSource,
+        rawMediaType: String?,
+        request: MobileMediaPick,
+        maxAllowedBytes: Int64,
+        isCancelled: () -> Bool
+    ) throws -> (data: Data, mediaType: String, width: Int, height: Int) {
+        precondition(!Thread.isMainThread)
+        if isCancelled() { throw CocoaError(.userCancelled) }
+        guard maxAllowedBytes >= 1 else { throw MobileFileAccess.Failure.tooLarge }
+        guard CGImageSourceGetCount(source) > 0,
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let rawWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,

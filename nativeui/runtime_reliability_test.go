@@ -279,7 +279,7 @@ func TestRuntimeWireFailedCompletionCheckpointBlocksEffectsAndRetry(t *testing.T
 	}
 	store.failPut = true
 	cmd.Kind = "complete"
-	if r := reliabilityCommand(t, rt, cmd); r.Error == nil || r.Error.Code != "draft" || r.Editor.CanLeave || r.Editor.CanNavigate || r.Response.Screen != nil || r.Response.Navigation != nil || r.Response.Haptic != "" || len(r.EffectIDs) != 0 {
+	if r := reliabilityCommand(t, rt, cmd); !r.Committed || r.Error == nil || r.Error.Code != "draft" || r.Editor.CanLeave || r.Editor.CanNavigate || r.Response.Screen != nil || r.Response.Navigation != nil || r.Response.Haptic != "" || len(r.EffectIDs) != 0 {
 		t.Fatalf("failed completion checkpoint emitted effects: %+v", r)
 	}
 	if _, _, rec := reliabilityOpen(t, f.app, store); !rec.Editor.Unknown || rec.Editor.CanLeave {

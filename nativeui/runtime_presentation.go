@@ -136,6 +136,7 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 	if outcome.Cancelled {
 		result.Version = 1
 	} else {
+		record.commit = definition.Commit
 		runtime.runMutation(session, definition.Commit, func() {
 			var route Route
 			var request Request
@@ -152,7 +153,7 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 					effects, err = continuation(ctx, request, response)
 				}
 				if err == nil {
-					result, err = runtime.app.result(ctx, route, effects, screen.Form, false)
+					result, err = runtime.app.commandResult(ctx, route, effects, screen.Form, false)
 				}
 			}
 		})

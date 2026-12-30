@@ -172,7 +172,7 @@ func TestBookmarkRequiresExplicitNonCommittingActionAndRefusesContinuation(t *te
 			} else if err == nil || err.Error() != tc.want {
 				t.Fatalf("Dispatch error = %v, want %q", err, tc.want)
 			}
-			if _, err := app.result(t.Context(), route, Result{Files: request}, nil, false); err == nil ||
+			if _, err := app.commandResult(t.Context(), route, Result{Files: request}, nil, false); err == nil ||
 				err.Error() != "nativeui: document bookmarks require an explicit action that preserves the editor" {
 				t.Fatalf("non-explicit continuation bookmark was not refused: %v", err)
 			}

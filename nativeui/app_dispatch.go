@@ -12,6 +12,13 @@ import (
 )
 
 type actionRequestKey struct{}
+type requireComposerDraftKey struct{}
+
+// WithRequiredComposerDraftKey marks a stateless Dispatch context so Go
+// refuses submissions for a keyed composer unless ComposerDraftValueKey matches.
+func WithRequiredComposerDraftKey(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requireComposerDraftKey{}, true)
+}
 
 // A render or a continuation must never inherit permission to open media.
 func invokeAction(ctx context.Context, handle Handle, request Request) (Result, error) {
@@ -145,18 +152,21 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: media pick requires a non-committing action")
 		}
 	}
-	form := screen.Form
 	if previous != nil {
-		form = previous.Form
+		return app.commandResult(ctx, route, result, previous.Form, true)
 	}
-	return app.result(ctx, route, result, form, true)
+	// Direct dispatch has no subsequent open, even inside a command handler.
+	return app.result(ctx, route, result, screen.Form, true, false)
 }
 
 func (app *App) actionRequest(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure bool) (Screen, Request, error) {
+	requireDraftKey, _ := ctx.Value(requireComposerDraftKey{}).(bool)
 	_, request, err := app.resolve(destination, values)
 	if err != nil {
 		return Screen{}, Request{}, err
 	}
+	expectedDraftKey, hasDraftKey := request.Values[ComposerDraftValueKey]
+	delete(request.Values, ComposerDraftValueKey)
 	var query map[string]string
 	if previous != nil {
 		query = authorizedQuery(*previous)
@@ -164,6 +174,15 @@ func (app *App) actionRequest(ctx context.Context, destination, action string, v
 	screen, err := app.Render(ctx, destination, query)
 	if err != nil {
 		return Screen{}, Request{}, err
+	}
+	if previous != nil && previous.composerDraftKey() != screen.composerDraftKey() {
+		return Screen{}, Request{}, changedComposer()
+	}
+	if previous == nil {
+		currentDraftKey := screen.composerDraftKey()
+		if (hasDraftKey && expectedDraftKey != currentDraftKey) || (requireDraftKey && currentDraftKey != "" && !hasDraftKey) {
+			return Screen{}, Request{}, changedComposer()
+		}
 	}
 	if previous != nil && previous.isReorderAction(action) != screen.isReorderAction(action) {
 		return Screen{}, Request{}, unavailableAction(action)
@@ -188,6 +207,7 @@ func (app *App) actionRequest(ctx context.Context, destination, action string, v
 		}
 	}
 	request.Viewport = viewportFrom(ctx)
+	request.ComposerDraftKey = screen.composerDraftKey()
 	return screen, request, err
 }
 
@@ -195,7 +215,13 @@ func unavailableAction(action string) *ActionError {
 	return &ActionError{Code: "forbidden", Message: "This action is no longer available.", Fields: map[string]string{"action": "Choose an action on the current screen."}, Err: fmt.Errorf("%w %q", ErrUnknownAction, action)}
 }
 
-func (app *App) result(ctx context.Context, route Route, result Result, form *Form, explicitAction bool) (Response, error) {
+func (app *App) commandResult(ctx context.Context, route Route, result Result, form *Form, explicitAction bool) (Response, error) {
+	contract, _ := RendererContract(ctx)
+	deferred := contract.OperationSupport(CapabilityNavigation, "deferred-open") == SupportAvailable
+	return app.result(ctx, route, result, form, explicitAction, deferred)
+}
+
+func (app *App) result(ctx context.Context, route Route, result Result, form *Form, explicitAction, deferred bool) (Response, error) {
 	if result.DraftAppend != nil {
 		return Response{}, errors.New("nativeui: a draft append requires a completed contact picker")
 	}
@@ -394,12 +420,12 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 	}
 	if result.Navigation != nil {
 		switch result.Navigation.Kind {
-		case "push", "sheet":
-			screen, err := app.Render(ctx, result.Navigation.Route, nil)
+		case "push", "sheet", "replace":
+			screen, err := app.navigationScreen(ctx, result.Navigation.Route, deferred)
 			if err != nil {
 				return Response{}, err
 			}
-			response.Screen = &screen
+			response.Screen = screen
 		case "pop", "dismiss":
 			if result.Navigation.Route != "" {
 				if _, err := app.Resolve(result.Navigation.Route); err != nil {
@@ -411,6 +437,15 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		}
 	}
 	return response, nil
+}
+
+func (app *App) navigationScreen(ctx context.Context, route string, deferred bool) (*Screen, error) {
+	if deferred {
+		_, err := app.Resolve(route)
+		return nil, err
+	}
+	screen, err := app.Render(ctx, route, nil)
+	return &screen, err
 }
 
 func snapshotService(service *ServiceRequest) (*ServiceRequest, error) {
