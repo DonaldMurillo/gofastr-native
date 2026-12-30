@@ -369,7 +369,9 @@ func TestAndroidComposerContracts(t *testing.T) {
 	}
 	assertContainsAll(t, "syncComposerEdit", javaSectionBetween(t, text, "        void syncComposerEdit(", "        private void setComposerText("),
 		"\n            if (!composerEdits.follow(wanted, composerInput == null ? null : composerField)) return;")
-	for call, count := range map[string]int{"composerEdits.follow(": 1, "composerEdits.sent(": 1, "composerEdits.reset(": 1, "composerEdits.editing(": 2} {
+	assertContainsAll(t, "insertIntoComposer", javaSectionBetween(t, text, "        void insertIntoComposer(", "        void syncComposerEdit("),
+		"if (editable.length() != previousLength) composerChanged();")
+	for call, count := range map[string]int{"composerEdits.follow(": 1, "composerEdits.sent(": 1, "composerEdits.reset(": 1, "composerEdits.editing(": 3} {
 		if got := strings.Count(text, call); got != count {
 			t.Errorf("GofastrActivity.java calls %s %d times, want %d", call, got, count)
 		}
@@ -496,6 +498,7 @@ public class ComposerHelpersFixture {
             && composerPrefersInnerScroll(3000, 1200, 1300, 1600) && !composerPrefersInnerScroll(8799, 8799, 8909, 1668)
             && composerPrefersInnerScroll(0, 0, 0, 0) && composerPrefersInnerScroll(500, 500, 600, 1600), "scroll");
         check(!composerSettledAccepted(new JSONObject(`+replies["reject-action"]+`)) && !composerSettledAccepted(new JSONObject(`+replies["reject-complete"]+`))
+            && composerSettledAccepted(new JSONObject().put("committed", true).put("error", new JSONObject().put("code", "draft")))
             && composerSettledAccepted(new JSONObject(`+replies["accept-complete"]+`)) && !composerSettledAccepted(null), "settled");
         check(composerMaxLength(def) == 2000 && composerMaxLength(custom) == 40 && composerMaxLength(legacy) == 2000
             && composerMaxLength(new JSONObject("{\"maxLength\":99999}")) == 8192, "maxLength");
@@ -676,6 +679,7 @@ func TestAndroidActionOpenJVM(t *testing.T) {
 	host := readAndroidSrc(t, "GofastrActivity.java")
 	section := func(start, end string) string { return javaSectionBetween(t, host, start, end) }
 	src := string(mustVal(os.ReadFile("testdata/ActionOpenChecks.java"))(t))
+	src = strings.Replace(src, "// Hello reply", section("                connection = reply.getString(\"connection\");", "                eventSource ="), 1)
 	src = strings.Replace(src, "// Activity methods", section("    private JSONObject request(Frame", "    private void syncDisplayRoot(")+
 		section("    @Override public void startActivityForResult(", "    /** Static, because Android gives the answer")+
 		section("    private void mutate(Frame", "    private long eligibleBrightnessGeneration(")+
@@ -686,10 +690,12 @@ func TestAndroidActionOpenJVM(t *testing.T) {
 		section("    static boolean composerSettledAccepted(", "    /** Puts the errors")+
 		section("    static final class ComposerEditState ", "    static int composerPinnedScrollY(")+
 		section("    private void checkpoint(Frame", "    private void refresh(Frame")+
+		section("    private static final String COMPOSER_CHANGED", "    private boolean interactionsAllowed(")+
 		section("    private void switchTab(", "    @Override public void onBackPressed()")+
 		section("    private void back()", "    private void leave("), 1)
 	src = strings.Replace(src, "// Navigation effects", section("        JSONObject nav=response.optJSONObject(\"navigation\");", "        if(response.has(\"presentation\"))"), 1)
-	src = strings.Replace(src, "// Deferred response", section("        if(!foreground){f.deferredResponse=", "        JSONObject saved=response."), 1)
+	src = strings.Replace(src, "// Deferred response", section("        if(!foreground){f.deferredResponse=", "        Map<String,String> effects=")+
+		section("        if (response.has(\"composerInsert\")", "        if(response.has(\"share\"))"), 1)
 	src = strings.Replace(src, "// Frame methods", section("        void changed(", "        void syncSliderInteractivity(")+
 		section("        private void setComposerText(", "        void syncComposerBar("), 1)
 	src = strings.Replace(src, "// Composer field methods", section("            @Override public void show(CharSequence text)", "        boolean composerSending,"), 1)

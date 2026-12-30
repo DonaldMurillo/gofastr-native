@@ -300,6 +300,10 @@ func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
 	return cloneService(request)
 }
 
+func (record *runtimeAction) confirmedWrite() bool {
+	return record.commit && record.failure == nil && !record.unknown
+}
+
 func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, command Command, reply Reply, reconcileAppend bool) Reply {
 	record := session.actions[command.RequestID]
 	// file-result claims the ticket and records the request under this lock
@@ -390,6 +394,7 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 	if record.resolves != "" && session.service != nil && session.service.id == record.resolves {
 		runtime.releaseService(session)
 	}
+	reply.Committed = record.confirmedWrite()
 	persistFailure := runtime.persist(ctx, session)
 	reply.Editor, reply.Error = runtime.editorState(session), record.failure
 	if record.serviceFailure != nil {
@@ -426,15 +431,10 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		}
 	}
 	reply.Response, reply.EffectIDs = &response, maps.Clone(record.effectIDs)
-	runtime.completeEffects(ctx, session, record, command, &reply)
+	runtime.present(session, record, &reply)
+	runtime.presentFiles(session, record, &reply)
+	runtime.presentService(ctx, session, record, command, &reply)
 	return reply
-}
-
-func (runtime *Runtime) completeEffects(ctx context.Context, session *runtimeSession, record *runtimeAction, command Command, reply *Reply) {
-	runtime.present(session, record, reply)
-	runtime.presentFiles(session, record, reply)
-	runtime.presentService(ctx, session, record, command, reply)
-	reply.Committed = record.commit && reply.Error == nil
 }
 
 func (runtime *Runtime) ack(session *runtimeSession, command Command, reply Reply) Reply {

@@ -274,7 +274,11 @@ func TestRuntimeOpensDestinationOnceAfterSettling(t *testing.T) {
 			}
 			hello := serviceHello("uikit")
 			hello.Operations = map[Capability][]string{CapabilityNavigation: {"deferred-open", "replace"}}
-			conn := connectServiceFixture(t, rt, hello)
+			handshake := presentationCommand(t, rt, Command{Kind: "hello", Hello: hello})
+			if handshake.Error != nil || !handshake.RetainingOpen {
+				t.Fatalf("retaining open not confirmed: %+v", handshake)
+			}
+			conn := handshake.Connection
 			open := Command{Version: 1, Kind: "open", Connection: conn, Route: "/new"}
 			first := rt.Handle(t.Context(), open)
 			cmd := Command{Version: 1, Kind: "action", Connection: conn, Instance: first.Instance, RequestID: "save-1", Action: "save", Revision: 1, Values: map[string]string{"name": "New item"}}
@@ -296,7 +300,11 @@ func TestRuntimeOpensDestinationOnceAfterSettling(t *testing.T) {
 				t.Fatalf("legacy dispatch did not include the destination: %+v %v", r, err)
 			}
 			if kind == "replace" {
-				legacy := connectServiceFixture(t, rt, serviceHello("uikit"))
+				old := presentationCommand(t, rt, Command{Kind: "hello", Hello: serviceHello("uikit")})
+				if old.Error != nil || old.RetainingOpen {
+					t.Fatalf("legacy renderer received an unrequested operation: %+v", old)
+				}
+				legacy := old.Connection
 				open.Connection, open.Route = legacy, "/new"
 				cmd.Connection, cmd.Instance, cmd.Kind = legacy, rt.Handle(t.Context(), open).Instance, "action"
 				if r := rt.Handle(t.Context(), cmd); r.Error != nil || r.Response == nil || r.Response.Navigation == nil || r.Response.Navigation.Kind != "push" || reads != 3 {
@@ -432,6 +440,59 @@ func TestCommittedContinuationSurvivesDeferredNavigationRecovery(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestConfirmedWriteSurvivesRefusedReplacement(t *testing.T) {
+	for _, renderer := range []string{"uikit", "android"} {
+		t.Run(renderer, func(t *testing.T) {
+			rt, _, calls := presentationFixture(t)
+			store, err := behavior.NewFileDraftStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt.options.Drafts = store
+			route := &rt.app.routes[0]
+			render, choose := route.Screen, route.Actions["choose"]
+			route.Screen = func(ctx context.Context, req Request) (Screen, error) {
+				s, err := render(ctx, req)
+				s.Text = ""
+				s.Form = &Form{Draft: &Draft{Key: "personal"}, Fields: []Field{{Key: "note", Label: "Note", Kind: "text"}}}
+				return s, err
+			}
+			route.Actions["choose"] = func(ctx context.Context, req Request) (Result, error) {
+				result, err := choose(ctx, req)
+				result.Presentation.Commit = true
+				return result, err
+			}
+			route.Presentations["choose"] = func(context.Context, Request, PresentationResult) (Result, error) {
+				calls.Add(1)
+				return Result{Navigation: &Navigation{Kind: "replace", Route: "/showcase"}}, nil
+			}
+			hello := serviceHello(renderer)
+			hello.Operations = map[Capability][]string{CapabilityNavigation: {"replace", "deferred-open"}}
+			hello.Capabilities[CapabilityDrafts] = SupportAvailable
+			conn := connectServiceFixture(t, rt, hello)
+			opened := presentationCommand(t, rt, Command{Kind: "open", Connection: conn, Route: "/showcase"})
+			cmd := Command{Kind: "action", Connection: conn, Instance: opened.Instance, RequestID: "choose", Action: "choose", Revision: 1, Values: map[string]string{"note": "unsent"}}
+			if reply := presentationCommand(t, rt, cmd); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			cmd.Kind = "complete"
+			show := presentationCommand(t, rt, cmd)
+			cmd.Kind, cmd.RequestID, cmd.PresentationID, cmd.Choice, cmd.Selected = "respond", "confirmed", show.PresentationID, "apply", []string{"first"}
+			if reply := presentationCommand(t, rt, cmd); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			cmd.Kind = "complete"
+			for range 2 {
+				r := presentationCommand(t, rt, cmd)
+				if r.Error == nil || r.Error.Code != "unsaved_changes" || !r.Committed || r.Response == nil || r.Response.Navigation != nil ||
+					r.Editor == nil || !r.Editor.DraftStored || !r.Editor.Dirty || r.Editor.Values["note"] != "unsent" || calls.Load() != 1 {
+					t.Fatalf("refused navigation lost the write or draft after %d writes: %+v", calls.Load(), r)
+				}
+			}
+		})
 	}
 }
 

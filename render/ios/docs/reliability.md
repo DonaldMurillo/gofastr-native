@@ -1,17 +1,26 @@
 # Native retained-screen reliability
 
-This extends the shared [mobile reliability contract](../../../docs/design/mobile-reliability.md)
-inside the reusable UIKit renderer only. It does not add Notes-specific behavior,
-new dependencies, new GoFastr core behavior, or native Android support.
+The UIKit renderer follows the shared
+[mobile reliability contract](../../../docs/design/mobile-reliability.md)
+for checkpoints, retained drafts and navigation after a save.
 
 ## Opening a destination after a save
 
 Keep the source instance, action, input revisions and foreground generation
-through every presentation, file and service continuation. A successful
-`complete` with `committed: true` confirms a write even without `saved`. Keep
-that confirmation across later continuations and read-only recovery. If
-opening the destination fails or is interrupted, block the same unchanged
-submission. Never replay a write to recover navigation.
+through every presentation, file and service continuation. A `complete`
+reply with `committed: true` confirms a write even if the opening action
+did not commit, the response omits `saved`, or the reply also reports
+`unsaved_changes` or a draft storage failure. Tell the user what was saved,
+keep the dirty editor and report the remaining problem. Keep that confirmation
+across later continuations and read-only recovery. Never replay a write to
+recover navigation.
+
+After a failed or interrupted destination open, block the same unchanged
+submission. Compare action IDs, keyed fingerprints of action parameters and
+the relevant input revisions. This keeps row actions separate and distinguishes
+an edit from sending a draft restored after the edit. Typing in a composer
+does not unlock a saved toolbar action. Acknowledging the failure leaves the
+source mounted while it contains unsent input.
 
 Resuming the app does not authorize a late open. An authentication prompt
 may temporarily deactivate the scene. Only a successful authentication result
@@ -21,8 +30,9 @@ again when the destination arrives. Count user edits in secure controls and
 both composer layouts independently of programmatic clearing. The revision
 guard stores no message text.
 
-For an action-driven push or sheet, send the source in `open.retaining` so
-Go can refuse a competing draft owner. A replacement uses `open.instance`.
+For an action-driven push or sheet, send the source in `open.retaining` only
+when the hello reply sets `retainingOpen: true`. Older runtimes may echo
+the advertised operations and reject that field. A replacement uses `open.instance`.
 Keep checkpointing newer typing while the read runs. If the result is stale,
 close only the unused destination. Send the receipt for the originating
 instance without resubmitting the buffer or invalidating its checkpoint.
@@ -87,6 +97,14 @@ read once more; repeated mismatch becomes unconfirmed without replaying the acti
 
 ## Retained navigation and reads
 
+The optional `composer.draftKey` identifies the destination for the lifetime
+of a composer. Before adopting a refreshed screen, compare its key with that
+of the original bar, including a hidden bar. Adding, removing or changing a
+key requires a fresh screen. Close only the unused replacement, leave the
+draft or edit on its original instance, and ask the user to reopen before
+sending. A send already in flight can finish only on its original bar.
+When both keys are absent or unchanged, refreshes keep the existing draft.
+
 Restoration preflights current canonical routes and semantic draft keys against
 retained controllers, including the startup editor. It does not reopen a duplicate
 editor or speculate into another editor while a retained outcome is uncertain.
@@ -131,10 +149,13 @@ message during an open. Authentication results and lifecycle interruptions
 are simulated. The file fixture does not exercise an OS provider.
 
 `TestUIKitRetainedDraftAfterCommittingService` runs the Catalyst renderer
-against the Go command runtime and a file draft store. A service commits
-without returning `saved`, then a push conflicts with the same draft key.
-Check for one write, one failed navigation receipt and a stored subsequent
-edit on the original screen.
+against the Go command runtime and a file draft store. It checks a competing
+draft owner, a blocked replacement and a storage failure after a service
+commits. Each case verifies one write and a stored subsequent edit.
+`TestUIKitCommittedSubmissionTargets` checks toolbar, row and composer
+submissions for push, sheet and replace with old and new hello replies.
+`TestUIKitComposerRuntime` checks draft ownership on stale watches, failed
+view patches, hidden controls and reads overlapping a send.
 
 `TestReliabilitySwiftCheckpointOrderingAndRestoration` executes the actual
 Foundation sequencing, fencing, deferral, one-shot expiration, and restoration
@@ -146,15 +167,14 @@ stale-generation coverage. `TestComponentsUIKitOptimizedCompiles` compiles and
 links all UIKit sources for an iOS 16+ simulator target and separately typechecks
 an external client of the old and new public renderer APIs.
 
-These are deterministic Foundation regressions and UIKit compile checks, not
-executed native tab gestures, real background suspension/expiration, OS URL
-delivery, IME, VoiceOver, permission dialogs, provider completion, or physical
-device acceptance. The parent rebuilt/bound/installed the Notes QA app and
-observed its existing notes and live list after a real simulator background/resume
-cycle; see the [shared validation record](../../../docs/design/mobile-reliability.md).
-No simulator reset or app-data deletion was used. Abrupt termination before a checkpoint runs, UserDefaults metadata
-flush timing, cross-process mutation reconciliation, and crash exactly-once
-effects remain outside this bounded change.
+The Foundation, Catalyst and compile checks leave native tab gestures,
+real background suspension and expiration, OS URL delivery, IME, VoiceOver,
+permission dialogs, provider completion and physical device acceptance
+to separate testing. The [shared validation record](../../../docs/design/mobile-reliability.md)
+describes a simulator background and resume cycle with existing data.
+Abrupt termination before a checkpoint runs, UserDefaults metadata flush
+timing, cross-process mutation reconciliation and crash exactly-once effects
+remain outside this contract.
 
 ### 2026-11-05 — checkpoint ordering and retained ownership
 - Scope: `ios/reliability`.

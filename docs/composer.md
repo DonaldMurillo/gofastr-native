@@ -38,6 +38,7 @@ nativeui.Route{
 | Field | Default | Rules |
 | --- | --- | --- |
 | `Action` | none | Required. Must name a handler declared on the route. It cannot be the screen's `List.ReorderAction` or `FileDropAction`. |
+| `DraftKey` | empty | Optional safe token that binds unsent input to a [destination](#keeping-a-draft-with-its-destination). |
 | `ValueKey` | `"body"` | The key the text arrives under in `Request.Values`. A safe token; `row`, `_csrf` and `_gfw_selection` are reserved and rejected. |
 | `Placeholder` | empty | Plain text, at most 256 bytes. Renderers also use it as the field's accessibility label, or `"Message"` when it is empty. |
 | `SendLabel` | `"Send"` | Plain text, at most 64 bytes. UIKit always draws an icon-only send button and uses `SendLabel` as its VoiceOver label; Android and WebView show `SendLabel` as button text in plain single-line mode and use it as the accessible label (`contentDescription` / `aria-label` and `title`) on the circular `↑` button when `Multiline` or accessory actions are present. |
@@ -54,6 +55,19 @@ nativeui.Route{
 | `AllowEmpty` | `false` | Send works without text and the handler receives `""`. Set it while `Header` shows attachments that can go on their own. |
 
 Each `ComposerAction` declares `ID`, plain-text `Label` (non-empty, at most 64 bytes), optional semantic `Icon` (validated against the same icon set as `Action.Icon`), and optional `Disabled`. Each `ID` must be a safe token naming a declared route action, cannot duplicate `Composer.Action` or another `ComposerAction.ID`, and cannot conflict with `List.ReorderAction` or `FileDropAction`. Enabled accessory actions run as non-committing actions so they may open pickers, presentations, or services; disabled actions (or any accessory action while `Composer.Disabled` is `true`) are refused by Go.
+
+### Keeping a draft with its destination
+
+If one route can point to different accounts or recipients, set `DraftKey`
+to a stable, opaque, non-secret token for that account and recipient. Keep
+it unchanged through typing, editing and live updates. A different key,
+including adding or removing one, requires a new screen instance. The
+runtime refuses a refresh, action or continuation that would carry the old
+input to a different destination. The key does not save the text to disk.
+
+Handlers receive the key from the admitted screen in `Request.ComposerDraftKey`.
+Check that the destination still belongs to the active account before
+staging an attachment or sending. The key itself grants no access.
 
 ### Pasting an image
 

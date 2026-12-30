@@ -44,17 +44,22 @@ When opening a replacement, send the source screen's instance in
 `open.instance`. If both forms use the same draft key, the source can
 still checkpoint until the host closes it or starts using the new editor.
 Close the unused destination on cancellation. For an action-driven push
-or sheet use `open.retaining` with the source instance instead. The source
+or sheet, send the source instance in `open.retaining` only when the
+`hello` reply contains `retainingOpen: true`. Older runtimes can echo the
+navigation operations while still rejecting an unknown field. The source
 must still belong to this connection. A new editor cannot claim an active
 draft while retaining the old screen. A failed open never returns
 the source as an instance to close. If a confirmed save leaves the source
 visible because the destination failed or the app went into the background,
-UIKit and Android prevent another submission of the same unchanged form.
+UIKit and Android prevent another submission of the same unchanged input.
+That guard distinguishes row parameters, composer edits and new drafts.
 The action identity survives a confirmation, file picker or device service.
-The optional `committed` flag on a successful `complete` reply records a
-committing action or continuation. Keep that outcome through the rest of
-the submission, even if the response omitted `Saved`. Repeating `complete`
-recovers the outcome without running the handler again.
+
+A `complete` reply with `committed: true` confirms a write by the action or
+its continuation, even if the response omitted `Saved`. A later navigation
+refusal or local draft storage failure can put an error in that same reply.
+Report the error and keep the write receipt through the rest of the submission.
+Repeating `complete` recovers the outcome without running the handler again.
 
 Keep the original foreground generation through settlement. Count changes
 to secure fields and composer text as edits. Ignore programmatic clearing

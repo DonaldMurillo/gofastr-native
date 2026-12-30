@@ -165,6 +165,9 @@ func (app *App) actionRequest(ctx context.Context, destination, action string, v
 	if err != nil {
 		return Screen{}, Request{}, err
 	}
+	if previous != nil && previous.composerDraftKey() != screen.composerDraftKey() {
+		return Screen{}, Request{}, changedComposer()
+	}
 	if previous != nil && previous.isReorderAction(action) != screen.isReorderAction(action) {
 		return Screen{}, Request{}, unavailableAction(action)
 	}
@@ -188,6 +191,7 @@ func (app *App) actionRequest(ctx context.Context, destination, action string, v
 		}
 	}
 	request.Viewport = viewportFrom(ctx)
+	request.ComposerDraftKey = screen.composerDraftKey()
 	return screen, request, err
 }
 

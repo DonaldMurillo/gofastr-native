@@ -10,6 +10,12 @@ final class MobileViewTreeHost: UIView {
     var onAction: ((String, [String: String]) -> Void)?
     var onDestination: ((String) -> Void)?
     var onComponentEvent: ((MobileComponentEvent) -> Void)?
+    var hasUnsentInput: Bool {
+        func unsent(_ node: MountedNode) -> Bool {
+            (node.innerView as? MobileViewTextInput)?.dirty == true || node.children.contains(where: unsent)
+        }
+        return rootMounted.map(unsent) ?? false
+    }
     /// Returns the primary vertical UIScrollView inside the rendered view tree,
     /// if any, so keyboard and composer scroll pinning can keep the final
     /// message visible above the composer.

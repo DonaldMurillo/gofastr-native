@@ -288,7 +288,9 @@ send; a handler validation error keeps the text.
 draft into the text view's standard **Paste** command. UIKit adds no accessory
 and leaves text paste to the system. For an image, the paste delegate holds
 the supplied item provider and dispatches the declared action with its values.
-The composer never reads the general pasteboard. The provider is consumed
+The edit menu checks only the system's image-availability flag, so Paste
+appears even when a plain text view would omit an image-only selection.
+The composer reads no pasteboard content to show the menu. The provider is consumed
 once, after Go admits the `clipboard/v1` `read-files` service with ID
 `composer_paste_image`.
 

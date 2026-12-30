@@ -325,7 +325,7 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
     private var customTextColor: UIColor?
     private var currentPlaceholder: String?
     private var maxLength = 0
-    private var dirty = false
+    private(set) var dirty = false
     private var changeTimer: Timer?
     private(set) var hasChangeAction = false
     var onSubmit: ((String) -> Void)?

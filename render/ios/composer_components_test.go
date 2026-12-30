@@ -472,11 +472,17 @@ final class RetiredBackend {
     private let lock = NSLock()
     private var kinds: [String] = []
     private var watched: [String] = []
+    private var closed: [String] = []
     private var opened = 0
     private let refusesEveryWatch: Bool
-    init(refusesEveryWatch: Bool) { self.refusesEveryWatch = refusesEveryWatch }
+    private let replacementComposer: String?
+    init(refusesEveryWatch: Bool, replacementComposer: String? = nil) {
+        self.refusesEveryWatch = refusesEveryWatch
+        self.replacementComposer = replacementComposer
+    }
     func count(_ kind: String) -> Int { lock.withLock { kinds.filter { $0 == kind }.count } }
     var watchedInstances: [String] { lock.withLock { watched } }
+    var closedInstances: [String] { lock.withLock { closed } }
     func command(_ wire: String) throws -> String {
         let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
         let kind = request["kind"] as? String ?? ""
@@ -490,7 +496,10 @@ final class RetiredBackend {
                 return #"{"version":1,"changed":false,"viewRevision":1,"dataVersion":"v1"}"#
             case "open":
                 opened += 1
-                return Self.screen("chat-\(opened)", text: "Fresh")
+                return Self.screen("chat-\(opened)", text: "Fresh", composer: replacementComposer)
+            case "close":
+                closed.append(instance)
+                return #"{"version":1}"#
             case "watch":
                 watched.append(instance)
                 if refusesEveryWatch || instance == "chat-0" { return #"{"version":1,"error":{"code":"stale","message":"This live read belongs to an obsolete screen."}}"# }
@@ -500,8 +509,9 @@ final class RetiredBackend {
             }
         }
     }
-    static func screen(_ instance: String, text: String) -> String {
-        #"{"version":1,"instance":"\#(instance)","viewRevision":1,"dataVersion":"v1","screen":{"route":"/chat","title":"Chat","live":{"version":"v1"},"view":{"kind":"text","text":"\#(text)"}}}"#
+    static func screen(_ instance: String, text: String, composer: String? = nil) -> String {
+        let bar = composer.map { #","composer":\#($0)"# } ?? ""
+        return #"{"version":1,"instance":"\#(instance)","viewRevision":1,"dataVersion":"v1","screen":{"route":"/chat","title":"Chat","live":{"version":"v1"},"view":{"kind":"text","text":"\#(text)"}\#(bar)}}"#
     }
 }
 /// A board whose Go side accepts every move and changes nothing.
@@ -619,6 +629,11 @@ enum ComposerChecks {
         let input = find(ComposerTextView.self, "native.composer.input", in: bar)!
         let types = input.pasteConfiguration!.acceptableTypeIdentifiers
         precondition(types.contains("public.image") && types.contains("public.utf8-plain-text"))
+        var probes = 0
+        input.hasPasteImage = { probes += 1; return true }
+        precondition(input.canPerformAction(#selector(UIResponderStandardEditActions.paste(_:)), withSender: nil))
+        precondition(probes == 1 && input.text.isEmpty, "image availability must enable the standard Paste action without reading data")
+        input.hasPasteImage = { false }
         bar.onSend = { _ in preconditionFailure("pasting cannot send") }
         var actions: [String] = []
         bar.onImagePaste = { action, values in actions.append(action + "-" + values["target"]!) }
@@ -820,6 +835,117 @@ enum ComposerChecks {
         controller.viewWillDisappear(false)
         controller.viewDidDisappear(false)
     }
+    static func checkComposerOwnership(_ decoder: JSONDecoder) throws {
+        let original = #"{"action":"send","draftKey":"one","multiline":true}"#
+        let other = #"{"action":"send","draftKey":"two","multiline":true}"#
+        let unkeyed = #"{"action":"send"}"#
+        let editing = try decoder.decode(MobileComposer.self, from: Data(#"""
+            {"action":"send","draftKey":"one","multiline":true,"edit":{"id":"item","content":[{"text":"Editing"}]}}
+            """#.utf8))
+        for replacement in [original, other, unkeyed, nil] {
+            let backend = RetiredBackend(refusesEveryWatch: false, replacementComposer: replacement)
+            let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/chat" },
+                render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: backend.command))
+            let json = RetiredBackend.screen("chat-0", text: "Original", composer: original)
+            let reply = try decoder.decode(MobileReply.self, from: Data(json.utf8))
+            let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
+            var warning: String?
+            controller.announceFailure = { warning = $0 }
+            controller.loadViewIfNeeded()
+            let bar = controller.view.subviews.compactMap { $0 as? MobileComposerBar }.first!
+            let send = find(UIButton.self, "native.composer.send", in: bar)!
+            bar.insertFromResult(MobileComposerInsert(text: "Draft", tokenLabel: nil, tint: nil))
+            bar.update(editing)
+            controller.viewWillAppear(false)
+            controller.viewDidAppear(false)
+            wait("A stale watch did not settle its replacement") { !backend.closedInstances.isEmpty }
+            if replacement == original {
+                precondition(backend.closedInstances == ["chat-0"] && warning == nil && send.isEnabled)
+            } else {
+                precondition(backend.closedInstances == ["chat-1"] && warning?.contains("Reopen") == true)
+                precondition(bar.editID == "item" && bar.currentSerializedText == "Editing" && !bar.isHidden)
+                bar.finishSend(of: "item")
+                precondition(!send.isEnabled)
+                bar.onSend?("Draft")
+                controller.perform("send", extraValues: ["body": "Draft"])
+                precondition(!controller.navigationBlocked && backend.count("action") == 0)
+            }
+            precondition(bar.currentSerializedText == "Draft" && bar.draftKey == "one")
+            controller.viewWillDisappear(false)
+            controller.viewDidDisappear(false)
+        }
+
+        for conflict in [false, true] {
+            let backend = RetiredBackend(refusesEveryWatch: false, replacementComposer: other)
+            let releaseOpen = DispatchSemaphore(value: 0), releaseAction = DispatchSemaphore(value: 0)
+            let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/chat" },
+                render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: { wire in
+                    let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+                    let response = try backend.command(wire)
+                    switch request["kind"] as? String {
+                    case "open" where backend.count("open") == 1:
+                        precondition(releaseOpen.wait(timeout: .now() + 12) == .success)
+                    case "action":
+                        let values = request["values"] as! [String: String]
+                        precondition(request["instance"] as? String == "chat-0" && values["draftKey"] == nil)
+                        precondition(values["body"] == "Editing" && values["_gfw_composer_edit"] == "item")
+                        precondition(releaseAction.wait(timeout: .now() + 12) == .success)
+                    case "complete":
+                        return #"{"version":1,"revision":0,"committed":true,"response":{"version":1}}"#
+                    case "refresh-view":
+                        return conflict ? #"{"version":1,"error":{"code":"conflict","message":"Reopen this screen."}}"#
+                            : #"{"version":1,"error":{"code":"stale","message":"View expired."}}"#
+                    default: break
+                    }
+                    return response
+                }))
+            var connected = false
+            host.connect(MobileHelloNegotiation(capabilities: ["view/v1": "available", "view-patch/v1": "available", "live/v1": "available"], operations: [:])) { _ in connected = true }
+            wait("The composer backend did not connect") { connected }
+            let json = RetiredBackend.screen("chat-0", text: "Original", composer: original)
+            let reply = try decoder.decode(MobileReply.self, from: Data(json.utf8))
+            let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
+            var warning: String?
+            controller.announceFailure = { warning = $0 }
+            controller.loadViewIfNeeded()
+            let bar = controller.view.subviews.compactMap { $0 as? MobileComposerBar }.first!
+            bar.insertFromResult(MobileComposerInsert(text: "Draft", tokenLabel: nil, tint: nil))
+            bar.update(editing)
+            controller.viewWillAppear(false)
+            controller.viewDidAppear(false)
+            wait("A stale watch must start a full read") { backend.count("open") == 1 }
+            bar.onSend?(bar.currentSerializedText)
+            wait("The edit did not reach the original instance") { backend.count("action") == 1 }
+            releaseOpen.signal()
+            wait("The send must invalidate the outstanding read") { backend.closedInstances == ["chat-1"] }
+            precondition(warning == nil && bar.editID == "item" && controller.navigationBlocked)
+            releaseAction.signal()
+            wait("Saving the edit must keep the restored draft on its original screen") {
+                warning?.contains("Reopen") == true && backend.closedInstances == (conflict ? ["chat-1"] : ["chat-1", "chat-2"])
+            }
+            precondition(backend.count("refresh-view") == 1 && bar.editID == nil && bar.currentSerializedText == "Draft")
+            bar.onSend?(bar.currentSerializedText)
+            precondition(!controller.navigationBlocked && backend.count("action") == 1)
+            controller.viewWillDisappear(false)
+            controller.viewDidDisappear(false)
+        }
+
+        let list = #"{"route":"/items","title":"Items","list":{"rows":[]},"composer":\#(unkeyed)}"#
+        var model = try decoder.decode(MobileScreen.self, from: Data(list.utf8))
+        let controller = NativeScreenController(model, host: host(ComposerBackend(), root: "/items"))
+        controller.loadViewIfNeeded()
+        let bar = controller.view.subviews.compactMap { $0 as? MobileComposerBar }.first!
+        bar.insertFromResult(MobileComposerInsert(text: "Unsent", tokenLabel: nil, tint: nil))
+        model.composer = nil
+        controller.applyRefreshedList(model, list: model.list!, values: [:])
+        precondition(bar.isHidden)
+        model.composer = editing
+        controller.applyRefreshedList(model, list: model.list!, values: [:])
+        precondition(bar.isHidden && bar.editID == nil && bar.currentSerializedText == "Unsent")
+        model.composer = try decoder.decode(MobileComposer.self, from: Data(unkeyed.utf8))
+        controller.applyRefreshedList(model, list: model.list!, values: [:])
+        precondition(!bar.isHidden && bar.currentSerializedText == "Unsent")
+    }
     static func checkOverlayOnReturn(_ decoder: JSONDecoder) throws {
         for menuRemainsOpen in [false, true] {
             let backend = OverlayReturnBackend(menuRemainsOpen: menuRemainsOpen)
@@ -987,6 +1113,7 @@ enum ComposerChecks {
         revealed.viewWillAppear(false)
         wait("Re-appearing after a mutation must re-read the screen") { revealBackend.commands.contains("render-screen") }
         try checkOverlayOnReturn(decoder)
+        try checkComposerOwnership(decoder)
         try checkUnappliedMoves(decoder)
         for refusesEveryWatch in [false, true] {
             let retired = RetiredBackend(refusesEveryWatch: refusesEveryWatch)

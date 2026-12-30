@@ -146,6 +146,10 @@ type Composer struct {
 	// ValueKey is the submitted value key. It defaults to "body" and cannot
 	// be "row", "_csrf", "_gfw_selection" or ComposerEditValueKey.
 	ValueKey string `json:"valueKey,omitempty"`
+	// DraftKey binds transient input to a logical destination across refreshes.
+	// Use an opaque, non-secret token when one route can change recipients.
+	// This does not persist the composer's text.
+	DraftKey string `json:"draftKey,omitempty"`
 	// Placeholder is plain text of at most 256 bytes. Renderers also use it
 	// as the input's accessibility label ("Message" when empty).
 	Placeholder string `json:"placeholder,omitempty"`
@@ -451,6 +455,8 @@ type Request struct {
 	// Baseline is the immutable form baseline admitted by the runtime. Clients
 	// cannot replace it by submitting values with the same names.
 	Baseline map[string]string
+	// ComposerDraftKey comes from the admitted composer, never submitted values.
+	ComposerDraftKey string
 	// Service and ServiceValues are immutable admitted inputs, populated only
 	// for a device-service continuation. Values may contain newer editor text.
 	Service       *ServiceRequest

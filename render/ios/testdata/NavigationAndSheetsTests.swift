@@ -297,6 +297,7 @@ final class NavigationAndSheetsTests: XCTestCase {
             command: { encoded in
                 let command = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
                 switch command["kind"] as? String {
+                case "hello": return #"{"version":1,"connection":"connected","retainingOpen":true}"#
                 case "complete": return #"{"version":1,"revision":0,"effectIds":{"navigation":"open"},"response":{"version":1,"navigation":{"kind":"\#(kind)","route":"/item"}}}"#
                 case "open":
                     XCTAssertEqual(command["instance"] as? String, kind == "replace" ? "form" : nil)
@@ -324,6 +325,12 @@ final class NavigationAndSheetsTests: XCTestCase {
                 default: return #"{"version":1,"revision":0}"#
                 }
             }))
+        let hello = MobileHelloNegotiation(capabilities: ["navigation/v1":"available", "editor/v1":"available"],
+                                           operations: ["navigation/v1":["deferred-open", "replace"]])
+        let connected = try await withCheckedThrowingContinuation { completion in
+            host.connect(hello) { completion.resume(with: $0) }
+        }
+        XCTAssertNil(connected.error)
         let form = NativeScreenController(try XCTUnwrap(opened.screen), host: host, reply: opened)
         let nav = UINavigationController(rootViewController: form)
         let window = try await mount(nav)

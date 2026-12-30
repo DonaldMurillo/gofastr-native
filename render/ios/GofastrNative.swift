@@ -1,3 +1,4 @@
+import CryptoKit
 import UIKit
 
 public struct GofastrNativeBackend {
@@ -122,6 +123,7 @@ struct MobileComposerTrigger: Decodable, Equatable {
 
 struct MobileComposer: Decodable {
     let action: String
+    let draftKey: String?
     let valueKey: String?
     let placeholder: String?
     let sendLabel: String?
@@ -501,10 +503,11 @@ struct MobileReply: Decodable {
     var componentsUpdated: Bool? = nil
     let appEvents: Bool?
     let draftNumbers: Bool?
+    var retainingOpen: Bool? = nil
 
     var acceptsSecureSubmission: Bool {
         // A response confirms admission even when the commit outcome is unknown.
-        response != nil && (error == nil || error?.code == "unknown")
+        committed == true || (response != nil && (error == nil || error?.code == "unknown"))
     }
 
     func acceptedCapabilities(_ negotiation: MobileHelloNegotiation) -> [String: String]? {
@@ -603,6 +606,7 @@ final class MobileHost {
     private(set) var folderImportEnabled = false
     private(set) var mediaPickEnabled = false
     private(set) var supportsDraftNumbers = false
+    private var supportsRetainingOpen = false
     private var appEvents = false
     private var acceptsNotificationReplies = false
     private var extensionEventSink: UUID?
@@ -803,6 +807,7 @@ final class MobileHost {
                 )
                 self.routeCapabilities = capabilities
                 self.supportsDraftNumbers = reply.draftNumbers == true
+                self.supportsRetainingOpen = reply.retainingOpen == true
             }
             completion(result)
         }
@@ -838,6 +843,7 @@ final class MobileHost {
         appEvents = false
         acceptsNotificationReplies = false
         supportsAudioRouteSelection = false
+        supportsRetainingOpen = false
     }
 
     private func sendAppEvent(_ event: [String: Any]) {
@@ -852,7 +858,9 @@ final class MobileHost {
     func open(_ route: String, values: [String: String] = [:], from source: String? = nil, replacing: Bool = false,
               completion: @escaping (Result<MobileReply, Error>) -> Void) {
         var fields: [String: Any] = ["kind": "open", "route": route, "values": values]
-        if let source { fields[replacing ? "instance" : "retaining"] = source }
+        if let source, replacing || supportsRetainingOpen {
+            fields[replacing ? "instance" : "retaining"] = source
+        }
         command(fields, completion: completion)
     }
 }
@@ -1253,6 +1261,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private let status = UILabel()
     private var contentScroll: UIScrollView?
     private var composerBar: MobileComposerBar?
+    private var composerRefreshRefused = false
     private var composerTriggerTray: MobileComposerTriggerTray?
     private weak var activeTriggerSheet: MobileComposerTriggerSheetController?
     private var keyboardObservers: [NSObjectProtocol] = []
@@ -1357,23 +1366,36 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private static let maxQueuedViewActions = 128
     private var queuedViewActions: [QueuedViewAction] = []
     private var actionValues: [String: String] = [:]
+    // Parameters can include a password or message. Keep only keyed fingerprints
+    // for comparing targets, including row IDs and the composer edit marker.
+    private lazy var parameterKey = SymmetricKey(size: .bits256)
+    private struct SubmissionTarget: Hashable {
+        let action: String
+        let parameters: [String: Data]
+    }
     private struct InputRevision: Equatable {
         let fields: Int
         let secure: Int
         let composer: Int
+
+        func matches(_ other: Self, for target: SubmissionTarget) -> Bool {
+            fields == other.fields && secure == other.secure &&
+                (target.parameters["_gfw_composer_edit"] == nil || composer == other.composer)
+        }
     }
     private var inputRevision: InputRevision {
         InputRevision(fields: bufferRevision, secure: secureStore.editRevision, composer: composerBar?.editRevision ?? 0)
     }
     private struct Submission {
-        let action: String
+        let target: SubmissionTarget
         let revision: InputRevision
         let source: String?
         var foregroundGeneration: Int
-        var committing: Bool
+        let committing: Bool
+        var confirmed = false
     }
     private var submission: Submission?
-    private var savedActions: [String: InputRevision] = [:]
+    private var savedActions: [SubmissionTarget: InputRevision] = [:]
     private var operationUnconfirmed = false
     private var renderedMutationRevision: Int
     private var navigationPermit = -1
@@ -1934,11 +1956,19 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let current = revision
         host.open(screen.route, values: values) { [weak self, host] result in
             guard let self, current == self.revision, self.instance == source else {
-                host.closeStale(result)
+                host.closeStale(result, keeping: source)
                 return
             }
-            if case .success(let reply) = result, reply.error != nil || reply.screen?[keyPath: content] == nil {
-                host.closeStale(result)
+            if case .success(let reply) = result {
+                if reply.error != nil || reply.screen?[keyPath: content] == nil {
+                    host.closeStale(result, keeping: source)
+                } else if !self.acceptsComposer(reply.screen?.composer) {
+                    host.closeStale(result, keeping: source)
+                    self.listLoading = false
+                    self.viewLoading = false
+                    self.loadMore?.isUserInteractionEnabled = !self.busy
+                    return
+                }
             }
             completion(result)
         }
@@ -1989,6 +2019,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     self.sortableTable?.sizeFooter()
                     return
                 }
+                guard self.acceptsComposer(model.composer) else { return }
                 let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 self.screen = model
                 self.tableNeedsRefresh = false
@@ -2208,6 +2239,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.didInitialAutoScroll = hadInitial
                     }
                     if let model = reply.screen, let rootNode = model.view {
+                        guard self.acceptsComposer(model.composer) else { self.viewLoading = false; return }
                         let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                         self.viewRevision = reply.viewRevision ?? 0
                         self.viewLoading = false
@@ -2226,6 +2258,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 case .success(let reply) where reply.error?.code == "pending":
                     self.viewLoading = false
                     self.startWatch()
+                    return
+                case .success(let reply) where reply.error?.code == "conflict" && self.composerBar != nil:
+                    self.viewLoading = false
+                    self.refuseComposerRefresh(reply.error?.message)
                     return
                 default:
                     break
@@ -2271,6 +2307,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard let self, current == self.revision else { return }
             self.viewLoading = false
             if case .success(let response) = result, let model = response.screen, let rootNode = model.view {
+                guard self.acceptsComposer(model.composer) else { return }
                 let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 self.viewRevision = 0
                 self.screen = model
@@ -2317,6 +2354,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.render(screen.route, values: [:]) { [weak self] result in
             guard let self, current == self.revision else { return }
             if case .success(let response) = result, let model = response.screen, let spans = model.richText {
+                guard self.acceptsComposer(model.composer) else { return }
                 let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 self.screen = model
                 self.renderedMutationRevision = self.host.mutationRevision
@@ -2540,6 +2578,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             switch result {
             case .success(let response):
                 guard let model = response.screen, let list = model.list else { self.listReadFailed("The list could not be loaded."); return }
+                guard self.acceptsComposer(model.composer) else { return }
                 let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 self.liveVersion = model.live?.version
                 self.applyRefreshedList(model, list: list, values: queryValues)
@@ -2552,6 +2591,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func applyRefreshedList(_ model: MobileScreen, list: MobileList, values: [String: String], message: String? = nil) {
+        guard acceptsComposer(model.composer) else { return }
         let layoutChanged = (collectionGrid != nil) != (list.grid != nil)
         let selectionBindingChanged = screen.list?.selection?.key != list.selection?.key
         let filtersChanged = screen.list?.filters != list.filters
@@ -3148,6 +3188,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         editor = nil
         baseline.removeAll()
         actionValues.removeAll()
+        savedActions.removeAll()
         listQuery.removeAll()
         reorderMode = false
         pendingFocusRowID = nil
@@ -3703,15 +3744,19 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             cancelWatch()
             host.open(screen.route, values: [:]) { [weak self, host] result in
                 guard let self, current == self.revision, self.instance == currentInstance else {
-                    host.closeStale(result)
+                    host.closeStale(result, keeping: currentInstance)
                     return
                 }
                 self.listLoading = false
                 guard case .success(let reply) = result, reply.error == nil, let model = reply.screen,
                       let replacement = reply.instance else {
-                    host.closeStale(result)
+                    host.closeStale(result, keeping: currentInstance)
                     self.readFailed = true
                     self.status.text = "Progress could not be refreshed."
+                    return
+                }
+                guard self.acceptsComposer(model.composer) else {
+                    host.closeStale(result, keeping: currentInstance)
                     return
                 }
                 let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
@@ -3741,6 +3786,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.render(screen.route, values: [:]) { [weak self] result in
             guard let self, current == self.revision else { return }
             guard case .success(let response) = result, let model = response.screen else { return }
+            guard self.acceptsComposer(model.composer) else { return }
             let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
             self.screen.progress = model.progress
             self.progressView?.update(model.progress, animated: true)
@@ -3871,7 +3917,41 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         return !userScrolling && isScrollNearBottom(scroll)
     }
 
+    // A refresh may open a new runtime instance. Check the retained bar even
+    // when hidden, before adopting the new model or closing its predecessor.
+    private func acceptsComposer(_ composer: MobileComposer?) -> Bool {
+        let original = composerBar?.draftKey ?? screen.composer?.draftKey ?? ""
+        guard original == (composer?.draftKey ?? "") else {
+            refuseComposerRefresh()
+            return false
+        }
+        return true
+    }
+
+    private func refuseComposerRefresh(_ reason: String? = nil) {
+        let message = reason ?? "The message destination changed. Reopen this screen before sending."
+        composerRefreshRefused = true
+        composerBar?.setBusy(true)
+        composerBar?.cancelImagePaste()
+        composerBar?.stopDictationIfActive()
+        composerBar?.dismissActiveTrigger()
+        hideComposerTriggerUI()
+        readFailed = true
+        status.text = message
+        sortableTable?.sizeFooter()
+        if screen.list != nil { listReadFailed(message); return }
+        if screen.view != nil {
+            navigationItem.prompt = message
+            if screen.theme?.fullBleed == true, host.active, viewIfLoaded?.window != nil, presentedViewController == nil {
+                showFailure(MobileFailure(code: "conflict", message: message, fields: nil))
+                return
+            }
+        }
+        announceFailure(message)
+    }
+
     private func syncComposer(_ composer: MobileComposer?) {
+        composerRefreshRefused = false
         screen.composer = composer
         guard let bar = composerBar else { return }
         if let composer {
@@ -4141,8 +4221,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let bar = MobileComposerBar(composer, protected: protectionReturnRoute != nil)
         bar.applyTheme(screen.theme)
         bar.translatesAutoresizingMaskIntoConstraints = false
-        bar.onSend = { [weak self] text in
-            self?.sendComposerText(text)
+        bar.onSend = { [weak self, weak bar] text in
+            guard let self, self.composerBar === bar else { return }
+            self.sendComposerText(text)
         }
         bar.onAction = { [weak self] actionID in
             self?.perform(actionID)
@@ -4205,7 +4286,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     var canAcceptComposerImagePaste: Bool {
-        host.active && !host.privacyShielded && !ownerClosed && !privacyRevoked && !hasUncertainEditor
+        host.active && !host.privacyShielded && !ownerClosed && !privacyRevoked && !hasUncertainEditor && !composerRefreshRefused
             && liveVisible && composerBar?.window != nil && instance != nil
             && (navigationController == nil || navigationController?.topViewController === self)
     }
@@ -4223,7 +4304,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func performComposerTriggerQuery(_ action: String, extraValues: [String: String]) {
-        guard !navigationBlocked, !listLoading else { return }
+        guard !navigationBlocked, !listLoading, !composerRefreshRefused else { return }
         if let presented = presentedViewController, presented !== activeTriggerSheet { return }
         perform(action, extraValues: extraValues, allowDuringTriggerSheet: true)
     }
@@ -4299,18 +4380,19 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func sendComposerText(_ text: String) {
-        guard !navigationBlocked, !busy, let composer = screen.composer, composer.disabled != true else { return }
+        guard !navigationBlocked, !busy, !composerRefreshRefused, let composer = screen.composer, composer.disabled != true,
+              let bar = composerBar, !bar.isHidden, bar.draftKey == (composer.draftKey ?? "") else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || composer.allowEmpty == true else { return }
-        let sentEdit = composerBar?.editID
-        let sentRevision = composerBar?.editRevision
+        let sentEdit = bar.editID
+        let sentRevision = bar.editRevision
         let valueKey = composer.valueKey?.isEmpty == false ? composer.valueKey! : "body"
-        composerBar?.setSending(true)
-        perform(composer.action, extraValues: [valueKey: trimmed, "_gfw_composer_edit": sentEdit ?? ""]) { [weak self] succeeded in
-            guard let self else { return }
-            self.composerBar?.setSending(false)
-            if succeeded, self.composerBar?.editRevision == sentRevision {
-                self.composerBar?.finishSend(of: sentEdit)
+        bar.setSending(true)
+        perform(composer.action, extraValues: [valueKey: trimmed, "_gfw_composer_edit": sentEdit ?? ""]) { [weak self, weak bar] succeeded in
+            guard let self, let bar, self.composerBar === bar else { return }
+            bar.setSending(false)
+            if succeeded, bar.editRevision == sentRevision {
+                bar.finishSend(of: sentEdit)
                 if sentEdit == nil, self.screen.composer?.autoScroll == true {
                     self.composerAutoScrollPending = true
                 }
@@ -4405,9 +4487,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let origin = instance
         let route = screen.route
         let targetRevision = host.mutationRevision
-        let applyModel: (MobileScreen?) -> Void = { [weak self] model in
+        let applyModel: (MobileScreen?, String?) -> Void = { [weak self] model, version in
             guard let self, self.componentRefreshGeneration.accepts(ticket), self.instance == origin, self.screen.route == route else { return }
             guard let model, model.route == route, model.form == nil else { return }
+            guard self.acceptsComposer(model.composer) else { return }
+            if let version { self.liveVersion = version }
             let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
             self.renderedMutationRevision = targetRevision
             self.screen.title = model.title
@@ -4437,20 +4521,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard let self, self.componentRefreshGeneration.accepts(ticket), self.instance == origin, self.screen.route == route else { return }
             self.host.render(route, values: self.values) { result in
                 guard case .success(let response) = result else { return }
-                applyModel(response.screen)
+                applyModel(response.screen, nil)
             }
         }
         if let origin {
             host.command(["kind": "render-screen", "instance": origin, "revision": bufferRevision, "values": values]) { [weak self] result in
                 switch result {
                 case .success(let reply) where reply.error == nil:
-                    if let self, self.componentRefreshGeneration.accepts(ticket), self.instance == origin, self.screen.route == route, let dv = reply.dataVersion {
-                        self.liveVersion = dv
-                    }
-                    applyModel(reply.screen)
+                    applyModel(reply.screen, reply.dataVersion)
                 case .success(let reply) where reply.error?.code == "invalid_request" &&
                         reply.error?.message == "Unknown mobile command.":
                     renderLegacy()
+                case .success(let reply) where reply.error?.code == "conflict":
+                    guard let self, self.componentRefreshGeneration.accepts(ticket), self.instance == origin,
+                          self.screen.route == route, self.composerBar != nil else { return }
+                    self.refuseComposerRefresh(reply.error?.message)
                 default:
                     break
                 }
@@ -4506,10 +4591,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         if let origin {
             // Older runtimes check the editor revision before rejecting unknown commands.
-            host.command(["kind": "render-media", "instance": origin, "revision": bufferRevision]) { result in
+            host.command(["kind": "render-media", "instance": origin, "revision": bufferRevision]) { [weak self] result in
                 switch result {
                 case .success(let reply) where reply.error == nil:
                     receive(reply.screen)
+                case .success(let reply) where reply.error?.code == "conflict":
+                    receive(nil)
+                    if let self, isCurrent(self), self.composerBar != nil {
+                        self.refuseComposerRefresh(reply.error?.message)
+                    }
                 case .success(let reply) where reply.error?.code == "invalid_request" &&
                         reply.error?.message == "Unknown mobile command.":
                     renderLegacy()
@@ -4745,7 +4835,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         table?.isUserInteractionEnabled = !value
         collectionGrid?.setBusy(value)
         sortableTable?.setBusy(value)
-        composerBar?.setBusy(value)
+        if !composerRefreshRefused { composerBar?.setBusy(value) }
         search?.searchBar.isUserInteractionEnabled = !value
         loadMore?.isUserInteractionEnabled = !value && !listLoading
         updateBack()
@@ -4789,8 +4879,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, completion: ((Bool) -> Void)? = nil) {
         let modalBlocking = presentedViewController != nil && !(allowDuringTriggerSheet && presentedViewController === activeTriggerSheet)
         guard !navigationBlocked, !listLoading, !modalBlocking else { completion?(false); return }
-        if savedActions[action] == inputRevision {
-            let message = "Already saved. Go back to see your changes."
+        if composerRefreshRefused, screen.composer?.action == action { completion?(false); return }
+        let target = SubmissionTarget(action: action, parameters: extraValues.mapValues {
+            Data(HMAC<SHA256>.authenticationCode(for: Data($0.utf8), using: parameterKey))
+        })
+        let current = inputRevision
+        savedActions = savedActions.filter { $0.value.matches(current, for: $0.key) }
+        if savedActions[target] != nil {
+            let message = "This action was already saved."
             status.text = message
             announceFailure(message)
             completion?(false)
@@ -4807,7 +4903,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         revision += 1
         let commits = screen.actions?.first(where: { $0.id == action })?.commit == true || (screen.composer?.action == action && screen.composer?.disabled != true)
         let actionGeneration = host.foregroundGeneration
-        submission = Submission(action: action, revision: inputRevision, source: instance,
+        submission = Submission(target: target, revision: current, source: instance,
                                 foregroundGeneration: actionGeneration, committing: commits)
         setBusy(true)
         let (submitted, numbers) = formSubmission(locale: numberLocale)
@@ -5070,15 +5166,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         return lines.joined(separator: "\n")
     }
 
-    private func report(_ error: MobileFailure, editor: MobileEditor? = nil) {
+    private func report(_ error: MobileFailure, editor: MobileEditor? = nil, afterCommit: Bool = false) {
         discardQueuedViewActions()
         // A node dropped at a new place goes back when its action is refused or fails.
-        viewTreeHost?.actionRejected()
+        if !afterCommit { viewTreeHost?.actionRejected() }
         pendingFocusRowID = nil
         if error.outcomeUnknown { operationUnconfirmed = true }
-        let message = failureMessage(error, editor: editor)
+        let prefix = afterCommit ? "Action saved. " : ""
+        let message = prefix + failureMessage(error, editor: editor)
         showFieldErrors(editor?.fields ?? error.fields ?? [:])
-        status.text = failureMessage(error, editor: editor, besideFields: true)
+        status.text = prefix + failureMessage(error, editor: editor, besideFields: true)
         if screen.list != nil {
             let anchor = listScrollAnchor()
             showList()
@@ -5130,7 +5227,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 return
             }
-            if reply.error == nil, reply.committed == true { self.submission?.committing = true }
+            if reply.committed == true { self.submission?.confirmed = true }
             if reply.error?.code == "stale" || (reply.error == nil && reply.revision != self.bufferRevision) {
                 guard remainingReads > 0 else {
                     self.finishCompletedForeground(foregroundID) {
@@ -5152,12 +5249,25 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             self.editor = reply.editor
             if reply.error == nil { self.operationUnconfirmed = reply.editor?.unknown == true || reply.editor?.pending == true }
-            let chained = reply.response?.presentation != nil || reply.response?.files != nil || reply.response?.service != nil
+            let chained = reply.error == nil && (reply.response?.presentation != nil || reply.response?.files != nil || reply.response?.service != nil)
             let restoreFocus = !chained && reply.response?.navigation == nil && reply.response?.share == nil
             self.finishCompletedForeground(foregroundID, restoreFocus: restoreFocus, preserveFocus: chained) {
                 self.setBusy(false)
                 if !chained { self.actionValues = [:] }
+                if reply.error == nil || reply.committed == true, let saved = reply.response?.saved {
+                    self.screen.route = saved.route
+                    if let key = saved.draftKey { self.screen.form?.draft?.key = key }
+                }
                 if let error = reply.error ?? fileRejection {
+                    if let submitted = self.submission, submitted.confirmed {
+                        self.submission = nil
+                        self.rememberSavedSubmission(submitted)
+                        if let editor = reply.editor { self.baseline = self.secureStore.stripSecure(from: editor.baseline) }
+                        self.host.navigationChanged?()
+                        self.report(error, editor: reply.editor, afterCommit: true)
+                        completion?(true)
+                        return
+                    }
                     self.report(error, editor: reply.editor)
                     if !numbers.isEmpty { self.checkpointEditor { _ in } }
                     completion?(false)
@@ -5165,10 +5275,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 guard let response = reply.response else { completion?(false); return }
                 completion?(true)
-                if let saved = response.saved {
-                    self.screen.route = saved.route
-                    if let key = saved.draftKey { self.screen.form?.draft?.key = key }
-                }
                 if let editor = reply.editor {
                     self.baseline = self.secureStore.stripSecure(from: editor.baseline)
                     if !chained && reply.revision == self.bufferRevision && !editor.pending && !editor.unknown
@@ -5247,6 +5353,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                       "receipt": ["id": identifier, "capability": capability, "status": outcome]]) { _ in }
     }
 
+    private func rememberSavedSubmission(_ submitted: Submission) {
+        guard instance == submitted.source, !ownerClosed, !privacyRevoked,
+              submitted.revision.matches(inputRevision, for: submitted.target) else { return }
+        savedActions[submitted.target] = submitted.revision
+    }
+
     private func apply(_ response: MobileResponse, request: String = "", effectIDs: [String: String] = [:], presentationID: String? = nil,
                        fileID: String? = nil, serviceID: String? = nil, clipboardGeneration: Int? = nil, fileGeneration: Int? = nil,
                        admittedAction: Bool = false, actionGeneration: Int? = nil) {
@@ -5274,7 +5386,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if let insert = response.composerInsert {
             composerBar?.insertFromResult(insert)
         }
-        if response.saved != nil { submission?.committing = true }
+        if response.saved != nil { submission?.confirmed = true }
         if let presentation = response.presentation {
             guard let presentationID, !presentationID.isEmpty else {
                 report(MobileFailure(code: "protocol", message: "The presentation instance identity is missing. No response was sent.", fields: nil))
@@ -5380,7 +5492,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         guard let navigation = response.navigation else { return }
         let submitted = submission
-        let committed = submitted?.committing == true
+        let committed = submitted?.confirmed == true || submitted?.committing == true
         submission = nil
         if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
         if instance != nil {
@@ -5394,8 +5506,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 func interrupted(_ controller: NativeScreenController) {
                     guard controller.instance == source, !controller.ownerClosed, !controller.privacyRevoked else { return }
                     let edited = original != controller.inputRevision
+                    if committed { controller.rememberSavedSubmission(submitted) }
                     if committed, !edited {
-                        controller.savedActions[submitted.action] = original
                         controller.status.text = "Saved. Go back to see your changes."
                     } else if edited {
                         controller.status.text = committed ? "Saved. Your newer edits are still here." : "Your latest edits are still here."
@@ -5512,14 +5624,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func showSavedDestinationFailure(_ error: Error) {
         let alert = UIAlertController(title: "Saved, but couldn’t open", message: error.localizedDescription, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
-            guard let self, let navigation = self.navigationController, navigation.topViewController === self else { return }
-            if navigation.viewControllers.count > 1 {
-                navigation.popViewController(animated: true)
-            } else if navigation.presentingViewController != nil {
-                navigation.dismiss(animated: true)
-            }
+            self?.leaveSavedSourceIfClean()
         })
         present(alert, animated: true)
+    }
+
+    func leaveSavedSourceIfClean() {
+        guard let navigation = navigationController, navigation.topViewController === self,
+              !ownerClosed, !navigationBlocked, !dirty, editor?.dirty != true,
+              !fields.contains(where: { $0.isSecureText && !secureStore.value(for: $0.key).isEmpty }),
+              composerBar?.hasUnsentInput != true, viewTreeHost?.hasUnsentInput != true else { return }
+        if navigation.viewControllers.count > 1 {
+            navigation.popViewController(animated: true)
+        } else if navigation.presentingViewController != nil {
+            navigation.dismiss(animated: true)
+        }
     }
 }
 
@@ -5533,6 +5652,7 @@ extension UIViewController {
 
 final class ComposerTextView: UITextView, UITextPasteDelegate {
     var onCommandReturn: (() -> Void)?
+    var hasPasteImage: () -> Bool = { UIPasteboard.general.hasImages }
     var onImagePaste: ((NSItemProvider) -> Void)? {
         didSet {
             guard (oldValue == nil) != (onImagePaste == nil) else { return }
@@ -5546,6 +5666,14 @@ final class ComposerTextView: UITextView, UITextPasteDelegate {
                 pasteDelegate = self
             }
         }
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), onImagePaste != nil, isEditable, isUserInteractionEnabled,
+           !isHidden, hasPasteImage() {
+            return true
+        }
+        return super.canPerformAction(action, withSender: sender)
     }
 
     func textPasteConfigurationSupporting(_ control: UITextPasteConfigurationSupporting, transform item: UITextPasteItem) {
@@ -5570,6 +5698,7 @@ final class ComposerTextView: UITextView, UITextPasteDelegate {
 }
 
 final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
+    let draftKey: String
     var onSend: ((String) -> Void)?
     var onFocus: (() -> Void)?
     var onAction: ((String) -> Void)?
@@ -5632,12 +5761,17 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     private(set) var editID: String?
     private var endedEditID: String?
     private var draftAside: NSAttributedString?
+    var hasUnsentInput: Bool {
+        sending || editID != nil || currentRawNSString().length > 0 || isDictating ||
+            pendingPaste != nil || loadingPaste != nil || headerHost.hasUnsentInput
+    }
     private var inlineDictation: MobileInlineDictation?
     private var dictatingActionID: String?
     private var dictationRange: NSRange?
     private var dictationNeedsLeadingSpace = false
 
     init(_ model: MobileComposer, protected: Bool = false) {
+        draftKey = model.draftKey ?? ""
         super.init(frame: .zero)
         backgroundColor = .systemBackground
         setContentHuggingPriority(.required, for: .vertical)
@@ -5950,6 +6084,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     }
 
     func update(_ model: MobileComposer) {
+        guard draftKey == (model.draftKey ?? "") else { setUnavailable(); return }
         let previousLayout = usesCardLayout
         let previousMultiline = isMultiline
         isDisabled = model.disabled == true

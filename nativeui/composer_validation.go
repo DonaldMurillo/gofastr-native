@@ -235,10 +235,24 @@ func validateTriggerItemAction(screen Screen, actions map[string]Handle, item Co
 	return validateComposerValues("trigger item", item.ID, item.Values)
 }
 
+func (screen Screen) composerDraftKey() string {
+	if screen.Composer == nil {
+		return ""
+	}
+	return screen.Composer.DraftKey
+}
+
+func changedComposer() *ActionError {
+	return commandFailure("conflict", "The message destination changed. Reopen this screen before sending.")
+}
+
 func validateComposerConfig(screen Screen, actions map[string]Handle) error {
 	composer := screen.Composer
 	if !behavior.SafeToken(composer.Action) || actions[composer.Action] == nil {
 		return definitionPart("composer", errors.New("nativeui: composer requires a declared route action"))
+	}
+	if composer.DraftKey != "" && !behavior.SafeToken(composer.DraftKey) {
+		return definitionPart("composer", errors.New("nativeui: invalid composer draft key"))
 	}
 	if !behavior.SafeToken(composer.ValueKey) || composer.ValueKey == "row" || composer.ValueKey == "_csrf" || composer.ValueKey == "_gfw_selection" || composer.ValueKey == ComposerEditValueKey {
 		return definitionPart("composer", errors.New("nativeui: invalid composer value key"))

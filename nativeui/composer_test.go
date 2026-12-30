@@ -125,6 +125,42 @@ func TestComposerDefaultsAndInlineDispatch(t *testing.T) {
 	}
 }
 
+func TestComposerDraftKeyKeepsAnOpenInstanceOnItsOriginalTarget(t *testing.T) {
+	for _, replacement := range []string{"another", "", "hidden"} {
+		t.Run(replacement, func(t *testing.T) {
+			key, delivered := "original", ""
+			app := composerApp(t, "/messages", func(context.Context, Request) (Screen, error) {
+				s := Screen{Title: "Messages", Text: "Messages"}
+				if key != "hidden" {
+					s.Composer = &Composer{Action: "post", DraftKey: key, Multiline: true}
+				}
+				return s, nil
+			}, map[string]Handle{"post": func(_ context.Context, req Request) (Result, error) {
+				delivered = req.ComposerDraftKey
+				return Result{}, nil
+			}})
+			rt, conn, opened := openComposerRuntime(t, app, "/messages")
+			cmd := Command{Connection: conn, Instance: opened.Instance}
+			key = replacement
+			for _, kind := range []string{"render-screen", "refresh-view", "render-media"} {
+				cmd.Kind = kind
+				if r := presentationCommand(t, rt, cmd); r.Error == nil || r.Error.Code != "conflict" || r.Screen != nil {
+					t.Fatalf("%s changed draft owner: %+v", kind, r)
+				}
+			}
+			cmd.Kind, cmd.RequestID, cmd.Action = "action", "submit", "post"
+			cmd.Values = map[string]string{"body": "private", "draftKey": replacement}
+			if r := presentationCommand(t, rt, cmd); r.Error == nil || r.Error.Code != "conflict" || delivered != "" {
+				t.Fatalf("stale draft sent to %q: %+v", delivered, r)
+			}
+			key, cmd.RequestID = "original", "retry"
+			if r := presentationCommand(t, rt, cmd); r.Error != nil || delivered != key {
+				t.Fatalf("wrong draft %q: %+v", delivered, r)
+			}
+		})
+	}
+}
+
 func TestComposerCustomValueKeyAndRuntimeRoundTrip(t *testing.T) {
 	var received string
 	app := composerApp(t, "/chat", func(context.Context, Request) (Screen, error) {
@@ -171,6 +207,7 @@ func TestComposerValidation(t *testing.T) {
 		{name: "reserved value key _gfw_selection", composer: &Composer{Action: "send", ValueKey: "_gfw_selection"}},
 		{name: "reserved composer edit value key", composer: &Composer{Action: "send", ValueKey: ComposerEditValueKey}},
 		{name: "invalid value key token", composer: &Composer{Action: "send", ValueKey: "bad key"}},
+		{name: "invalid draft key", composer: &Composer{Action: "send", DraftKey: "bad key"}},
 		{name: "control char in placeholder", composer: &Composer{Action: "send", Placeholder: "Line1\nLine2"}},
 		{name: "control char in send label", composer: &Composer{Action: "send", SendLabel: "Send\nNow"}},
 		{name: "conflicts with list reorder action", composer: &Composer{Action: "move"}, list: &List{ReorderAction: "move"}, actions: map[string]Handle{"move": noop}},

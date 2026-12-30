@@ -89,7 +89,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private final Runnable geofenceMaintenance = this::maintainGeofences;
     private Backend backend;
     private boolean backendAcquired;
-    private boolean eventSource;
+    private boolean eventSource, retainingOpen;
     private boolean appVisible;
     private boolean leftSinceAction=true;
     private String lastActionID="";
@@ -355,6 +355,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
                 connection = reply.getString("connection");
+                // Older runtimes can echo navigation operations but reject open.retaining.
+                retainingOpen = Boolean.TRUE.equals(reply.opt("retainingOpen"));
                 eventSource = reply.optBoolean("appEvents");
                 JSONObject contract = reply.optJSONObject("contract");
                 JSONObject acceptedCapabilities = contract == null ? null : contract.optJSONObject("capabilities");
@@ -1577,7 +1579,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     // One foreground task per frame. Continuations get new request IDs, but
     // the action, foreground authority and edits belong to the original submission.
     private static final class Submission {
-        final String instance, action;
+        final String instance, action, composerEdit;
+        final byte[] parameters;
         final long revision, secureRevision, composerRevision;
         final boolean committing;
         long generation, returnedGeneration = -1;
@@ -1586,18 +1589,42 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         boolean permissionReturn;
         boolean saved;
 
-        Submission(Frame frame, String action, long generation) {
+        Submission(Frame frame, String action, Map<String,String> extra, long generation) {
             instance = frame.instance;
             this.action = action;
+            composerEdit = extra == null ? null : extra.get("_gfw_composer_edit");
+            parameters = parameters(extra);
             this.generation = generation;
-            committing = commits(frame.screen, action);
+            committing = (extra != null && extra.containsKey("row")) || commits(frame.screen, action);
             revision = frame.revision;
             secureRevision = frame.secureRevision;
             composerRevision = frame.composerRevision;
         }
 
         boolean edited(Frame frame) {
-            return revision != frame.revision || secureRevision != frame.secureRevision || composerRevision != frame.composerRevision;
+            return inputChanged(frame) || composerRevision != frame.composerRevision;
+        }
+
+        // A row or view can share its action ID with other targets. Compare
+        // parameters without retaining text from secure view controls. Composer
+        // sends use the edit ID and typing revision, even after clearing the field.
+        static byte[] parameters(Map<String,String> extra) {
+            if (extra == null || extra.isEmpty() || extra.containsKey("_gfw_composer_edit")) return null;
+            try {
+                String values = new JSONObject(new TreeMap<>(extra)).toString();
+                return java.security.MessageDigest.getInstance("SHA-256").digest(values.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } catch (java.security.NoSuchAlgorithmException unavailable) {
+                throw new IllegalStateException("SHA-256 unavailable", unavailable);
+            }
+        }
+
+        boolean inputChanged(Frame frame) {
+            return revision != frame.revision || secureRevision != frame.secureRevision
+                    || (composerEdit != null && composerRevision != frame.composerRevision);
+        }
+
+        void guardRetry(Frame frame) {
+            if (saved && !action.isEmpty() && instance.equals(frame.instance) && !inputChanged(frame)) frame.savedActions.add(this);
         }
 
         void beginResult(JSONObject extras, long currentGeneration) {
@@ -1686,7 +1713,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             ack(instance, requestId, effectId, "navigation/v1", status);
             if (destroyed || !ownsSource() || "completed".equals(status)) return;
             boolean edited = submission.edited(source);
-            if (submission.saved && !edited && !submission.action.isEmpty()) source.savedActions.add(submission.action);
+            submission.guardRetry(source);
             if (source != current) return;
             if (edited) {
                 source.status(submission.saved ? "Saved. Your newer edits are still here." : "Your latest edits are still here.");
@@ -1725,7 +1752,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (action != null) action.source.updateComposerSendState();
         int generation=privacyGeneration;
         JSONObject request=JSON.object("kind","open","connection",connection,"route",route,"revision",0,"values",new JSONObject(values));
-        if (action != null) put(request, action.replace ? "instance" : "retaining", action.instance);
+        if (action != null && action.replace) put(request, "instance", action.instance);
+        else if (action != null && retainingOpen) put(request, "retaining", action.instance);
         ScreenViewport openViewport = screenViewport;
         if (viewportEnabled && openViewport != null) { put(request, "viewport", openViewport.wire()); reportedViewport = openViewport; }
         shortCall(request, reply -> {
@@ -1756,6 +1784,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 return;
             }
             if(error(reply, current)) { if(current!=null) watch(current); return; }
+            if (reuse != null && !reuse.canRefreshComposer(reply.optJSONObject("screen"))) {
+                if (issued && !destination.equals(reuse.instance)) retire(destination);
+                toolbar();
+                return;
+            }
             Frame replaced = null;
             Frame f=reuse==null?new Frame():reuse;
             try {
@@ -1938,7 +1971,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(a.optString("id").equals(primaryID) && !primary) { bar.addView(actionButton(f,a,true)); primary=true; } else more.add(a);
         }
         if(!more.isEmpty()) {
-            Button overflow=iconButton("More actions","more","native.more",v->showActionMenu(v,more,()->!f.busy,a->action(f,a.optString("id"),null))); overflow.setContentDescription("More actions");overflow.setEnabled(!f.busy && !f.uncertain); bar.addView(overflow);
+            Button overflow=iconButton("More actions","more","native.more",v->showActionMenu(v,more,null,()->!f.busy,a->action(f,a.optString("id"),null))); overflow.setContentDescription("More actions");overflow.setEnabled(!f.busy && !f.uncertain); bar.addView(overflow);
         }
         if (f.tableView != null) f.tableView.syncInteractive();
         if (f.composerBar != null) f.composerBar.setVisibility(inPictureInPictureMode ? View.GONE : View.VISIBLE);
@@ -1964,7 +1997,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             appearance.apply(b,Appearance.Tone.PRIMARY);b.setPadding(dp(18),dp(8),dp(18),dp(8));
             if(icon.equals("compose")){b.setCompoundDrawables(appearance.icon(icon,appearance.onAccent(),20),null,null,null);b.setCompoundDrawablePadding(dp(8));}
         }
-        b.setContentDescription(label);b.setEnabled(!f.busy && !f.uncertain && !f.savedActions.contains(action.optString("id")));return b;
+        b.setContentDescription(label);b.setEnabled(!f.busy && !f.uncertain && !f.alreadySaved(action.optString("id"),null));return b;
     }
     private ArrayList<Frame> stack() { return stacks.computeIfAbsent(activeTab,k->new ArrayList<>()); }
     public void navigate(String route) {
@@ -2058,7 +2091,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(f==null || f.busy || f!=current || !foreground) return;
         if(f.screen.has("form")) {
             long revision=f.revision;String instance=f.instance;String route=f.screen.optString("route"),values=new JSONObject(f.values).toString();
-            workers.execute(()->{try{JSONObject response=new JSONObject(backend.render(route,values));main.post(()->{if(!destroyed && f==current && !f.busy && revision==f.revision && instance.equals(f.instance) && response.optJSONObject("screen")!=null){f.screen=response.optJSONObject("screen");f.update();toolbar();}});}catch(Exception e){main.post(()->{if(f==current)f.status("The attachment list could not refresh. Your text is still here.");});}});
+            workers.execute(()->{try{JSONObject response=new JSONObject(backend.render(route,values));main.post(()->{
+                JSONObject updated = response.optJSONObject("screen");
+                if (destroyed || f != current || f.busy || revision != f.revision || !instance.equals(f.instance) || updated == null) return;
+                if (!sameComposerDraft(f.screen, updated)) { f.status(COMPOSER_CHANGED); return; }
+                f.screen = updated;
+                f.update();
+                toolbar();
+            });}catch(Exception e){main.post(()->{if(f==current)f.status("The attachment list could not refresh. Your text is still here.");});}});
             return;
         }
         String route = f.screen.optString("route");
@@ -2085,7 +2125,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     return;
                 }
                 JSONObject updated = reply.optJSONObject("screen");
-                if (reply.has("error") || updated == null || updated.has("form") || updated.has("protection") != f.screen.has("protection")) {
+                if (reply.has("error") || updated == null || updated.has("form") || updated.has("protection") != f.screen.has("protection")
+                        || !sameComposerDraft(f.screen, updated)) {
                     open(route, query, "refresh", f);
                     return;
                 }
@@ -2102,6 +2143,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             return;
         }
         open(route,query,"refresh",f);
+    }
+    private static final String COMPOSER_CHANGED = "The message destination changed. Copy any unsent text before you reopen this screen.";
+    private static String composerDraftKey(JSONObject composer) {
+        return composer == null ? "" : composer.optString("draftKey");
+    }
+    private static boolean sameComposerDraft(JSONObject previous, JSONObject updated) {
+        return composerDraftKey(previous.optJSONObject("composer")).equals(composerDraftKey(updated.optJSONObject("composer")));
     }
     private boolean interactionsAllowed(Frame f) {
         return !destroyed && f == current && !f.retired && !f.busy && !f.settling
@@ -2149,12 +2197,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected,Long brightnessReceipt,Long orientationReceipt) {
         mutate(f,kind,extras,extra,accepted,rejected,brightnessReceipt,orientationReceipt,null);
     }
-    // settledAccepted runs only once the read-only complete reply confirms the
-    // action without an error. accepted runs as soon as Go admits the action,
-    // which is too early for anything the handler may still reject.
+    // accepted runs at admission. Wait for the read-only complete reply
+    // before running settledAccepted since the handler can still reject.
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected,Long brightnessReceipt,Long orientationReceipt,Runnable settledAccepted) {
         if(f.busy || f.retired || destroyed)return;
-        if ("action".equals(kind) && f.savedActions.contains(extras.optString("action"))) {
+        if ("action".equals(kind) && f.alreadySaved(extras.optString("action"), extra)) {
             if (rejected != null) rejected.run();
             return;
         }
@@ -2164,7 +2211,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         long actionGeneration = activeWindow && "action".equals(kind) ? foregroundGeneration : -1;
         KeepAwake.Scope scope=keepAwake.capture(f);
         Submission submission = "action".equals(kind) || f.continuation == null
-                ? new Submission(f, extras.optString("action"), actionGeneration) : f.continuation;
+                ? new Submission(f, extras.optString("action"), extra, actionGeneration) : f.continuation;
         submission.beginResult(extras, foregroundGeneration);
         // Keep the originating focus period through Go admission and result settlement.
         long generation = brightnessReceipt == null ? eligibleBrightnessGeneration(f) : brightnessReceipt;
@@ -2196,7 +2243,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         shortCall(recovery,settled->{
                             if (!f.retired) {
                                 f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);
-                                if(settled.has("error") || !settled.has("response")){
+                                if (committedError(settled)) {
+                                    f.clearSubmittedSecure(sentSecure);
+                                    if (accepted != null) accepted.run();
+                                    savedWithoutNavigation(f, submission, settled, settledAccepted);
+                                } else if(settled.has("error") || !settled.has("response")){
                                     f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");discardQueuedViewActions(f);if(rejected!=null)rejected.run();
                                 } else {
                                     f.clearSubmittedSecure(sentSecure);
@@ -2223,6 +2274,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 shortCall(complete,settled->{
                     if(f.retired)return;
                     f.busy=false;f.settling=false; f.adoptEditor(settled,revision); toolbar();
+                    if (committedError(settled)) {
+                        savedWithoutNavigation(f, submission, settled, settledAccepted);
+                        return;
+                    }
                     if(error(settled,f)) { JSONObject err=settled.optJSONObject("error");if(err!=null && (err.optString("code").equals("transport") || err.optString("code").equals("unknown")))f.uncertain=true;if(rejected!=null)rejected.run();toolbar();return; }
                     if(settledAccepted!=null){if(composerSettledAccepted(settled))settledAccepted.run();else if(rejected!=null)rejected.run();}
                     JSONObject response=settled.optJSONObject("response");
@@ -2233,6 +2288,27 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 });
             });
         });
+    }
+    // A draft or navigation failure can follow a confirmed write. Only the
+    // explicit receipt proves that the handler succeeded despite the error.
+    private static boolean committedError(JSONObject reply) {
+        return Boolean.TRUE.equals(reply.opt("committed")) && reply.optJSONObject("error") != null;
+    }
+    private void savedWithoutNavigation(Frame f, Submission submission, JSONObject reply, Runnable settledAccepted) {
+        f.continuation = null;
+        submission.saved = true;
+        submission.guardRetry(f);
+        if (settledAccepted != null) settledAccepted.run();
+        discardQueuedViewActions(f);
+        JSONObject response = reply.optJSONObject("response");
+        JSONObject saved = response == null ? null : response.optJSONObject("saved");
+        if (saved != null) put(f.screen, "route", saved.optString("route"));
+        if (f.checkpointDeferred || submission.revision != f.revision) {
+            f.checkpointDeferred = false;
+            checkpoint(f, null);
+        }
+        f.status("Saved. " + reply.optJSONObject("error").optString("message", "The current screen is still open."));
+        toolbar();
     }
     private void fenceNavigation(Frame f,JSONObject response,JSONObject reply,long sentRevision,JSONObject sent,Submission submission){
         if (response != null) {
@@ -2316,12 +2392,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(!foreground){f.deferredResponse=response;f.deferredReply=reply;return;}
         JSONObject saved=response.optJSONObject("saved");
         if(saved!=null)put(f.screen,"route",saved.optString("route"));
+        long composerGeneration = f.composerGeneration;
         JSONObject update=response.optJSONObject("screen");
         if(update!=null) { f.screen=update; f.viewRevision=0; if(!f.screen.has("form"))f.values=JSON.values(update.optJSONObject("values")); f.update(); toolbar(); }
         Map<String,String> effects=JSON.values(reply.optJSONObject("effectIds"));
         if(response.has("haptic")) { f.scroll.performHapticFeedback(android.os.Build.VERSION.SDK_INT>=30?android.view.HapticFeedbackConstants.CONFIRM:android.view.HapticFeedbackConstants.VIRTUAL_KEY); ack(reply,effects.get("haptic"),"haptics/v1","completed"); }
         if(response.has("announcement")) { f.status(response.optString("announcement"));f.scroll.announceForAccessibility(response.optString("announcement")); ack(reply,effects.get("announcement"),"announcement/v1","completed"); }
-        if(response.has("composerInsert")) f.insertIntoComposer(response.optJSONObject("composerInsert"));
+        if (response.has("composerInsert") && composerGeneration == f.composerGeneration
+                && f.instance.equals(reply.optString("instance", f.instance))) f.insertIntoComposer(response.optJSONObject("composerInsert"));
         if(response.has("share")) services.shareText(response.optString("share"),result->ack(reply,effects.get("share"),"share/v1",result.optString("status")));
         JSONObject nav=response.optJSONObject("navigation");
         if(nav!=null) {
@@ -2864,10 +2942,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 && canAct
                 && !sending;
     }
-    // The runtime's reply to a rejected action carries both response and
-    // error, so only a reply with a response and no error confirms a send.
+    // A rejected handler can also return a response. Explicit commit receipts
+    // survive a later failure to store the draft or navigate.
     static boolean composerSettledAccepted(JSONObject settled) {
-        return settled != null && settled.has("response") && settled.optJSONObject("error") == null;
+        return settled != null && (Boolean.TRUE.equals(settled.opt("committed"))
+                || (settled.has("response") && settled.optJSONObject("error") == null));
     }
     static String composerTrimmedPayload(String raw) {
         return raw == null ? "" : raw.trim();
@@ -2972,6 +3051,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         private CharSequence aside;
         /** The ID a send carries, empty for a new message. */
         String editing() { return editing; }
+        boolean hasEdit() { return !editing.isEmpty() || aside != null; }
         /** Follows the edit of a new screen. True when the field has to show its content. */
         boolean follow(String wanted, ComposerField field) {
             String step = composerEditStep(wanted, editing, ended);
@@ -3049,7 +3129,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Submission continuation;
         Map<String,String> values=new LinkedHashMap<>(); long revision, viewRevision; int scrollY;
         String lastHandoff = "", lastAudioRoute = "";
-        final Set<String> savedActions = new HashSet<>();
+        final List<Submission> savedActions = new ArrayList<>();
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
         Dialog routeDialog,comboboxDialog,composerTriggerDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
         ScrollView scroll, composerScrollObserved; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,composerCard,composerHeaderContainer,composerTriggerTray,composerTriggerList,composerAccessoryRow,composerLeadingRow,composerTrailingRow,content,rows,media,detailsPanel; View composerDivider; TextView status,richTextView,composerTriggerHeader; EditText composerInput; Button detailsToggle,composerSend;
@@ -3058,7 +3138,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         String composerDismissedTriggerKey = "", composerLastActionTriggerKey = "", composerLastQueryKey = "";
         Runnable composerTriggerQueryTask, composerTriggerSheetRefresh;
         boolean composerUpdatingInput;
-        long composerRevision;
+        long composerRevision, composerGeneration;
+        String composerKey = "";
         View.OnLayoutChangeListener composerScrollLayoutListener;
         ScrollView composerSettlePinned;
         View.OnLayoutChangeListener composerSettleListener;
@@ -3114,6 +3195,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         void rememberFocus(){View root=displayRoot();retainedFocus=root!=null?root.findFocus():null;retainedFocusTag=retainedFocus!=null && retainedFocus.getTag() instanceof String?(String)retainedFocus.getTag():"";android.graphics.Rect visible=new android.graphics.Rect();View anchor=root!=null?root:scroll;if(anchor!=null){anchor.getWindowVisibleDisplayFrame(visible);retainedKeyboard=anchor.getRootView().getHeight()-visible.bottom>dp(180);}else{retainedKeyboard=false;}if(retainedFocus instanceof EditText){caretStart=((EditText)retainedFocus).getSelectionStart();caretEnd=((EditText)retainedFocus).getSelectionEnd();}}
         void restoreFocus(){if(retainedFocus!=null && retainedFocus.isAttachedToWindow() && retainedFocus.isEnabled()){retainedFocus.requestFocus();if(retainedFocus instanceof EditText){EditText input=(EditText)retainedFocus;int size=input.length();input.setSelection(Math.max(0,Math.min(caretStart,size)),Math.max(0,Math.min(caretEnd,size)));if(retainedKeyboard)((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);}return;}if(!retainedFocusTag.isEmpty())gridState.restoreFocus(retainedFocusTag);}
         void status(String message) {
+            if (COMPOSER_CHANGED.equals(message) && fullBleedHost != null && this == current && foreground) {
+                Toast.makeText(GofastrActivity.this, message, Toast.LENGTH_LONG).show();
+            }
             if (status != null) {
                 status.setText(message);
                 int next = message.isEmpty() ? View.GONE : View.VISIBLE;
@@ -3307,7 +3391,17 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         void inputEdited() {
             // A new submission need not wait for an obsolete read to return.
             if (this == current && actionOpen != null && actionOpen.superseded()) cancelAskedOpen();
-            if (!savedActions.isEmpty()) { savedActions.clear(); toolbar(); }
+            if (savedActions.removeIf(saved -> saved.inputChanged(this))) toolbar();
+        }
+        boolean alreadySaved(String action, Map<String,String> extra) {
+            if (savedActions.isEmpty()) return false;
+            String edit = extra == null ? null : extra.get("_gfw_composer_edit");
+            byte[] parameters = Submission.parameters(extra);
+            for (Submission saved : savedActions) {
+                if (saved.action.equals(action) && !saved.inputChanged(this) && Objects.equals(saved.composerEdit, edit)
+                        && Arrays.equals(saved.parameters, parameters)) return true;
+            }
+            return false;
         }
         Map<String,Long> attachSecureValues(JSONObject target) {
             if(secureControls.isEmpty() || target==null) return Collections.emptyMap();
@@ -3656,7 +3750,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         Button more=iconButton("Actions for "+item.optString("title"),"more",
                                 "native.row.actions."+id,v->{
                                     swipe.close();
-                                    showActionMenu(v,menuActions,()->GofastrActivity.this.canAct(Frame.this),a->{
+                                    showActionMenu(v,menuActions,Collections.singletonMap("row",id),()->GofastrActivity.this.canAct(Frame.this),a->{
                                         if(GofastrActivity.this.canAct(Frame.this) && !disabled) {
                                             listRenderer.rememberRowFocus(id);
                                             action(Frame.this,a.optString("id"),Collections.singletonMap("row",id),listRenderer::clearPendingFocus);
@@ -4273,6 +4367,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             dismissComposerTriggerUI(false);
             Editable editable = composerInput.getText();
             if (editable == null) return;
+            int previousLength = editable.length();
             int cursor = Math.max(0, Math.min(composerInput.getSelectionStart(), editable.length()));
             boolean needLead = cursor > 0 && !composerIsWhitespace(editable.charAt(cursor - 1));
             boolean needTrail = cursor >= editable.length() || !composerIsWhitespace(editable.charAt(cursor));
@@ -4297,6 +4392,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 composerInput.setSelection(Math.min(cursor + ins.length(), editable.length()));
             }
             composerUpdatingInput = false;
+            if (editable.length() != previousLength) composerChanged();
             updateComposerSendState();
         }
         void syncComposerEdit(JSONObject composer) {
@@ -4343,9 +4439,34 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
             updateComposerSendState();
         }
+        // Check at delivery, before a full open can replace the old instance.
+        // An empty edit can still have another draft set aside behind it.
+        boolean canRefreshComposer(JSONObject updated) {
+            if (updated == null) { status("The screen could not refresh. Your text is still here."); return false; }
+            if (sameComposerDraft(screen, updated)) return true;
+            CharSequence text = composerInput == null ? null : composerInput.getText();
+            if (!composerSending && !composerEdits.hasEdit() && (text == null || text.length() == 0)
+                    && (continuation == null || continuation.composerEdit == null)) return true;
+            status(COMPOSER_CHANGED);
+            return false;
+        }
+        boolean resetComposerDraft(JSONObject composer) {
+            String key = composerDraftKey(composer);
+            if (!key.equals(composerKey)) {
+                composerKey = key;
+                composerGeneration++;
+                composerRevision++;
+            } else if (composer != null) return false;
+            composerEdits.reset();
+            composerInput = null;
+            composerSending = false;
+            composerDismissedTriggerKey = composerLastActionTriggerKey = composerLastQueryKey = "";
+            return true;
+        }
         private boolean canSendComposer(JSONObject composer, String raw) {
             return composerCanSubmit(composer, raw, canAct(this), composerSending)
-                    && !savedActions.contains(composer.optString("action"));
+                    && composerKey.equals(composerDraftKey(composer))
+                    && !alreadySaved(composer.optString("action"), Collections.singletonMap("_gfw_composer_edit", composerEdits.editing()));
         }
         void submitComposer() {
             JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
@@ -4354,6 +4475,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             dismissComposerTriggerUI(false);
             final String sentEdit = composerEdits.editing();
             final long sentRevision = composerRevision;
+            final long sentGeneration = composerGeneration;
             composerSending = true;
             updateComposerSendState();
             // Keep the text until complete confirms the send: a handler
@@ -4362,11 +4484,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     composerActionValues(composer, raw, sentEdit),
                     null,
                     () -> {
+                        if (sentGeneration != composerGeneration) return;
                         composerSending = false;
                         updateComposerSendState();
                     },
                     null, null,
                     () -> {
+                        if (sentGeneration != composerGeneration) return;
                         composerSending = false;
                         if (composerRevision != sentRevision) {
                             updateComposerSendState();
@@ -4386,10 +4510,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void syncComposerBar(JSONObject composer) {
             View primary = fullBleedHost != null ? fullBleedHost : scroll;
-            if (composer == null) {
+            if (resetComposerDraft(composer)) {
                 composerAutoScrollPending = false;
                 dismissComposerTriggerUI(false);
                 detachComposerScrollListener();
+                releaseComposerSettle();
                 if (composerHeaderTree != null) {
                     composerHeaderTree.clear();
                     composerHeaderTree = null;
@@ -4407,17 +4532,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     composerLeadingRow = null;
                     composerTrailingRow = null;
                     composerDivider = null;
-                    composerInput = null;
                     composerSend = null;
                     composerActionModels.clear();
                     composerActionViews.clear();
                     composerActionsSignature = "";
                     composerCardMode = false;
                     composerMultilineMode = false;
-                    composerSending = false;
-                    composerEdits.reset();
                 }
-                return;
+                if (composer == null) return;
             }
             boolean wantCard = composerUsesCardLayout(composer);
             boolean wantMultiline = composerIsMultiline(composer);
@@ -5226,12 +5348,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     Button iconButton(String label,String icon,String id,View.OnClickListener listener){Button b=button("",id,listener);b.setContentDescription(label);b.setCompoundDrawables(appearance.icon(icon,accent(),24),null,null,null);b.setPadding(dp(12),dp(12),dp(12),dp(12));return b;}
 
     /** Overflow menu of row/toolbar actions. Item enablement is sampled when the menu opens; dispatch re-checks frame state. */
-    void showActionMenu(View anchor,List<JSONObject> actions,BooleanSupplier enabled,Consumer<JSONObject> run){
+    void showActionMenu(View anchor,List<JSONObject> actions,Map<String,String> extra,BooleanSupplier enabled,Consumer<JSONObject> run){
         PopupMenu menu=new PopupMenu(this,anchor);
         for(int i=0;i<actions.size();i++) {
             JSONObject action = actions.get(i);
             menu.getMenu().add(0,i,0,action.optString("label")).setEnabled(enabled.getAsBoolean()
-                    && current != null && !current.savedActions.contains(action.optString("id")));
+                    && current != null && !current.alreadySaved(action.optString("id"), extra));
         }
         menu.setOnMenuItemClickListener(entry->{run.accept(actions.get(entry.getItemId())); return true;});
         menu.show();

@@ -116,7 +116,12 @@ type Reply struct {
 	ServiceID      string            `json:"serviceId,omitempty"`
 	DataVersion    string            `json:"dataVersion,omitempty"`
 	Changed        bool              `json:"changed"`
-	Committed      bool              `json:"committed,omitempty"` // Complete settled a committing action or continuation successfully.
+	// Committed reports a successful write even when complete must withhold
+	// navigation or cannot persist the local draft.
+	Committed bool `json:"committed,omitempty"`
+	// RetainingOpen confirms that open accepts the retaining field. Older
+	// runtimes may echo navigation operations without supporting the field.
+	RetainingOpen bool `json:"retainingOpen,omitempty"`
 	// ViewPatch carries an incremental view/v1 diff for "refresh-view" when the
 	// renderer negotiated CapabilityViewPatch.
 	ViewPatch *ViewPatch `json:"viewPatch,omitempty"`
