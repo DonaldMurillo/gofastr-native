@@ -1312,6 +1312,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var mediaRefreshGeneration = MobileReadGeneration()
     private var componentViews: MobileComponentViews?
     private var viewTreeHost: MobileViewTreeHost?
+    private var announcementToast: UIView?
+    private var announcementToastLabel: UILabel?
+    private var announcementToastBottom: NSLayoutConstraint?
+    private var announcementToastHideWork: DispatchWorkItem?
     private var fieldErrors: [String: UILabel] = [:]
     /// The topmost view of each field, for scrolling to it with its error.
     private var fieldTops: [String: UIView] = [:]
@@ -1447,6 +1451,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     deinit {
+        announcementToastHideWork?.cancel()
         for observer in keyboardObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -1471,14 +1476,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     override func viewWillAppear(_ animated: Bool) {
+        if host.active, screen.view != nil {
+            viewTreeHost?.holdsOverlays = appeared && viewNeedsRefresh
+            viewTreeHost?.activate(screen.view, components: screen.components ?? [])
+            syncContentScrollView()
+        }
         super.viewWillAppear(animated)
         applyTheme(allowSharedChrome: true)
         liveReadRecovery.reset()
         progressView?.update(screen.progress, animated: false)
         if host.active {
             componentViews?.activate(screen.components ?? [])
-            viewTreeHost?.holdsOverlays = appeared && viewNeedsRefresh
-            viewTreeHost?.activate(screen.view, components: screen.components ?? [])
+            if screen.view == nil {
+                viewTreeHost?.holdsOverlays = appeared && viewNeedsRefresh
+                viewTreeHost?.activate(screen.view, components: screen.components ?? [])
+            }
             returnComposerToBottomIfNeeded()
             if appeared && screen.view != nil && (readFailed || viewNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
             else if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
@@ -1653,6 +1665,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        hideAnnouncementToast(animated: false)
         discardQueuedViewActions()
         if busy, let navigation = navigationController, navigation.topViewController !== self {
             navigation.navigationBar.isUserInteractionEnabled = true
@@ -2181,7 +2194,111 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         hostView.applyTheme(screen.theme)
         hostView.reconcile(rootNode, components: screen.components ?? [])
         viewTreeHost = hostView
+        syncContentScrollView()
         attachComposerScrollObserverIfNeeded()
+    }
+
+    private func syncContentScrollView() {
+        guard screen.theme?.fullBleed != true else { return }
+        if let scroll = viewTreeHost?.primaryVerticalScrollView {
+            setContentScrollView(scroll, for: .top)
+        }
+    }
+
+    private func showAnnouncementToast(_ raw: String) {
+        let message = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty, isViewLoaded else { return }
+        let toast: UIView
+        let label: UILabel
+        if let existing = announcementToast, let existingLabel = announcementToastLabel {
+            toast = existing
+            label = existingLabel
+        } else {
+            let box = UIView()
+            box.translatesAutoresizingMaskIntoConstraints = false
+            box.isUserInteractionEnabled = false
+            box.isAccessibilityElement = false
+            box.accessibilityElementsHidden = true
+            box.accessibilityIdentifier = "native.announcement-toast"
+            box.layer.cornerRadius = 18
+            box.layer.cornerCurve = .continuous
+            box.layer.borderWidth = 1
+            box.layer.shadowColor = UIColor.black.cgColor
+            box.layer.shadowOpacity = 0.24
+            box.layer.shadowRadius = 12
+            box.layer.shadowOffset = CGSize(width: 0, height: 4)
+            box.alpha = 0
+
+            let lbl = UILabel()
+            lbl.translatesAutoresizingMaskIntoConstraints = false
+            lbl.font = .preferredFont(forTextStyle: .subheadline)
+            lbl.adjustsFontForContentSizeCategory = true
+            lbl.numberOfLines = 2
+            lbl.textAlignment = .center
+            box.addSubview(lbl)
+            NSLayoutConstraint.activate([
+                lbl.topAnchor.constraint(equalTo: box.topAnchor, constant: 10),
+                lbl.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -10),
+                lbl.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 16),
+                lbl.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -16),
+            ])
+            view.addSubview(box)
+            NSLayoutConstraint.activate([
+                box.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+                box.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+                box.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            ])
+            announcementToast = box
+            announcementToastLabel = lbl
+            toast = box
+            label = lbl
+        }
+        let isDark = traitCollection.userInterfaceStyle == .dark || screen.theme?.appearance == "dark"
+        toast.backgroundColor = isDark
+            ? UIColor(red: 0.14, green: 0.15, blue: 0.22, alpha: 0.96)
+            : UIColor(red: 0.10, green: 0.11, blue: 0.16, alpha: 0.94)
+        toast.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        label.textColor = .white
+        label.text = message
+
+        let anchor = composerBar?.topAnchor ?? view.safeAreaLayoutGuide.bottomAnchor
+        announcementToastBottom?.isActive = false
+        let bottom = toast.bottomAnchor.constraint(equalTo: anchor, constant: -14)
+        bottom.isActive = true
+        announcementToastBottom = bottom
+
+        view.bringSubviewToFront(toast)
+        announcementToastHideWork?.cancel()
+        if UIAccessibility.isReduceMotionEnabled {
+            toast.transform = .identity
+            toast.alpha = 1
+        } else {
+            if toast.alpha < 0.05 { toast.transform = CGAffineTransform(translationX: 0, y: 10) }
+            UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                toast.transform = .identity
+                toast.alpha = 1
+            }
+        }
+        let work = DispatchWorkItem { [weak self] in
+            self?.hideAnnouncementToast(animated: true)
+        }
+        announcementToastHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
+    private func hideAnnouncementToast(animated: Bool) {
+        announcementToastHideWork?.cancel()
+        announcementToastHideWork = nil
+        guard let toast = announcementToast else { return }
+        if !animated || UIAccessibility.isReduceMotionEnabled {
+            toast.alpha = 0
+            toast.transform = .identity
+            return
+        }
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+            toast.alpha = 0
+            toast.transform = CGAffineTransform(translationX: 0, y: 6)
+        }
     }
 
     @discardableResult
@@ -2237,6 +2354,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                             self.viewLoading = false
                             if let dv = reply.dataVersion { self.liveVersion = dv }
                             self.renderedMutationRevision = self.host.mutationRevision
+                            self.syncContentScrollView()
                             self.attachComposerScrollObserverIfNeeded()
                             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
                             self.startWatch()
@@ -2257,6 +2375,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.applyChrome()
                         self.syncComposer(model.composer)
                         self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+                        self.syncContentScrollView()
                         self.attachComposerScrollObserverIfNeeded()
                         if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
                         self.startWatch()
@@ -2306,6 +2425,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.applyChrome()
             self.syncComposer(model.composer)
             self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+            self.syncContentScrollView()
             self.attachComposerScrollObserverIfNeeded()
             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
             self.startWatch()
@@ -4252,6 +4372,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         bar.onDictationStatus = { [weak self] message in
             guard let self, !message.isEmpty else { return }
             if self.screen.form == nil { self.status.text = message }
+            if self.status.superview == nil { self.showAnnouncementToast(message) }
             UIAccessibility.post(notification: .announcement, argument: message)
         }
         bar.onHeaderAction = { [weak self] actionID, values in
@@ -5411,6 +5532,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if response.haptic != nil { receipt("haptic", request: request, ids: effectIDs, outcome: "completed") }
         if let announcement = response.announcement {
             if screen.form == nil { status.text = announcement }
+            if status.superview == nil { showAnnouncementToast(announcement) }
             UIAccessibility.post(notification: .announcement, argument: announcement)
             receipt("announcement", request: request, ids: effectIDs, outcome: "completed")
         }

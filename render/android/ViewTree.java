@@ -5716,13 +5716,21 @@ final class ViewTree {
                             float primary = (allowX && allowY)
                                     ? (float) Math.hypot(dxPx, dyPx)
                                     : (allowX ? Math.abs(dxPx) : Math.abs(dyPx));
-                            if (primary >= touchSlopPx) {
+                            boolean directional = !(allowX && !allowY && Math.abs(dyPx) > Math.abs(dxPx))
+                                    && !(allowY && !allowX && Math.abs(dxPx) > Math.abs(dyPx));
+                            if (primary >= touchSlopPx && directional) {
                                 dragging = true;
                                 mounted.motionDragging = true;
                                 cancelActiveHold(false);
                                 if (v.getParent() != null) {
                                     v.getParent().requestDisallowInterceptTouchEvent(true);
                                 }
+                            } else if (Math.hypot(dxPx, dyPx) >= touchSlopPx && !directional) {
+                                active = false;
+                                mounted.motionPressActive = false;
+                                cancelActiveHold(true);
+                                applyMotionTransformAndBindings(mounted, motion);
+                                return false;
                             }
                         }
                         if (dragging) {
