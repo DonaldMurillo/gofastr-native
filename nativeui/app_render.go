@@ -21,6 +21,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		return Screen{}, err
 	}
 	request.Viewport = viewportFrom(ctx)
+	request.Instance = instanceFrom(ctx)
 	screen, err := route.Screen(ctx, request)
 	if err != nil {
 		return Screen{}, err

@@ -27,6 +27,7 @@ type Session struct {
 	runtime    *nativeui.Runtime
 	connection string
 	instance   string
+	screen     *nativeui.Screen
 	requests   int
 }
 
@@ -54,8 +55,12 @@ func Open(t testing.TB, app *nativeui.App, route, renderer string, available ...
 		t.Fatalf("open %s: %s", route, opened.Error.Message)
 	}
 	session.instance = opened.Instance
+	session.screen = opened.Screen
 	return session
 }
+
+// Screen returns the screen snapshot returned when the session opened.
+func (session *Session) Screen() *nativeui.Screen { return session.screen }
 
 // Command sends one protocol command and returns the runtime's reply.
 func (session *Session) Command(command nativeui.Command) nativeui.Reply {

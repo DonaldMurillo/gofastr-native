@@ -352,6 +352,20 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	return runtime.handleSession(ctx, connection.contract, command, reply)
 }
 
+type instanceKey struct{}
+
+func withInstance(ctx context.Context, instance string) context.Context {
+	if instance == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, instanceKey{}, instance)
+}
+
+func instanceFrom(ctx context.Context) string {
+	id, _ := ctx.Value(instanceKey{}).(string)
+	return id
+}
+
 func (runtime *Runtime) handleSession(ctx context.Context, contract Contract, command Command, reply Reply) Reply {
 	runtime.mu.Lock()
 	session := runtime.sessions[command.Instance]
@@ -365,6 +379,7 @@ func (runtime *Runtime) handleSession(ctx context.Context, contract Contract, co
 		reply.Error = commandFailure("expired", "This screen instance is no longer active.")
 		return reply
 	}
+	ctx = withInstance(ctx, session.instance)
 	scratch := traceFrom(runtime, ctx)
 	if scratch != nil {
 		action := ""
@@ -592,7 +607,8 @@ func (runtime *Runtime) checkOpenSource(command Command) *ActionError {
 func (runtime *Runtime) open(ctx context.Context, command Command, contract Contract, reply Reply) Reply {
 	reply.Instance = ""
 	collectionOnly := command.Kind == "open-collection"
-	screen, privacyGeneration, failure := runtime.renderOpen(ctx, command)
+	instance := runtimeID()
+	screen, privacyGeneration, failure := runtime.renderOpen(withInstance(ctx, instance), command)
 	if failure != nil {
 		reply.Error = failure
 		return reply
@@ -618,7 +634,7 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		}
 		return reply
 	}
-	reply.Instance = runtimeID()
+	reply.Instance = instance
 	session := &runtimeSession{instance: reply.Instance, connection: command.Connection, contract: contract, screen: screen, used: runtime.options.Now(), actions: make(map[string]*runtimeAction), effects: make(map[string]EffectReceipt)}
 	if screen.Form != nil {
 		baseline := editorValues(screen, nil)
