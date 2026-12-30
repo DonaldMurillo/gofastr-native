@@ -90,7 +90,7 @@ func TestFolderImportAdmission(t *testing.T) {
 		{"Share", route, Result{Files: &request, Share: "text"}, true},
 		{"unregistered", Route{}, Result{Files: &request}, true},
 	} {
-		if _, err := app.result(t.Context(), tc.route, tc.res, nil, tc.explicit); err == nil {
+		if _, err := app.commandResult(t.Context(), tc.route, tc.res, nil, tc.explicit); err == nil {
 			t.Fatalf("folder pick admitted for %s", tc.name)
 		}
 	}

@@ -75,6 +75,7 @@ func (runtime *Runtime) hello(command Command, reply Reply) Reply {
 	negotiated := contract.clone()
 	reply.Contract = &negotiated
 	reply.RecoverableCloseDiscard = true
+	reply.RetainingOpen = contract.OperationSupport(CapabilityNavigation, "deferred-open") == SupportAvailable
 	runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now(), viewport: viewport}
 	if !viewport.IsZero() {
 		runtime.options.Events.publishViewport(viewport)

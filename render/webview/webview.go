@@ -390,7 +390,7 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 			controls = append(controls, render.Tag("details", detailAttrs, render.Tag("summary", nil, render.Text(heading)), render.Tag("div", map[string]string{"class": "gfw-detail-fields"}, details...)))
 		}
 	}
-	controls = append(controls, render.Tag("p", map[string]string{"class": "gfm-save-status", "data-gfw-status": "", "role": "status", "aria-live": "polite"}, render.Text(status)))
+	controls = append(controls, composerDraftHidden(screen.Composer), render.Tag("p", map[string]string{"class": "gfm-save-status", "data-gfw-status": "", "role": "status", "aria-live": "polite"}, render.Text(status)))
 	formAttrs := map[string]string{"id": "gfw-form", "method": "post", "action": ActionPath, "data-gfw-form": ""}
 	if screen.Form != nil {
 		formAttrs["class"] = "gfm-document"
@@ -750,6 +750,13 @@ func composerActionButton(route string, composerDisabled bool, act nativeui.Comp
 	return render.Tag("button", attrs, content)
 }
 
+func composerDraftHidden(composer *nativeui.Composer) render.HTML {
+	if composer == nil || composer.DraftKey == "" {
+		return render.Raw("")
+	}
+	return hidden(nativeui.ComposerDraftValueKey, composer.DraftKey)
+}
+
 func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[string]bool) render.HTML {
 	composer := screen.Composer
 	if composer == nil {
@@ -803,7 +810,7 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 		editing = composer.Edit.Text()
 		editID = composer.Edit.ID
 	}
-	children = append(children, hidden(nativeui.ComposerEditValueKey, editID))
+	children = append(children, hidden(nativeui.ComposerEditValueKey, editID), hidden(nativeui.ComposerDraftValueKey, composer.DraftKey))
 	if !usesCard {
 		inputAttrs := map[string]string{
 			"type":                    "text",

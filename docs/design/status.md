@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- UIKit and Android can [replace a finished form](../mobile-runtime.md#leaving-a-completed-form)
+  and load an action destination once. UIKit shows progress during slow
+  actions without changing the title. Long grouped labels wrap beside switches.
+  Command completions report successful writes across picker and confirmation
+  steps, even if later navigation or draft storage fails. A push or sheet
+  can retain its source when the runtime advertises `retainingOpen`.
+  [Composer draft keys](../composer.md#keeping-a-draft-with-its-destination)
+  let an app keep unsent input bound to the same account and recipient.
+- In the UIKit [block editor](../blockeditor-uikit-pictures.md), picture
+  actions sit on the picture. The full-screen viewer keeps its zoom and
+  stays open through ordinary refreshes. Multiline UIKit composers can use
+  [`Composer.ImagePaste`](../composer.md#pasting-an-image) to accept images
+  through the text field's standard Paste command without adding a menu item.
+  In the iOS 26.5 simulator, a photo copied from Photos produced an image
+  preview through Paste and could be sent. Hardware verification NOT RUN.
+
 - UIKit tabs can set [`Tab.HideBarOnPush`](../../render/ios/docs/components.md#tabs-restoration-and-pending-policy)
   to hide the tab bar below the root. Mounted UIKit tests cover nested pushes,
   popping back, replacing a stack and the unchanged default on a second tab.

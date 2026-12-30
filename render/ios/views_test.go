@@ -1546,8 +1546,10 @@ enum ViewPrimitiveChecks {
         precondition(field.text == "Adaxy", "maxLength 5 keeps what fits of a longer insertion, got \(field.text ?? "")")
         field.text = "Adam"
         name.textChanged()
+        precondition(host.hasUnsentInput, "a delayed input change must protect the source screen")
         precondition(!sent.contains { $0.0 == "draft" }, "the change action waits for a pause in typing")
         settle(0.3)
+        precondition(!host.hasUnsentInput, "a submitted input should no longer prevent departure")
         precondition(sent.last?.0 == "draft" && sent.last?.1 == ["form": "a", "value": "Adam"], "change = \(String(describing: sent.last))")
         precondition(!name.textFieldShouldReturn(field) && sent.last?.0 == "save" && sent.last?.1["value"] == "Adam", "Return must submit")
         host.reconcile(node(tree().replacingOccurrences(of: #""text":"Edit""#, with: #""text":"Edit name""#)), components: [])

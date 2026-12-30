@@ -1195,3 +1195,94 @@ func TestAndroidRelayBridge(t *testing.T) {
 		})()`),
 		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-rtc-notice]')?.textContent==='unknown signaling session'`, chromedp.WithPollingTimeout(10*time.Second))))
 }
+
+func TestWebViewStatelessComposerDraftKey(t *testing.T) {
+	var mu sync.Mutex
+	key := "alice"
+	delivered := ""
+	app, err := nativeui.New("/m", nativeui.Route{
+		Path: "/m",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			mu.Lock()
+			current := key
+			mu.Unlock()
+			return nativeui.Screen{
+				Title:    "Messages",
+				Text:     "Messages",
+				Actions:  []nativeui.Action{{ID: "archive", Label: "Archive"}},
+				Composer: &nativeui.Composer{Action: "send", DraftKey: current, Multiline: true},
+			}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"archive": func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
+				mu.Lock()
+				delivered = "archive:" + req.ComposerDraftKey
+				mu.Unlock()
+				return nativeui.Result{}, nil
+			},
+			"send": func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
+				mu.Lock()
+				delivered = req.ComposerDraftKey + ":" + req.Values["body"]
+				mu.Unlock()
+				return nativeui.Result{}, nil
+			},
+		},
+	})
+	mustErr(t, err)
+	renderer, err := New(app, mobileui.IOS)
+	mustErr(t, err)
+	// Both gfw-form and composer form carry the draft key as a hidden input.
+	getRec := httptest.NewRecorder()
+	renderer.UIHost().ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/m", nil))
+	body := getRec.Body.String()
+	if getRec.Code != http.StatusOK || strings.Count(body, `name="`+nativeui.ComposerDraftValueKey+`"`) < 2 || !strings.Contains(body, `value="alice"`) {
+		t.Fatalf("rendered screen missing hidden draft key on both forms: status=%d count=%d", getRec.Code, strings.Count(body, `name="`+nativeui.ComposerDraftValueKey+`"`))
+	}
+	postForm := func(action, formBody string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, ActionPath+"?route=/m&action="+action, strings.NewReader(formBody))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		renderer.Actions().ServeHTTP(rec, req)
+		return rec
+	}
+	postJSON := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, ActionPath, strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		rec := httptest.NewRecorder()
+		renderer.Actions().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Toolbar action from gfw-form works when draft key matches.
+	if rec := postForm("archive", nativeui.ComposerDraftValueKey+"=alice"); rec.Code != http.StatusOK || delivered != "archive:alice" {
+		t.Fatalf("matching toolbar form POST failed: status=%d delivered=%q", rec.Code, delivered)
+	}
+	delivered = ""
+
+	mu.Lock()
+	key = "bob"
+	mu.Unlock()
+	if rec := postForm("archive", nativeui.ComposerDraftValueKey+"=alice"); rec.Code != http.StatusConflict || delivered != "" {
+		t.Fatalf("stale toolbar form POST succeeded: status=%d delivered=%q", rec.Code, delivered)
+	}
+	if rec := postForm("send", "body=secret&"+nativeui.ComposerDraftValueKey+"=alice"); rec.Code != http.StatusConflict || delivered != "" {
+		t.Fatalf("stale form POST succeeded: status=%d delivered=%q", rec.Code, delivered)
+	}
+	if rec := postForm("send", "body=secret"); rec.Code != http.StatusConflict || delivered != "" {
+		t.Fatalf("keyless form POST succeeded: status=%d delivered=%q", rec.Code, delivered)
+	}
+	if rec := postJSON(`{"route":"/m","action":"send","values":{"body":"secret"}}`); rec.Code != http.StatusConflict || delivered != "" {
+		t.Fatalf("keyless JSON POST succeeded: status=%d delivered=%q", rec.Code, delivered)
+	}
+	if rec := postJSON(`{"route":"/m","action":"send","values":{"body":"secret","` + nativeui.ComposerDraftValueKey + `":"alice"}}`); rec.Code != http.StatusConflict || delivered != "" {
+		t.Fatalf("stale JSON POST succeeded: status=%d delivered=%q", rec.Code, delivered)
+	}
+	if rec := postForm("send", "body=secret&"+nativeui.ComposerDraftValueKey+"=bob"); rec.Code != http.StatusOK || delivered != "bob:secret" {
+		t.Fatalf("matching form POST failed: status=%d delivered=%q", rec.Code, delivered)
+	}
+	delivered = ""
+	if rec := postJSON(`{"route":"/m","action":"send","values":{"body":"secret","` + nativeui.ComposerDraftValueKey + `":"bob"}}`); rec.Code != http.StatusOK || delivered != "bob:secret" {
+		t.Fatalf("matching JSON POST failed: status=%d delivered=%q", rec.Code, delivered)
+	}
+}

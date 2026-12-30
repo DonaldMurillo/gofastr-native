@@ -1532,7 +1532,7 @@ final class CheckpointEvents: @unchecked Sendable {
         let after = BlockOperation {}
         sequencer.prepare(after, kind: "checkpoint", instance: "editor")
         precondition(after.dependencies.isEmpty, "finished operations must not accumulate a dependency history")
-        for kind in ["respond", "file-result", "service-result"] {
+        for kind in ["respond", "file-result", "service-result", "open"] {
             let checkpoint = BlockOperation {}
             sequencer.prepare(checkpoint, kind: "checkpoint", instance: kind)
             let mutation = BlockOperation {}
@@ -1540,7 +1540,7 @@ final class CheckpointEvents: @unchecked Sendable {
             precondition(mutation.dependencies.contains { $0 === checkpoint })
             let next = BlockOperation {}
             sequencer.prepare(next, kind: "checkpoint", instance: kind)
-            precondition(!next.dependencies.contains { $0 === mutation }, "foreground mutation replies must not block newer buffers")
+            precondition(!next.dependencies.contains { $0 === mutation }, "long operations must not block newer buffers")
             let close = BlockOperation {}
             sequencer.prepare(close, kind: "close", instance: kind)
             precondition(close.dependencies.contains { $0 === next }, "close must not release ownership ahead of a submitted checkpoint")

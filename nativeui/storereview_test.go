@@ -220,7 +220,7 @@ func TestStoreReviewRequiresExplicitNonCommittingActionAndRefusesContinuations(t
 			} else if err == nil || err.Error() != tc.want {
 				t.Fatalf("Dispatch error = %v, want %q", err, tc.want)
 			}
-			if _, err := app.result(t.Context(), route, Result{Service: reviewReq}, nil, false); err == nil || err.Error() != "nativeui: store review requires an explicit action that preserves the screen and editor" {
+			if _, err := app.commandResult(t.Context(), route, Result{Service: reviewReq}, nil, false); err == nil || err.Error() != "nativeui: store review requires an explicit action that preserves the screen and editor" {
 				t.Fatalf("continuation store-review request was not refused: %v", err)
 			}
 		})

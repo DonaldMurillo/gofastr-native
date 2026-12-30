@@ -155,8 +155,8 @@ func TestFileImportSaveState(t *testing.T) {
 						t.Fatalf("import: %+v, calls=%d", reply, calls)
 					}
 					result.Kind = "complete"
-					if reply := f.send(result); reply.Error != nil {
-						t.Fatal(reply.Error)
+					if reply := f.send(result); reply.Error != nil || reply.Committed != request.Commit {
+						t.Fatalf("file completion lost its commit status: %+v", reply)
 					}
 				}
 				if filebridge.Check(issued.FileID) == nil || transfer != nil && transfer.BorrowMultiImport() != nil {

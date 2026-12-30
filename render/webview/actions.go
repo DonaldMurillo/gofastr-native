@@ -90,7 +90,7 @@ func (renderer *Renderer) serveAction(writer http.ResponseWriter, request *http.
 			normalizeFormValues(definition, input.Values)
 		}
 	}
-	response, err := renderer.screens.Dispatch(request.Context(), input.Route, input.Action, input.Values)
+	response, err := renderer.screens.Dispatch(nativeui.WithRequiredComposerDraftKey(request.Context()), input.Route, input.Action, input.Values)
 	// Legacy actions have no complete step to enforce the renderer contract.
 	if service := response.Service; err == nil && service != nil && service.Speech != nil && service.Speech.Policy == speech.RequireOnDevice {
 		err = &nativeui.ActionError{Code: "unsupported", Message: "WebView cannot enforce on-device speech."}

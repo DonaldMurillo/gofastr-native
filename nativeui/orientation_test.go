@@ -137,7 +137,7 @@ func TestOrientationRequiresAnExplicitNonCommittingAction(t *testing.T) {
 			if _, err := app.Dispatch(t.Context(), "/", "request", nil); err == nil {
 				t.Fatal("admitted an orientation request that could modify an editor")
 			}
-			if _, err := app.result(t.Context(), route, Result{Service: req}, nil, false); err == nil {
+			if _, err := app.commandResult(t.Context(), route, Result{Service: req}, nil, false); err == nil {
 				t.Fatal("admitted an orientation request from a continuation")
 			}
 		})

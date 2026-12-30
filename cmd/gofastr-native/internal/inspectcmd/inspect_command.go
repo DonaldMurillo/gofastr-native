@@ -142,6 +142,7 @@ func InspectProfiles() []InspectProfile {
 	}
 	profiles := []InspectProfile{
 		{Name: "uikit", Renderer: "uikit", Caps: uikit, Operations: map[string][]string{
+			string(nativeui.CapabilityNavigation):    {"deferred-open", "replace"},
 			string(nativeui.CapabilityAR):            {string(ar.Check)},
 			string(nativeui.CapabilityAudio):         {audio.SelectRoute},
 			string(nativeui.CapabilityClipboard):     clipAll[1:],
@@ -155,6 +156,7 @@ func InspectProfiles() []InspectProfile {
 			string(nativeui.CapabilityStoreReview):   {storereview.RequestReview},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
+			string(nativeui.CapabilityNavigation):        {"deferred-open", "replace"},
 			string(nativeui.CapabilityNotifications):     notifOps,
 			string(nativeui.CapabilityAudio):             {audio.ObserveRoute, audio.ObserveInterruptions, audio.SelectRoute},
 			string(nativeui.CapabilityCalendar):          {string(calendar.Edit)},

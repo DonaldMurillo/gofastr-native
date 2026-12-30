@@ -395,7 +395,7 @@ func traceEffects(reply Reply) []string {
 	if response := reply.Response; response != nil {
 		if response.Navigation != nil {
 			switch response.Navigation.Kind {
-			case "push", "sheet", "pop", "dismiss":
+			case "push", "sheet", "replace", "pop", "dismiss":
 				effects = append(effects, "navigation:"+response.Navigation.Kind)
 			default:
 				effects = append(effects, "navigation")

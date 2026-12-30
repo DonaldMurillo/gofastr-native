@@ -257,6 +257,8 @@ public class JSONObject extends LinkedHashMap<String, Object> {
     public String optString(String k, String fb) { Object v = get(k); return (v == null || v == NULL) ? fb : String.valueOf(v); }
     public boolean optBoolean(String k) { return optBoolean(k, false); }
     public boolean optBoolean(String k, boolean fb) { Object v = get(k); return v instanceof Boolean ? (Boolean) v : fb; }
+    public int optInt(String k, int fb) { Object v = get(k); return v instanceof Number ? ((Number) v).intValue() : fb; }
+    public long optLong(String k) { return optLong(k, 0); }
     public long optLong(String k, long fb) { Object v = get(k); return v instanceof Number ? ((Number) v).longValue() : fb; }
     public String getString(String k) {
         Object v = get(k);

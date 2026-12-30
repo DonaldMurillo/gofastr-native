@@ -201,7 +201,7 @@ func TestMediaPickRequiresExplicitNonCommittingActionAndRefusesContinuationAndDr
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.result(ctx, Route{Files: handlers}, Result{Files: &FileRequest{ID: "media", MediaPick: pickReq}}, nil, false); err == nil {
+	if _, err := app.commandResult(ctx, Route{Files: handlers}, Result{Files: &FileRequest{ID: "media", MediaPick: pickReq}}, nil, false); err == nil {
 		t.Fatal("app.result admitted MediaPick from non-explicit continuation")
 	}
 	for _, renderer := range []string{"android", "uikit"} {

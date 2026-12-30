@@ -305,7 +305,7 @@ func TestAudioRouteSelectionRequiresExplicitNonCommittingActionAndRefusesContinu
 			} else if err == nil || err.Error() != test.want {
 				t.Fatalf("Dispatch error = %v, want %q", err, test.want)
 			}
-			if _, err := app.result(t.Context(), route, Result{Service: routeReq}, nil, false); err == nil ||
+			if _, err := app.commandResult(t.Context(), route, Result{Service: routeReq}, nil, false); err == nil ||
 				err.Error() != "nativeui: audio route selection requires an explicit action that preserves the screen and editor" {
 				t.Fatalf("continuation audio route request was not refused: %v", err)
 			}

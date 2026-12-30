@@ -33,6 +33,7 @@ type runtimeAction struct {
 	serviceFailure             *ActionError
 	admittingService           bool
 	finished                   bool
+	commit                     bool
 	settled                    bool
 	unknown                    bool
 	effectIDs                  map[string]string
@@ -42,6 +43,10 @@ type runtimeAction struct {
 	fileID                     string
 	serviceID                  string
 	clipboardImageContinuation bool
+}
+
+func (record *runtimeAction) recordCommit(commit bool, status EffectStatus) {
+	record.commit = commit && status == EffectCompleted
 }
 
 func (record *runtimeAction) matchesContinuation(command Command, fingerprint string) bool {
@@ -217,6 +222,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		return reply
 	}
 	record := &runtimeAction{action: command.Action, actionValues: inputHash, values: actionValues, sourceAction: command.Action, inputValues: maps.Clone(values), effectIDs: make(map[string]string)}
+	record.commit = definition.Commit
 	omitSecureValues(session.screen, record.inputValues)
 	omitSecureViewValue(session.screen, command.Action, record.inputValues)
 	if command.FileDrop {
@@ -292,6 +298,10 @@ func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
 		return nil
 	}
 	return cloneService(request)
+}
+
+func (record *runtimeAction) confirmedWrite() bool {
+	return record.commit && record.failure == nil && !record.unknown
 }
 
 func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, command Command, reply Reply, reconcileAppend bool) Reply {
@@ -384,6 +394,7 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 	if record.resolves != "" && session.service != nil && session.service.id == record.resolves {
 		runtime.releaseService(session)
 	}
+	reply.Committed = record.confirmedWrite()
 	persistFailure := runtime.persist(ctx, session)
 	reply.Editor, reply.Error = runtime.editorState(session), record.failure
 	if record.serviceFailure != nil {
@@ -410,7 +421,7 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 			}
 		}
 	}
-	if record.response.Navigation != nil && (record.response.Navigation.Kind == "push" || record.response.Navigation.Kind == "sheet") {
+	if nav := record.response.Navigation; nav != nil && (nav.Kind == "push" || nav.Kind == "sheet" || nav.Kind == "replace") {
 		response.Screen = nil
 	}
 	adaptResponseForContract(session.contract, &response)

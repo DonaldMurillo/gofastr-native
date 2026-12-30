@@ -4,6 +4,8 @@ final class MobileTypedControl: UIStackView {
     private(set) var field: MobileField
     let isGroupedRow: Bool
     private var storedValue: String
+    private var menuField: MobileField?
+    private var menuValue: String?
     private var enabled = true
     private var currentChrome = MobileFormChrome(theme: nil)
     private let toggle = UISwitch()
@@ -31,6 +33,8 @@ final class MobileTypedControl: UIStackView {
         alignment = isPickerKind ? .fill : (groupedRow ? .center : .leading)
         spacing = 8
         if field.kind == "toggle" {
+            toggle.setContentHuggingPriority(.required, for: .horizontal)
+            toggle.setContentCompressionResistancePriority(.required, for: .horizontal)
             addArrangedSubview(toggle)
             toggle.addTarget(self, action: #selector(toggled), for: .valueChanged)
             toggle.accessibilityIdentifier = "native.field.\(field.key)"
@@ -312,7 +316,7 @@ final class MobileTypedControl: UIStackView {
             select.titleLabel?.numberOfLines = 0
             selectChevron.tintColor = available ? currentChrome.secondaryTextColor : .tertiaryLabel
 
-            if field.kind == "select" {
+            if field.kind == "select" && (menuField != field || menuValue != storedValue) {
                 var options = (field.options ?? []).map { option in
                     UIAction(title: option.label, attributes: option.disabled == true ? [.disabled] : [], state: option.value == storedValue ? .on : .off) { [weak self] _ in
                         guard let self, self.enabled, self.field.disabled != true, option.disabled != true else { return }
@@ -324,8 +328,12 @@ final class MobileTypedControl: UIStackView {
                     options.insert(UIAction(title: "None", state: storedValue.isEmpty ? .on : .off) { [weak self] _ in self?.cleared() }, at: 0)
                 }
                 select.menu = UIMenu(children: options)
-            } else {
+                menuField = field
+                menuValue = storedValue
+            } else if field.kind != "select" {
                 select.menu = nil
+                menuField = nil
+                menuValue = nil
             }
             select.accessibilityLabel = field.label + (field.required == true ? " (required)" : "")
             select.accessibilityValue = selected?.label ?? storedValue

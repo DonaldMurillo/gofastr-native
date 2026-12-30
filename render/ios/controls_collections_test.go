@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallery"
@@ -208,6 +209,90 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 func TestUIKitSecureSettlementAndNegotiatedPreflight(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, secureSettlementPreflightChecks)
+}
+
+func TestUIKitCommittedSubmissionTargets(t *testing.T) {
+	for _, mode := range []string{"targets", "view-failed", "view-replace", "legacy", "paste"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			runUIKitCatalystCommandChecks(t, formControlsRuntimeChecks, nil, mode)
+		})
+	}
+}
+
+type settlementDraftStore struct {
+	behavior.DraftStore
+	failNextPut bool
+}
+
+func (s *settlementDraftStore) Put(ctx context.Context, key string, snapshot behavior.Snapshot) error {
+	if s.failNextPut {
+		s.failNextPut = false
+		return errors.New("storage unavailable")
+	}
+	return s.DraftStore.Put(ctx, key, snapshot)
+}
+
+func TestUIKitRetainedDraftAfterCommittingService(t *testing.T) {
+	for _, outcome := range []string{"retained", "unsaved_changes", "draft"} {
+		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
+			checkRetainedDraftAfterService(t, outcome)
+		})
+	}
+}
+
+func checkRetainedDraftAfterService(t *testing.T, outcome string) {
+	store := &settlementDraftStore{DraftStore: mustVal(behavior.NewFileDraftStore(t.TempDir()))(t)}
+	writes, failed, blocked := 0, 0, 0
+	route := nativeui.Route{
+		Path: "/controls",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Item", Actions: []nativeui.Action{{ID: "start", Label: "Start"}},
+				Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "title", Label: "Title", Kind: "text", Value: "First"}}, Draft: &nativeui.Draft{Key: "item"}}}, nil
+		},
+		Actions: map[string]nativeui.Handle{"start": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "check", Commit: true, DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadInfo}}}, nil
+		}},
+		Services: map[string]nativeui.ServiceRespond{"check": func(context.Context, nativeui.Request, nativeui.ServiceResult) (nativeui.Result, error) {
+			writes++
+			store.failNextPut = outcome == "draft"
+			kind := "push"
+			if outcome == "unsaved_changes" {
+				kind = "replace"
+			}
+			return nativeui.Result{Navigation: &nativeui.Navigation{Kind: kind, Route: "/controls"}}, nil
+		}},
+	}
+	var source string
+	command := formControlsRuntimeCommand(t, route, nativeui.RuntimeOptions{Drafts: store}, func(cmd nativeui.Command, reply nativeui.Reply) {
+		if cmd.Kind == "open" && source != "" {
+			if outcome != "retained" || cmd.Retaining != source || cmd.Instance != "" || reply.Error == nil || reply.Error.Code != "conflict" || reply.Instance != "" {
+				t.Error("a push must not claim the source draft")
+			}
+			return
+		}
+		if cmd.Kind == "complete" && reply.Error != nil && reply.Error.Code == outcome {
+			if !reply.Committed || reply.Response == nil || reply.Response.Navigation != nil || reply.Editor == nil || !reply.Editor.Dirty || reply.Editor.Values["title"] != "Unsent" {
+				t.Errorf("lost write or draft on %s: %+v", outcome, reply)
+			}
+			blocked++
+			return
+		}
+		if reply.Error != nil {
+			t.Errorf("%s: %v", cmd.Kind, reply.Error)
+		}
+		if cmd.Kind == "open" {
+			source = reply.Instance
+		}
+		if cmd.Kind == "ack" && cmd.Instance == source && cmd.Receipt != nil && cmd.Receipt.Status == nativeui.EffectFailed {
+			failed++
+		}
+	})
+	runUIKitCatalystCommandChecks(t, formControlsRuntimeChecks, command, "retained", outcome)
+	if draft, found, err := store.Load(t.Context(), "item"); err != nil || !found || draft.Current["title"] != "Next" || writes != 1 || failed+blocked != 1 || (failed == 1) != (outcome == "retained") {
+		t.Fatalf("retained draft = %+v, found = %t, error = %v, writes = %d, failed receipts = %d, blocked = %d", draft, found, err, writes, failed, blocked)
+	}
 }
 
 func TestUIKitSuspensionBeforeStreamActionReply(t *testing.T) {
@@ -1657,6 +1742,408 @@ enum FormControlsRuntimeChecks {
         window.makeKeyAndVisible()
         wait("The app did not become active") { UIApplication.shared.applicationState == .active }
         window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    static func checkTargets(_ window: UIWindow, kind: String, retaining: Bool?) {
+        let lock = NSLock()
+        var writes: [String] = []
+        var receipts: [String] = []
+        var opens = 0
+        let succeeds = kind == "replace" && retaining == true
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: { wire in
+                let command = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+                switch command["kind"] as? String {
+                case "hello":
+                    let flag = retaining.map { #""retainingOpen":\#($0),"# } ?? ""
+                    return #"{"version":1,\#(flag)"connection":"c","contract":{"capabilities":{"navigation/v1":"available"},"operations":{"navigation/v1":["deferred-open","replace"]}}}"#
+                case "action":
+                    let values = command["values"] as! [String: String]
+                    let target = values["row"] ?? values["_gfw_composer_edit"] ?? ""
+                    lock.withLock { writes.append((command["action"] as! String) + ":" + target + ":" + (values["text"] ?? "")) }
+                case "complete":
+                    let id = command["requestId"] as! String
+                    return #"{"version":1,"revision":0,"committed":true,"effectIds":{"navigation":"\#(id)"},"response":{"version":1,"navigation":{"kind":"\#(kind)","route":"/result"}}}"#
+                case "open":
+                    expect(command["instance"] as? String == (kind == "replace" ? "source" : nil), "Incorrect replacement source")
+                    let retained = kind != "replace" && retaining == true
+                    expect(command["retaining"] as? String == (retained ? "source" : nil), "Incorrect retained source for \(kind)")
+                    lock.withLock { opens += 1 }
+                    if succeeds { return #"{"version":1,"instance":"result","screen":{"route":"/result","title":"Result"}}"# }
+                    return #"{"version":1,"error":{"code":"offline","message":"Offline."}}"#
+                case "ack":
+                    lock.withLock { receipts.append((command["receipt"] as! [String: String])["status"]!) }
+                default: break
+                }
+                return #"{"version":1}"#
+            }))
+        let hello = MobileHelloNegotiation(capabilities: ["navigation/v1":"available"], operations: ["navigation/v1":["deferred-open", "replace"]])
+        var connected = false
+        host.connect(hello) { connected = (try? $0.get().connection) == "c" }
+        wait("The host did not connect") { connected }
+        let reply = try! JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"source","screen":{"route":"/items","title":"Items","actions":[{"id":"pin","label":"Pin","commit":true}],
+            "list":{"rows":[{"id":"a","title":"A","destination":"","trailingActions":[{"id":"archive","label":"Archive"}]},
+                            {"id":"b","title":"B","destination":"","trailingActions":[{"id":"archive","label":"Archive"}]}]},
+            "composer":{"action":"send","valueKey":"text","multiline":\#(kind != "push")}}}
+            """#.utf8))
+        let source = NativeScreenController(reply.screen!, host: host, reply: reply)
+        let nav = UINavigationController(rootViewController: UIViewController())
+        window.rootViewController = nav
+        window.makeKeyAndVisible()
+        wait("The app did not become active") { UIApplication.shared.applicationState == .active }
+        nav.pushViewController(source, animated: false)
+        window.layoutIfNeeded()
+        let bar: MobileComposerBar = control(in: source.view)!
+        let send: UIButton = control(in: bar) { $0.accessibilityIdentifier == "native.composer.send" }!
+        func acknowledge(_ count: Int) {
+            wait("Missing \(kind) receipt for write \(count)") { lock.withLock { receipts.count == count } }
+            if kind == "replace" && count < 5 {
+                expect(lock.withLock { receipts.last == "cancelled" && opens == 0 }, "Replacement requested over an unrelated draft at write \(count)")
+                expect(source.presentedViewController == nil, "A blocked replacement presented a destination")
+            } else if succeeds {
+                expect(lock.withLock { receipts.last == "completed" && opens == 1 }, "A completed composer submission did not replace")
+                expect(nav.topViewController?.title == "Result" && nav.viewControllers.count == 2, "The replacement lost the parent")
+            } else {
+                expect(lock.withLock { receipts.last == "failed" }, "Incorrect failure receipt")
+                wait("Missing \(kind) failure for write \(count)") { source.presentedViewController?.isBeingPresented == false }
+                expect(source.presentedViewController?.title == "Saved, but couldn’t open", "Lost the write receipt")
+                source.dismiss(animated: false)
+                wait("The alert did not close") { source.presentedViewController == nil }
+                source.leaveSavedSourceIfClean()
+            }
+            if count < 5 {
+                expect(nav.topViewController === source && bar.currentSerializedText == "Draft", "Acknowledging \(kind) lost the draft")
+            }
+        }
+        func blocked(_ action: String, _ target: [String: String]) {
+            var repeated: Bool?
+            source.perform(action, extraValues: target) { repeated = $0 }
+            expect(repeated == false, "Repeated \(action) for \(target) after \(kind)")
+        }
+        bar.insertFromResult(MobileComposerInsert(text: "Draft", tokenLabel: nil, tint: nil))
+        source.perform("pin")
+        acknowledge(1)
+        bar.clearText()
+        bar.insertFromResult(MobileComposerInsert(text: "Draft", tokenLabel: nil, tint: nil))
+        blocked("pin", [:])
+        source.perform("archive", extraValues: ["row":"a"])
+        acknowledge(2)
+        blocked("archive", ["row":"a"])
+        source.perform("archive", extraValues: ["row":"b"])
+        acknowledge(3)
+        blocked("archive", ["row":"a"])
+        let edit = #"{"action":"send","valueKey":"text","multiline":\#(kind != "push"),"edit":{"id":"a","content":[{"text":"Draft"}]}}"#
+        bar.update(try! JSONDecoder().decode(MobileComposer.self, from: Data(edit.utf8)))
+        send.sendActions(for: .touchUpInside)
+        acknowledge(4)
+        expect(bar.editID == nil, "The submitted edit is still active")
+        blocked("send", ["text":"Draft", "_gfw_composer_edit":"a"])
+        send.sendActions(for: .touchUpInside)
+        acknowledge(5)
+        expect(bar.currentSerializedText.isEmpty && nav.topViewController !== source, "A clean source did not leave")
+        expect(lock.withLock { writes } == ["pin::","archive:a:","archive:b:","send:a:Draft","send::Draft"], "Wrong write targets")
+    }
+    static func checkViewInput(_ window: UIWindow, failed: Bool) {
+        let lock = NSLock()
+        let release = DispatchSemaphore(value: 0)
+        var opening = false
+        var actions: [String] = [], receipts: [String] = [], closed: [String] = []
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: { wire in
+                let command = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+                let first = lock.withLock { actions.count == 1 }
+                switch command["kind"] as? String {
+                case "action":
+                    let value = (command["values"] as? [String: String])?["value"] ?? ""
+                    lock.withLock { actions.append((command["action"] as! String) + ":" + value) }
+                case "complete":
+                    let kind = first && failed ? "push" : "replace"
+                    let id = command["requestId"] as! String
+                    return #"{"version":1,"revision":0,"committed":true,"effectIds":{"navigation":"\#(id)"},"response":{"version":1,"navigation":{"kind":"\#(kind)","route":"/result"}}}"#
+                case "open":
+                    if first {
+                        lock.withLock { opening = true }
+                        expect(release.wait(timeout: .now() + 5) == .success, "Destination was not released")
+                        if failed { return #"{"version":1,"error":{"code":"offline","message":"Offline."}}"# }
+                    }
+                    return #"{"version":1,"instance":"\#(first ? "stale" : "result")","screen":{"route":"/result","title":"Result"}}"#
+                case "ack":
+                    lock.withLock { receipts.append((command["receipt"] as! [String: String])["status"]!) }
+                case "close":
+                    lock.withLock { closed.append(command["instance"] as! String) }
+                default: break
+                }
+                return #"{"version":1}"#
+            }))
+        let reply = try! JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"source","screen":{"route":"/items","title":"Items","actions":[{"id":"pin","label":"Pin","commit":true}],
+             "view":{"kind":"stack","children":[
+               {"kind":"button","id":"pin-btn","label":"Pin","action":"pin"},
+               {"kind":"text-input","id":"note","label":"Note","action":"send","changeAction":"draft"}
+             ]}}}
+            """#.utf8))
+        let source = NativeScreenController(reply.screen!, host: host, reply: reply)
+        let nav = UINavigationController(rootViewController: UIViewController())
+        window.rootViewController = nav
+        window.makeKeyAndVisible()
+        wait("The app did not become active") { UIApplication.shared.applicationState == .active }
+        nav.pushViewController(source, animated: false)
+        let pinButton: UIButton = control(in: source.view) { $0.accessibilityIdentifier == "pin-btn" }!
+        let input: MobileViewTextInput = control(in: source.view)!
+        pinButton.sendActions(for: .primaryActionTriggered)
+        wait("The destination did not start opening") { lock.withLock { opening } }
+        input.field!.text = "Another note"
+        input.field!.sendActions(for: .editingChanged)
+        input.sendChange()
+        release.signal()
+        wait("The first navigation did not settle") { lock.withLock { !receipts.isEmpty } }
+        if failed {
+            wait("Missing saved alert") { source.presentedViewController?.isBeingPresented == false }
+            expect(source.presentedViewController?.title == "Saved, but couldn’t open", "Lost the write confirmation")
+            source.dismiss(animated: false)
+            wait("Alert dismissal did not finish") { source.presentedViewController == nil }
+            source.leaveSavedSourceIfClean()
+        }
+        expect(nav.topViewController === source && input.field?.text == "Another note" && input.dirty,
+               "A discarded change lost its input after \(failed ? "acknowledgement" : "replacement")")
+        wait("The unused screen was not retired") { lock.withLock { closed == (failed ? [] : ["stale"]) } }
+        expect(lock.withLock { receipts == [failed ? "failed" : "cancelled"] && actions == ["pin:"] }, "Replayed a queued action")
+        var repeated: Bool?
+        source.perform("pin") { repeated = $0 }
+        expect(repeated == false, "Typing in the view unlocked a saved toolbar action")
+        input.submit()
+        wait("The retained field could not submit") { lock.withLock { receipts.last == "completed" } }
+        expect(!input.dirty && nav.topViewController?.title == "Result", "A submitted view field blocked replacement")
+        expect(lock.withLock { actions == ["pin:", "send:Another note"] }, "Submitted a different value")
+        if !failed { checkComposerHeaderInput(window) }
+    }
+    static func checkComposerHeaderInput(_ window: UIWindow) {
+        let lock = NSLock()
+        let release = DispatchSemaphore(value: 0)
+        var actionStarted = false
+        var receipts: [String] = []
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: { wire in
+                let command = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+                switch command["kind"] as? String {
+                case "action":
+                    lock.withLock { actionStarted = true }
+                    expect(release.wait(timeout: .now() + 5) == .success, "Header action was not released")
+                case "complete":
+                    let id = command["requestId"] as! String
+                    return #"{"version":1,"revision":0,"committed":true,"effectIds":{"navigation":"\#(id)"},"response":{"version":1,"navigation":{"kind":"replace","route":"/result"}}}"#
+                case "ack":
+                    lock.withLock { receipts.append((command["receipt"] as! [String: String])["status"]!) }
+                default: break
+                }
+                return #"{"version":1}"#
+            }))
+        let reply = try! JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"source","screen":{"route":"/chat","title":"Chat","text":"Chat",
+             "actions":[{"id":"archive","label":"Archive","commit":true}],
+             "composer":{"action":"send","multiline":true,"header":{"kind":"text-input","id":"hdr-note","label":"Header","action":"hdr_send","changeAction":"hdr_draft"}}}}
+            """#.utf8))
+        let source = NativeScreenController(reply.screen!, host: host, reply: reply)
+        show(source, in: window)
+        let nav = source.navigationController!
+        let headerInput: MobileViewTextInput = control(in: source.view)!
+        source.perform("archive")
+        wait("Archive action did not start") { lock.withLock { actionStarted } }
+        headerInput.field!.text = "Header note"
+        headerInput.field!.sendActions(for: .editingChanged)
+        headerInput.sendChange()
+        release.signal()
+        wait("Header replacement did not settle") { lock.withLock { !receipts.isEmpty } }
+        expect(lock.withLock { receipts == ["cancelled"] } && nav.topViewController === source && headerInput.dirty && headerInput.field?.text == "Header note",
+               "Busy composer header dropped unsent text on replace")
+
+        // Pressing Return on a changeAction-only input must not mark already-sent text dirty.
+        let changeOnly = MobileViewTextInput(multiline: false)
+        let changeNode = try! JSONDecoder().decode(MobileViewNode.self, from: Data(#"{"kind":"text-input","id":"co","label":"Note","changeAction":"draft"}"#.utf8))
+        changeOnly.configure(changeNode, label: "Note")
+        var changedValues: [String] = []
+        changeOnly.onChange = { changedValues.append($0) }
+        changeOnly.field!.text = "abc"
+        changeOnly.field!.sendActions(for: .editingChanged)
+        changeOnly.sendChange()
+        expect(!changeOnly.dirty && changedValues == ["abc"], "Change-only input did not send")
+        changeOnly.submit()
+        expect(!changeOnly.dirty && changedValues == ["abc"], "Return on change-only input marked sent text dirty")
+    }
+    static func checkLegacyWithoutDraft(_ window: UIWindow) {
+        let model = try! JSONDecoder().decode(MobileScreen.self, from: Data(#"""
+            {"route":"/new","title":"Create","actions":[{"id":"save","label":"Save","commit":true}],
+             "form":{"fields":[{"key":"name","kind":"text","label":"Name","value":"First"}]}}
+            """#.utf8))
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in
+                #"{"version":1,"navigation":{"kind":"replace","route":"/item"},"screen":{"route":"/item","title":"Item"}}"#
+            }))
+        let source = NativeScreenController(model, host: host)
+        show(source, in: window)
+        let nav = source.navigationController!
+        let name: UITextField = control(in: source.view) { $0.accessibilityIdentifier == "native.field.name" }!
+        name.text = "Saved name"
+        name.sendActions(for: .editingChanged)
+        var accepted: Bool?
+        source.perform("save") { accepted = $0 }
+        wait("Legacy draftless save did not settle") { accepted != nil }
+        expect(accepted == true && nav.topViewController?.title == "Item" && nav.viewControllers.count == 1,
+               "Legacy form without draft could not replace after saving")
+    }
+    static func checkLegacy(_ window: UIWindow, kind: String, interruption: String) {
+        let key = "draft-" + UUID().uuidString
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let model = try! JSONDecoder().decode(MobileScreen.self, from: Data(#"""
+            {"route":"/new","title":"Create","actions":[{"id":"save","label":"Save","commit":true}],
+             "form":{"fields":[{"key":"name","kind":"text","label":"Name","value":"First"}],
+             "draft":{"key":"\#(key)","changed":"Changed","restored":"Restored","backLabel":"Leave","title":"Keep?",
+             "message":"Keep changes?","keepEditing":"Edit","keepDraft":"Keep","discard":"Discard"}}}
+            """#.utf8))
+        let release = DispatchSemaphore(value: 0)
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in
+                expect(release.wait(timeout: .now() + 5) == .success, "Dispatch was not released")
+                return #"{"version":1,"clearDraft":true,"navigation":{"kind":"\#(kind)","route":"/private"},"screen":{"route":"/private","title":"Private","protection":{"lockRoute":"/lock"}}}"#
+            }))
+        let source = NativeScreenController(model, host: host)
+        show(source, in: window)
+        let nav = source.navigationController!
+        let name: UITextField = control(in: source.view) { $0.accessibilityIdentifier == "native.field.name" }!
+        func type(_ value: String) { name.text = value; name.sendActions(for: .editingChanged) }
+        type("Sent")
+        var accepted: Bool?
+        source.perform("save") { accepted = $0 }
+        switch interruption {
+        case "resumed", "suspended":
+            host.active = false
+            host.foregroundGeneration += 1
+            host.active = interruption == "resumed"
+        case "covered": nav.pushViewController(UIViewController(), animated: false)
+        case "newer": type("Unsent")
+        case "shielded": host.privacyShielded = true
+        default: break
+        }
+        release.signal()
+        wait("Dispatch did not settle") { accepted != nil }
+        expect(accepted == true, "Lost the confirmed legacy write")
+        if interruption == "none" {
+            if kind == "sheet" {
+                wait("A current sheet did not open") { source.presentedViewController?.isBeingPresented == false }
+                expect((source.presentedViewController as? UINavigationController)?.topViewController?.title == "Private", "Missing sheet")
+                source.dismiss(animated: false)
+            } else {
+                expect(nav.topViewController?.title == "Private" && nav.viewControllers.count == (kind == "push" ? 2 : 1), "Missing current \(kind)")
+            }
+            return
+        }
+        expect(nav.viewControllers.first === source && nav.viewControllers.count == (interruption == "covered" ? 2 : 1)
+               && source.presentedViewController == nil, "Legacy \(kind) exposed a destination after \(interruption)")
+        if interruption == "newer" {
+            expect(name.text == "Unsent" && (UserDefaults.standard.dictionary(forKey: key)?["name"] as? String) == "Unsent",
+                   "A legacy success cleared a newer draft")
+            return
+        }
+        host.active = true
+        host.privacyShielded = false
+        if interruption == "covered" { nav.popViewController(animated: false) }
+        var repeated: Bool?
+        source.perform("save") { repeated = $0 }
+        expect(repeated == false, "A stale legacy \(kind) unlocked its confirmed write")
+    }
+    static func checkInterruptedPaste(_ window: UIWindow) {
+        let lock = NSLock()
+        var serviceStatuses: [String] = []
+        var providerReads = 0
+        let releaseFirst = DispatchSemaphore(value: 0)
+        var firstActionStarted = false
+        var actionRequestIDs: Set<String> = []
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/chat" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: { wire in
+                let req = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+                switch req["kind"] as? String {
+                case "action":
+                    let id = req["requestId"] as! String
+                    lock.withLock { actionRequestIDs.insert(id) }
+                    if req["action"] as? String == "paste" {
+                        lock.withLock { firstActionStarted = true }
+                        expect(releaseFirst.wait(timeout: .now() + 10) == .success, "Paste action was not released")
+                    }
+                    return #"{"version":1,"revision":0,"response":{"version":1}}"#
+                case "complete":
+                    let id = req["requestId"] as! String
+                    if lock.withLock({ actionRequestIDs.remove(id) != nil }) {
+                        return #"{"version":1,"revision":0,"serviceId":"svc-\#(id)","response":{"version":1,"service":{"id":"composer_paste_image","clipboard":{"operation":"read-files"}}}}"#
+                    }
+                    return #"{"version":1,"revision":0,"response":{"version":1}}"#
+                case "service-result":
+                    let status = (req["serviceResult"] as? [String: Any])?["status"] as? String ?? ""
+                    lock.withLock { serviceStatuses.append(status) }
+                    return #"{"version":1,"revision":0,"response":{"version":1}}"#
+                default:
+                    return #"{"version":1,"revision":0,"response":{"version":1}}"#
+                }
+            }))
+        let reply = try! JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"chat-paste","screen":{"route":"/chat","title":"Chat","text":"Chat",
+             "actions":[{"id":"other","label":"Other"}],
+             "composer":{"action":"send","multiline":true,"imagePaste":{"action":"paste"}}}}
+            """#.utf8))
+        let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
+        show(controller, in: window)
+        wait("Controller did not become ready for paste") { controller.canAcceptComposerImagePaste }
+        let bar: MobileComposerBar = control(in: controller.view)!
+        let input: ComposerTextView = control(in: bar) { $0.accessibilityIdentifier == "native.composer.input" }!
+        let pngData = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).pngData { $0.fill(CGRect(x: 0, y: 0, width: 16, height: 16)) }
+        let guardedProvider = NSItemProvider()
+        guardedProvider.registerDataRepresentation(forTypeIdentifier: MobileComposerImagePaste.imageType, visibility: .all) { done in
+            lock.withLock { providerReads += 1 }
+            done(pngData, nil)
+            return nil
+        }
+        input.paste(itemProviders: [guardedProvider])
+        wait("Paste action did not start") { lock.withLock { firstActionStarted } }
+        host.active = false
+        host.foreground.backgroundClipboard()
+        controller.suspendReads()
+        releaseFirst.signal()
+        wait("Interrupted paste did not cancel") { lock.withLock { serviceStatuses.count == 1 } }
+        expect(lock.withLock { serviceStatuses == ["cancelled"] && providerReads == 0 }, "Interrupted paste consumed provider")
+        host.active = true
+        controller.perform("other")
+        wait("Unrelated action did not settle") { lock.withLock { serviceStatuses.count == 2 } }
+        expect(lock.withLock { serviceStatuses == ["cancelled", "cancelled"] && providerReads == 0 }, "Interrupted paste leaked provider")
+    }
+    static func checkRetainedDraft(_ host: MobileHost, window: UIWindow) {
+        let controller = open(host)
+        show(controller, in: window)
+        let blocked = CommandLine.arguments[2] != "retained"
+        let title: UITextField = control(in: controller.view) { $0.accessibilityIdentifier == "native.field.title" }!
+        if blocked {
+            title.text = "Unsent"
+            title.sendActions(for: .editingChanged)
+        }
+        controller.perform("start")
+        if blocked {
+            wait("The service did not settle") { !controller.navigationBlocked }
+            expect(status(controller)?.hasPrefix("Action saved. ") == true, "Lost the commit when navigation was blocked")
+            expect(title.text == "Unsent" && controller.navigationItem.leftBarButtonItem != nil, "Lost the dirty editor")
+        } else {
+            wait("The conflicting editor was not refused") { controller.presentedViewController?.isBeingPresented == false }
+            expect(controller.presentedViewController?.title == "Saved, but couldn’t open", "Missing continuation commit")
+            controller.dismiss(animated: false)
+            wait("The alert did not close") { controller.presentedViewController == nil && !controller.navigationBlocked }
+        }
+        var repeated: Bool?
+        controller.perform("start") { repeated = $0 }
+        expect(repeated == false, "An unchanged submission could repeat the write")
+        title.text = "Next"
+        title.sendActions(for: .editingChanged)
+        var stored: Bool?
+        controller.checkpointForBackground { stored = $0 }
+        wait("The retained checkpoint did not settle") { stored != nil }
+        expect(stored == true, "The source lost its draft after the conflict")
     }
     static func checkRefusedForm(_ host: MobileHost, window: UIWindow) {
         let past = "Choose a time in the future."
@@ -1698,7 +2185,7 @@ enum FormControlsRuntimeChecks {
         expect((controller.presentedViewController as! UIAlertController).message == all, "The alert shows another text")
     }
     static func main() {
-        if ["stream", "dialog", "refused-form", "refused-list"].contains(CommandLine.arguments[1]) {
+        if ["stream", "dialog", "refused-form", "refused-list", "retained", "targets", "view-failed", "view-replace", "legacy", "paste"].contains(CommandLine.arguments[1]) {
             UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(StreamApplication.self))
         } else { run() }
     }
@@ -1707,6 +2194,34 @@ enum FormControlsRuntimeChecks {
         var failedOpens = 0
         var watches = 0
         let mode = CommandLine.arguments[1]
+        if mode.hasPrefix("view-"), let window {
+            UIView.setAnimationsEnabled(false)
+            checkViewInput(window, failed: mode == "view-failed")
+            return
+        }
+        if mode == "paste", let window {
+            UIView.setAnimationsEnabled(false)
+            checkInterruptedPaste(window)
+            return
+        }
+        if mode == "legacy", let window {
+            UIView.setAnimationsEnabled(false)
+            for kind in ["replace", "push", "sheet"] {
+                for interruption in ["resumed", "suspended", "shielded", "covered", "newer", "none"] {
+                    checkLegacy(window, kind: kind, interruption: interruption)
+                }
+            }
+            checkLegacyWithoutDraft(window)
+            return
+        }
+        if mode == "targets", let window {
+            UIView.setAnimationsEnabled(false)
+            for kind in ["push", "sheet", "replace"] {
+                checkTargets(window, kind: kind, retaining: kind == "sheet" ? false : nil)
+                checkTargets(window, kind: kind, retaining: true)
+            }
+            return
+        }
         let dialog = mode == "dialog"
         let refused = mode.hasPrefix("refused-")
         var dropActionReply = false
@@ -1722,11 +2237,16 @@ enum FormControlsRuntimeChecks {
             }))
         let capabilities = refused ? ["navigation/v1", "editor/v1", "presentation/v1"] : dialog ? ["view/v1", "navigation/v1", "editor/v1", "live/v1"] : window == nil ? ["number-field/v1", "navigation/v1", "editor/v1", "drafts/v1", "progress/v1", "live/v1", "open-url/v1"]
                                          : ["navigation/v1", "editor/v1", "files/v1"]
-        let negotiation = MobileHelloNegotiation(capabilities: Dictionary(uniqueKeysWithValues: capabilities.map { ($0, "available") }), operations: window == nil || dialog || refused ? [:] : ["files/v1": ["stream"]])
+        var negotiation = MobileHelloNegotiation(capabilities: Dictionary(uniqueKeysWithValues: capabilities.map { ($0, "available") }), operations: window == nil || dialog || refused ? [:] : ["files/v1": ["stream"]])
+        if mode == "retained" {
+            negotiation = MobileHelloNegotiation(capabilities: ["navigation/v1":"available", "editor/v1":"available", "drafts/v1":"available", "deviceinfo/v1":"available"],
+                                                operations: ["navigation/v1":["deferred-open", "replace"], "deviceinfo/v1":["info"]])
+        }
         var connected = false
         host.connect(negotiation) { connected = (try? $0.get().connection) != nil }
         wait("The runtime did not negotiate capabilities") { connected }
         if CommandLine.arguments[1] == "number" { checkNumber(host) }
+        else if let window, mode == "retained" { checkRetainedDraft(host, window: window) }
         else if let window, mode == "refused-form" { checkRefusedForm(host, window: window) }
         else if let window, refused { checkRefusedList(host, window: window) }
         else if let window, dialog { checkDialog(host, window: window) { pipe.withLock { watches } } }

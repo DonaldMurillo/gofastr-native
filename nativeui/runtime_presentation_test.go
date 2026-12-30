@@ -11,6 +11,12 @@ import (
 
 func TestPresentationCommandFlow(t *testing.T) {
 	runtime, connection, calls := presentationFixture(t)
+	choose := runtime.app.routes[0].Actions["choose"]
+	runtime.app.routes[0].Actions["choose"] = func(ctx context.Context, request Request) (Result, error) {
+		result, err := choose(ctx, request)
+		result.Presentation.Commit = true
+		return result, err
+	}
 	command := Command{Kind: "open", Connection: connection, Route: "/showcase"}
 	opened := presentationCommand(t, runtime, command)
 	command.Instance, command.Kind, command.Action, command.RequestID = opened.Instance, "action", "choose", "open-selection"
@@ -19,7 +25,7 @@ func TestPresentationCommandFlow(t *testing.T) {
 	}
 	command.Kind = "complete"
 	shown := presentationCommand(t, runtime, command)
-	if shown.Error != nil || shown.PresentationID == "" || shown.Response.Presentation == nil {
+	if shown.Error != nil || shown.Committed || shown.PresentationID == "" || shown.Response.Presentation == nil {
 		t.Fatalf("not presented: %+v", shown)
 	}
 	if replay := presentationCommand(t, runtime, command); replay.PresentationID != shown.PresentationID {
@@ -41,8 +47,10 @@ func TestPresentationCommandFlow(t *testing.T) {
 		t.Fatal("response executed twice")
 	}
 	command.Kind = "complete"
-	if reply := presentationCommand(t, runtime, command); reply.Error != nil {
-		t.Fatal(reply.Error)
+	for range 2 {
+		if reply := presentationCommand(t, runtime, command); reply.Error != nil || !reply.Committed || calls.Load() != 1 {
+			t.Fatalf("presentation completion lost its commit status: %+v", reply)
+		}
 	}
 	command.Kind, command.RequestID = "respond", "stale-response"
 	if reply := presentationCommand(t, runtime, command); reply.Error == nil {

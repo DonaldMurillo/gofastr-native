@@ -114,8 +114,12 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 			return Screen{}, definitionAt(route.Path, "actions", fmt.Errorf("nativeui: action %q requires a registered literal window route", action.ID))
 		}
 	}
-	if contract, ok := RendererContract(ctx); !ok || contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable {
+	contract, _ := RendererContract(ctx)
+	if contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable {
 		hideWindowActions(&screen)
+	}
+	if screen.Composer != nil {
+		screen.Composer.ImagePaste = screen.Composer.imagePasteFor(contract)
 	}
 	if screen.Progress != nil {
 		progress := *screen.Progress
