@@ -1735,16 +1735,7 @@ final class MobileViewTreeHost: UIView {
             wrapper.onCancelHold = { [weak self] in
                 self?.cancelHold(for: nodeKey) ?? false
             }
-            wrapper.configureTouchActions(tap: g.onTap, hold: g.onHold, multiTap: g.onMultiTap) { [weak self, weak m] action, vals, haptic, local in
-                if let self, let m, let motion = m.node.gestures?.motion, motion.axis == "x",
-                   let initID = motion.initialSnapId,
-                   let snap = motion.snapPoints?.first(where: { $0.id == initID }) {
-                    let initX = CGFloat(snap.x ?? 0)
-                    if abs(m.motionTX - initX) > 2 {
-                        self.settleMotion(m, motion: motion, x: initX, y: m.motionTY, snap: snap)
-                        return
-                    }
-                }
+            wrapper.configureTouchActions(tap: g.onTap, hold: g.onHold, multiTap: g.onMultiTap) { [weak self] action, vals, haptic, local in
                 if let haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
                 self?.runLocal(local)
                 if !action.isEmpty { self?.onAction?(action, vals) }
@@ -1994,9 +1985,25 @@ final class MobileViewTreeHost: UIView {
         wrapper.hasMotionRecognizer = false
         wrapper.offersMotionActions = false
         wrapper.onPressChanged = nil
+        wrapper.isMotionOpen = nil
+        wrapper.onCloseMotionTap = nil
         if let motion = gestures?.motion {
             wrapper.hasMotionRecognizer = true
             wrapper.offersMotionActions = motion.axis != "press" && !(motion.snapPoints ?? []).isEmpty
+            if motion.axis == "x", let initID = motion.initialSnapId {
+                wrapper.isMotionOpen = { [weak m] in
+                    guard let m, let snap = motion.snapPoints?.first(where: { $0.id == initID }) else { return false }
+                    return abs(m.motionTX - CGFloat(snap.x ?? 0)) > 2
+                }
+                wrapper.onCloseMotionTap = { [weak self, weak m] in
+                    guard let self, let m,
+                          let snap = motion.snapPoints?.first(where: { $0.id == initID }) else { return false }
+                    let initX = CGFloat(snap.x ?? 0)
+                    guard abs(m.motionTX - initX) > 2 else { return false }
+                    self.settleMotion(m, motion: motion, x: initX, y: m.motionTY, snap: snap)
+                    return true
+                }
+            }
             if isMount, let initID = motion.initialSnapId,
                let snap = motion.snapPoints?.first(where: { $0.id == initID }) {
                 m.motionTX = CGFloat(snap.x ?? 0)
@@ -4144,6 +4151,8 @@ private final class MobileInteractiveNodeView: UIView {
     /// A pan motion with snap points, which VoiceOver reaches through "Move to" actions.
     var offersMotionActions = false
     var onPressChanged: ((Bool) -> Void)?
+    var isMotionOpen: (() -> Bool)?
+    var onCloseMotionTap: (() -> Bool)?
     /// Go ignores actions from a disabled node, so touches and VoiceOver do not send them.
     var actionsDisabled = false
     var accessibilitySelectedState = false
@@ -4622,7 +4631,7 @@ private final class MobileInteractiveNodeView: UIView {
         if onPressChanged != nil {
             onPressChanged?(true)
         }
-        guard tapAction != nil || holdAction != nil || multiTapAction != nil,
+        guard tapAction != nil || holdAction != nil || multiTapAction != nil || isMotionOpen?() == true,
               shouldIgnoreTap?() != true,
               let firstTouch = touches.first else {
             super.touchesBegan(touches, with: event)
@@ -4645,7 +4654,7 @@ private final class MobileInteractiveNodeView: UIView {
         // Without OnMultiTap a finger that joins a touch neither restarts the hold nor moves the tap.
         if joining { return }
 
-        guard tapAction != nil || holdAction != nil else {
+        guard tapAction != nil || holdAction != nil || isMotionOpen?() == true else {
             return
         }
         let pt = firstTouch.location(in: self)
@@ -4717,6 +4726,9 @@ private final class MobileInteractiveNodeView: UIView {
                 }
                 dispatch?(multiTap.action, multiTap.values ?? [:], multiTap.haptic, multiTap.localMutation)
             }
+            return
+        }
+        if shouldFireTap, onCloseMotionTap?() == true {
             return
         }
         if shouldFireTap, let tap {

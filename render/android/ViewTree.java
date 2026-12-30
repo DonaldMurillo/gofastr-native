@@ -5725,6 +5725,12 @@ final class ViewTree {
                                 if (v.getParent() != null) {
                                     v.getParent().requestDisallowInterceptTouchEvent(true);
                                 }
+                            } else if (Math.hypot(dxPx, dyPx) >= touchSlopPx && !directional) {
+                                active = false;
+                                mounted.motionPressActive = false;
+                                cancelActiveHold(true);
+                                applyMotionTransformAndBindings(mounted, motion);
+                                return false;
                             }
                         }
                         if (dragging) {
