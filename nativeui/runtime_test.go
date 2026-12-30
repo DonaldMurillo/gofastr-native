@@ -691,6 +691,7 @@ func stringsOfSize(size int) string { return string(make([]byte, size)) }
 func TestRuntimeRequestInstanceMatchesOpenAndActions(t *testing.T) {
 	var renderInstances []string
 	var renderForAction []bool
+	var renderRefresh []bool
 	var actionInstances []string
 	var actionForAction []bool
 	app, err := New("/edit", Route{
@@ -698,6 +699,7 @@ func TestRuntimeRequestInstanceMatchesOpenAndActions(t *testing.T) {
 		Screen: func(_ context.Context, req Request) (Screen, error) {
 			renderInstances = append(renderInstances, req.Instance)
 			renderForAction = append(renderForAction, req.ForAction)
+			renderRefresh = append(renderRefresh, req.Refresh)
 			return Screen{
 				Title:   "Edit",
 				Actions: []Action{{ID: "save", Label: "Save", Commit: true}},
@@ -718,8 +720,8 @@ func TestRuntimeRequestInstanceMatchesOpenAndActions(t *testing.T) {
 	if _, err := app.Render(context.Background(), "/edit", nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(renderInstances) != 1 || renderInstances[0] != "" || renderForAction[0] {
-		t.Fatalf("stateless Render got Instance %q ForAction %v, want empty/false", renderInstances, renderForAction)
+	if len(renderInstances) != 1 || renderInstances[0] != "" || renderForAction[0] || renderRefresh[0] {
+		t.Fatalf("stateless Render got Instance %q ForAction %v Refresh %v, want empty/false/false", renderInstances, renderForAction, renderRefresh)
 	}
 	rt, err := NewRuntime(app, RuntimeOptions{})
 	if err != nil {
@@ -733,6 +735,9 @@ func TestRuntimeRequestInstanceMatchesOpenAndActions(t *testing.T) {
 	if open1.Error != nil || open1.Instance == "" {
 		t.Fatalf("open1 failed: %+v", open1.Error)
 	}
+	if media := rt.Handle(context.Background(), Command{Version: 1, Kind: "render-media", Connection: hello.Connection, Instance: open1.Instance}); media.Error != nil {
+		t.Fatalf("render-media failed: %+v", media.Error)
+	}
 	act1 := rt.Handle(context.Background(), Command{Version: 1, Kind: "action", Connection: hello.Connection, Instance: open1.Instance, RequestID: "r1", Action: "save", Values: map[string]string{"title": "A"}})
 	if act1.Error != nil {
 		t.Fatalf("act1 failed: %+v", act1.Error)
@@ -741,11 +746,14 @@ func TestRuntimeRequestInstanceMatchesOpenAndActions(t *testing.T) {
 	if open2.Error != nil || open2.Instance == "" || open2.Instance == open1.Instance {
 		t.Fatalf("open2 instance = %q, open1 = %q, err = %+v", open2.Instance, open1.Instance, open2.Error)
 	}
-	if len(renderInstances) != 4 || renderInstances[1] != open1.Instance || renderInstances[2] != open1.Instance || renderInstances[3] != open2.Instance {
-		t.Fatalf("renderInstances = %v, want [\"\" %s %s %s]", renderInstances, open1.Instance, open1.Instance, open2.Instance)
+	if len(renderInstances) != 5 || renderInstances[1] != open1.Instance || renderInstances[2] != open1.Instance || renderInstances[3] != open1.Instance || renderInstances[4] != open2.Instance {
+		t.Fatalf("renderInstances = %v, want [\"\" %s %s %s %s]", renderInstances, open1.Instance, open1.Instance, open1.Instance, open2.Instance)
 	}
-	if renderForAction[1] || !renderForAction[2] || renderForAction[3] {
-		t.Fatalf("renderForAction = %v, want [false false true false]", renderForAction)
+	if renderForAction[1] || renderForAction[2] || !renderForAction[3] || renderForAction[4] {
+		t.Fatalf("renderForAction = %v, want [false false false true false]", renderForAction)
+	}
+	if renderRefresh[1] || !renderRefresh[2] || renderRefresh[3] || renderRefresh[4] {
+		t.Fatalf("renderRefresh = %v, want [false false true false false]", renderRefresh)
 	}
 	if len(actionInstances) != 1 || actionInstances[0] != open1.Instance || actionForAction[0] {
 		t.Fatalf("actionInstances = %v ForAction = %v, want [%s] [false]", actionInstances, actionForAction, open1.Instance)

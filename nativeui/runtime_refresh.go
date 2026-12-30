@@ -19,7 +19,7 @@ func (runtime *Runtime) refreshScreen(ctx context.Context, session *runtimeSessi
 	// checkpointing its inputs, or taking ownership of its draft.
 	route, query := session.screen.Route, authorizedQuery(session.screen)
 	session.mu.Unlock()
-	screen, err := runtime.app.Render(ctx, route, query)
+	screen, err := runtime.app.Render(withRefreshRender(ctx), route, query)
 	session.mu.Lock()
 	if session.closed || session.screen.Route != route || !runtime.ownsDraft(session) {
 		reply.Error = commandFailure("stale", "This screen changed while it was refreshed.")

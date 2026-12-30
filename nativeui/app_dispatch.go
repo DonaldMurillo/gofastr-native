@@ -455,7 +455,7 @@ func (app *App) navigationScreen(ctx context.Context, route string, deferred boo
 		_, err := app.Resolve(route)
 		return nil, err
 	}
-	screen, err := app.Render(ctx, route, nil)
+	screen, err := app.Render(withInstance(ctx, ""), route, nil)
 	return &screen, err
 }
 

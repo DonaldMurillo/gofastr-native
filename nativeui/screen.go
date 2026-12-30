@@ -478,6 +478,10 @@ type Request struct {
 	// validating an action or continuation rather than opening or refreshing
 	// a screen.
 	ForAction bool
+	// Refresh reports that the screen render is refreshing an already-open
+	// runtime instance (such as render-media, render-screen, refresh-view,
+	// viewport, or live watch) rather than performing the initial open.
+	Refresh bool
 }
 
 // Navigation requests push, sheet, replace, pop or dismiss. Replace opens a
