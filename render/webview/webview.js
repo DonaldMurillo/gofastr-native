@@ -379,8 +379,10 @@
     root.dataset.gfwInstance = reply.instance;
     root.dataset.gfwContract = JSON.stringify(hello.contract);
     root.dataset.gfwCapabilities = JSON.stringify({ ...capabilities(), ...hello.contract?.capabilities });
-    if (Array.isArray(reply.screen?.actions)) {
-      state.config.commitActions = reply.screen.actions.filter(a => a && a.commit).map(a => a.id);
+    if (reply.screen) {
+      state.config.commitActions = Array.isArray(reply.screen.actions)
+        ? reply.screen.actions.filter(a => a && a.commit).map(a => a.id)
+        : [];
     }
     showImages(root, state, reply.screen?.images || []);
     showAttachments(root, state, reply.screen?.attachments || []);
@@ -627,6 +629,9 @@
           state.config.scrollTo = screen.scrollTo;
           state.config.loadEarlier = screen.loadEarlier;
           state.config.components = screen.components || [];
+          state.config.commitActions = Array.isArray(screen.actions)
+            ? screen.actions.filter(a => a && a.commit).map(a => a.id)
+            : [];
           state.screenShell = screenShell(screen);
           state.dataVersion = screen.live?.version || reply.dataVersion || '';
           state.revision = reply.revision || 0;
@@ -700,6 +705,11 @@
     }
   };
 
+  const isCommitAction = (state, action) => Boolean(
+    state.config.commitActions?.includes(action) ||
+    (state.config.composer && !state.config.composer.disabled && state.config.composer.action === action)
+  );
+
   const dispatchComponentAction = async (root, state, action, currentComponent) => {
     if (!action || modalOpen() || state.busy || state.leaving || historyBarrier?.pending || state.queryPending || state.uncertain || state.composing.size) return;
     const route = state.config.routes.find((item) => components.matchRoutePath(item.path,
@@ -716,7 +726,7 @@
     try {
       await state.ready;
       if (!current(state) || !root.isConnected || !currentComponent()) return;
-      if (state.config.commitActions?.includes(action) && typeof state.rendering?.flush === 'function') {
+      if (isCommitAction(state, action) && typeof state.rendering?.flush === 'function') {
         const flushed = await state.rendering.flush();
         if (!current(state) || !root.isConnected || !currentComponent()) return;
         if (!flushed) {
@@ -4128,7 +4138,7 @@
     try {
       await state.ready;
       if (!current(state) || !root.isConnected) return;
-      if (!rowButton && !reorderButton && state.config.commitActions?.includes(action) && typeof state.rendering?.flush === 'function') {
+      if (!rowButton && !reorderButton && isCommitAction(state, action) && typeof state.rendering?.flush === 'function') {
         const flushed = await state.rendering.flush();
         if (!current(state) || !root.isConnected) return;
         if (!flushed) {

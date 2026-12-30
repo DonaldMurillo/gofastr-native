@@ -2274,7 +2274,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             JSONObject a = actions.optJSONObject(i);
             if (a != null && action.equals(a.optString("id")) && a.optBoolean("commit", false)) return true;
         }
-        return false;
+        JSONObject composer = f.screen.optJSONObject("composer");
+        return composer != null && !composer.optBoolean("disabled", false) && action.equals(composer.optString("action"));
     }
     private void flushFrameComponents(Frame f, int pass, Consumer<Boolean> done) {
         final int maxPasses = 4;
