@@ -12,7 +12,17 @@ import (
 )
 
 type actionRequestKey struct{}
+type actionRenderKey struct{}
 type requireComposerDraftKey struct{}
+
+func withActionRender(ctx context.Context) context.Context {
+	return context.WithValue(ctx, actionRenderKey{}, true)
+}
+
+func forActionFrom(ctx context.Context) bool {
+	ok, _ := ctx.Value(actionRenderKey{}).(bool)
+	return ok
+}
 
 // WithRequiredComposerDraftKey marks a stateless Dispatch context so Go
 // refuses submissions for a keyed composer unless ComposerDraftValueKey matches.
@@ -171,7 +181,7 @@ func (app *App) actionRequest(ctx context.Context, destination, action string, v
 	if previous != nil {
 		query = authorizedQuery(*previous)
 	}
-	screen, err := app.Render(ctx, destination, query)
+	screen, err := app.Render(withActionRender(ctx), destination, query)
 	if err != nil {
 		return Screen{}, Request{}, err
 	}

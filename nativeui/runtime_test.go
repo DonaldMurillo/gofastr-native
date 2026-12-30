@@ -690,11 +690,14 @@ func stringsOfSize(size int) string { return string(make([]byte, size)) }
 
 func TestRuntimeRequestInstanceMatchesOpenAndActions(t *testing.T) {
 	var renderInstances []string
+	var renderForAction []bool
 	var actionInstances []string
+	var actionForAction []bool
 	app, err := New("/edit", Route{
 		Path: "/edit",
 		Screen: func(_ context.Context, req Request) (Screen, error) {
 			renderInstances = append(renderInstances, req.Instance)
+			renderForAction = append(renderForAction, req.ForAction)
 			return Screen{
 				Title:   "Edit",
 				Actions: []Action{{ID: "save", Label: "Save", Commit: true}},
@@ -704,6 +707,7 @@ func TestRuntimeRequestInstanceMatchesOpenAndActions(t *testing.T) {
 		Actions: map[string]Handle{
 			"save": func(_ context.Context, req Request) (Result, error) {
 				actionInstances = append(actionInstances, req.Instance)
+				actionForAction = append(actionForAction, req.ForAction)
 				return Result{}, nil
 			},
 		},
@@ -714,8 +718,8 @@ func TestRuntimeRequestInstanceMatchesOpenAndActions(t *testing.T) {
 	if _, err := app.Render(context.Background(), "/edit", nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(renderInstances) != 1 || renderInstances[0] != "" {
-		t.Fatalf("stateless Render got Instance %q, want empty", renderInstances)
+	if len(renderInstances) != 1 || renderInstances[0] != "" || renderForAction[0] {
+		t.Fatalf("stateless Render got Instance %q ForAction %v, want empty/false", renderInstances, renderForAction)
 	}
 	rt, err := NewRuntime(app, RuntimeOptions{})
 	if err != nil {
@@ -740,7 +744,10 @@ func TestRuntimeRequestInstanceMatchesOpenAndActions(t *testing.T) {
 	if len(renderInstances) != 4 || renderInstances[1] != open1.Instance || renderInstances[2] != open1.Instance || renderInstances[3] != open2.Instance {
 		t.Fatalf("renderInstances = %v, want [\"\" %s %s %s]", renderInstances, open1.Instance, open1.Instance, open2.Instance)
 	}
-	if len(actionInstances) != 1 || actionInstances[0] != open1.Instance {
-		t.Fatalf("actionInstances = %v, want [%s]", actionInstances, open1.Instance)
+	if renderForAction[1] || !renderForAction[2] || renderForAction[3] {
+		t.Fatalf("renderForAction = %v, want [false false true false]", renderForAction)
+	}
+	if len(actionInstances) != 1 || actionInstances[0] != open1.Instance || actionForAction[0] {
+		t.Fatalf("actionInstances = %v ForAction = %v, want [%s] [false]", actionInstances, actionForAction, open1.Instance)
 	}
 }
