@@ -39,12 +39,13 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         } else { metadata = nil }
         super.init(nibName: nil, bundle: nil)
         delegate = self
+        let chrome = screen.theme.map { MobileFormChrome(theme: $0) }
         let symbols = ["notes": "note.text", "files": "folder", "file": "folder", "settings": "gearshape", "refresh": "arrow.clockwise", "device": "iphone", "build": "shippingbox", "list": "list.bullet", "info": "info.circle", "compose": "square.and.pencil", "share": "square.and.arrow.up"]
         navigations = tabModels.map { tab in
             let placeholder = UIViewController()
             placeholder.title = tab.label
             placeholder.navigationItem.largeTitleDisplayMode = .always
-            placeholder.view.backgroundColor = .systemBackground
+            placeholder.view.backgroundColor = chrome?.canvas ?? .systemBackground
             let navigation = tab.hideBarOnPush == true
                 ? RootOnlyTabNavigationController(rootViewController: placeholder)
                 : UINavigationController(rootViewController: placeholder)
@@ -60,8 +61,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         viewControllers = navigations
         customizableViewControllers = []
         selectedIndex = tabModels.firstIndex { $0.id == screen.activeTab } ?? 0
-        if let theme = screen.theme {
-            let chrome = MobileFormChrome(theme: theme)
+        if let chrome {
             MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: self)
             if let accent = chrome.accentColor {
                 tabBar.tintColor = accent

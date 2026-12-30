@@ -380,8 +380,13 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 		}
 	}
 	if screen.Form != nil {
-		controls = append(controls, images, attachments)
-		controls = append(controls, componentMarkup(screen.Components, slottedComponents))
+		components := componentMarkup(screen.Components, slottedComponents)
+		if screen.Form.ComponentsFirst {
+			controls = append([]render.HTML{components}, controls...)
+			controls = append(controls, images, attachments)
+		} else {
+			controls = append(controls, images, attachments, components)
+		}
 		if len(details) != 0 {
 			heading := screen.Form.DetailsTitle
 			if heading == "" {

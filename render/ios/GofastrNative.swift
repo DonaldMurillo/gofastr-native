@@ -50,6 +50,7 @@ struct MobileForm: Decodable {
     var draft: MobileDraft?
     let style: String?
     let detailsTitle: String?
+    let componentsFirst: Bool?
 }
 
 struct MobileComposerDictation: Decodable, Equatable {
@@ -865,11 +866,97 @@ final class MobileHost {
     }
 }
 
+private struct MobileLaunchTheme: Codable {
+    let appearance: String?
+    let backgroundHex: String?
+    let accentHex: String?
+
+    init?(theme: MobileScreenTheme?) {
+        guard let theme else { return nil }
+        appearance = theme.appearance
+        backgroundHex = theme.background?.solidHex
+        accentHex = theme.accentHex
+        if (appearance ?? "").isEmpty && (backgroundHex ?? "").isEmpty && (accentHex ?? "").isEmpty {
+            return nil
+        }
+    }
+
+    var screenTheme: MobileScreenTheme {
+        MobileScreenTheme(
+            appearance: appearance,
+            background: backgroundHex.map { MobileViewFill(solidHex: $0, gradient: nil) },
+            accentHex: accentHex,
+            fullBleed: nil,
+            sheetStyle: nil
+        )
+    }
+}
+
+private final class MobileLaunchViewController: UIViewController {
+    private let titleLabel = UILabel()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+
+    init(theme: MobileScreenTheme?) {
+        super.init(nibName: nil, bundle: nil)
+        let name = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? ""
+        titleLabel.text = name
+        titleLabel.font = UIFont.systemFont(ofSize: 22, weight: .bold)
+        titleLabel.textAlignment = .center
+        titleLabel.numberOfLines = 2
+        titleLabel.isHidden = name.isEmpty
+        titleLabel.accessibilityTraits = .header
+
+        spinner.hidesWhenStopped = true
+        spinner.accessibilityLabel = "Loading"
+
+        let stack = UIStackView(arrangedSubviews: [titleLabel, spinner])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        view.accessibilityIdentifier = "native.launch"
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24)
+        ])
+        apply(theme: theme)
+        spinner.startAnimating()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func apply(theme: MobileScreenTheme?, window: UIWindow? = nil) {
+        let chrome = MobileFormChrome(theme: theme)
+        view.backgroundColor = chrome.canvas ?? .systemBackground
+        titleLabel.textColor = chrome.textColor
+        spinner.color = chrome.accentColor ?? chrome.secondaryTextColor
+        MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: self)
+        MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: navigationController)
+        if let window {
+            MobileFormChrome.applyWindowInterfaceStyle(chrome.interfaceStyle, to: window)
+            if let accent = chrome.accentColor {
+                window.tintColor = accent
+            }
+        }
+    }
+
+    func stopLoading() {
+        spinner.stopAnimating()
+    }
+}
+
 public final class GofastrNativeRenderer {
     private let host: MobileHost
     // Strong: the window outlives a scene that iOS disconnects and later
     // reconnects, so the Go backend starts once per process.
     private var window: UIWindow?
+    private var restoringTabs: MobileTabController?
     private var startQueued = false
     // Written and read only on host.queue, after the queued start.
     private final class StartOutcome { var error: Error? }
@@ -916,18 +1003,40 @@ public final class GofastrNativeRenderer {
         makeWindow(MobileNativeWindow(frame: UIScreen.main.bounds))
     }
 
+    private func launchThemeKey() -> String {
+        "gofastr.native.launch-theme.v1." + host.backend.root()
+    }
+
+    private func loadLaunchTheme() -> MobileScreenTheme? {
+        guard let data = UserDefaults.standard.data(forKey: launchThemeKey()), data.count <= 4096,
+              let cached = try? JSONDecoder().decode(MobileLaunchTheme.self, from: data) else { return nil }
+        return cached.screenTheme
+    }
+
+    private func saveLaunchTheme(_ theme: MobileScreenTheme?) {
+        guard let cached = MobileLaunchTheme(theme: theme),
+              let data = try? JSONEncoder().encode(cached), data.count <= 4096 else { return }
+        UserDefaults.standard.set(data, forKey: launchThemeKey())
+    }
+
+    private func installRootController(_ controller: UIViewController, in window: UIWindow) {
+        if !UIAccessibility.isReduceMotionEnabled && window.windowScene != nil {
+            UIView.transition(with: window, duration: 0.16, options: [.transitionCrossDissolve, .allowAnimatedContent]) {
+                window.rootViewController = controller
+            }
+        } else {
+            window.rootViewController = controller
+        }
+    }
+
     private func makeWindow(_ window: UIWindow) -> UIWindow {
         window.tintColor = MobileAppearance.accent
         self.window = window
-        let launch = UIViewController()
-        launch.view.backgroundColor = .systemBackground
-        let spinner = UIActivityIndicatorView(style: .large)
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-        launch.view.addSubview(spinner)
-        NSLayoutConstraint.activate([spinner.centerXAnchor.constraint(equalTo: launch.view.centerXAnchor), spinner.centerYAnchor.constraint(equalTo: launch.view.centerYAnchor)])
-        spinner.startAnimating()
+        let launch = MobileLaunchViewController(theme: loadLaunchTheme())
         let navigation = UINavigationController(rootViewController: launch)
         navigation.navigationBar.prefersLargeTitles = true
+        navigation.setNavigationBarHidden(true, animated: false)
+        launch.apply(theme: loadLaunchTheme(), window: window)
         window.rootViewController = navigation
         window.makeKeyAndVisible()
         MobileNotificationRouter.shared.flush()
@@ -938,33 +1047,58 @@ public final class GofastrNativeRenderer {
             if let error = outcome.error { throw error }
             return try host.backend.render(host.backend.root(), "{}")
         }) { result in
-            spinner.stopAnimating()
+            guard !self.stopped else { launch.stopLoading(); return }
             switch result {
             case .success(let response):
-                guard let screen = response.screen else { launch.showFailure(MobileHost.failure(nil)); return }
+                guard let screen = response.screen else { launch.stopLoading(); launch.showFailure(MobileHost.failure(nil)); return }
+                if let theme = screen.theme {
+                    self.saveLaunchTheme(theme)
+                    launch.apply(theme: theme, window: window)
+                }
                 if host.backend.command == nil {
+                    launch.stopLoading()
+                    navigation.setNavigationBarHidden(false, animated: false)
                     navigation.setViewControllers([NativeScreenController(screen, host: host)], animated: false)
                 } else {
                     host.connect { result in
-                        guard !self.stopped else { host.closeAppEvents(); return }
-                        guard case .success(let hello) = result, hello.error == nil else { launch.showFailure(MobileHost.failure(nil)); return }
+                        guard !self.stopped else { launch.stopLoading(); host.closeAppEvents(); return }
+                        guard case .success(let hello) = result, hello.error == nil else { launch.stopLoading(); launch.showFailure(MobileHost.failure(nil)); return }
                         MobileNotificationRouter.shared.flushReplies()
                         host.publishVisibility(UIApplication.shared.applicationState != .background)
                         host.open(host.backend.root()) { result in
-                            guard case .success(let reply) = result, reply.error == nil, let model = reply.screen else { launch.showFailure(MobileHost.failure(nil)); return }
+                            guard !self.stopped else { launch.stopLoading(); return }
+                            guard case .success(let reply) = result, reply.error == nil, let model = reply.screen else { launch.stopLoading(); launch.showFailure(MobileHost.failure(nil)); return }
+                            if let theme = model.theme {
+                                self.saveLaunchTheme(theme)
+                                launch.apply(theme: theme, window: window)
+                            }
                             if model.tabs?.isEmpty == false {
                                 let tabs = MobileTabController(screen: model, host: host, reply: reply)
-                                window.rootViewController = tabs
-                                tabs.ready = { [weak self = self] in self?.finishStartup() }
+                                self.restoringTabs = tabs
+                                tabs.ready = { [weak self = self, weak window = window, weak tabs = tabs] in
+                                    guard let self, let window, let tabs else { return }
+                                    guard !self.stopped, self.restoringTabs === tabs else {
+                                        tabs.retainedScreens.forEach { $0.closeSession() }
+                                        return
+                                    }
+                                    self.restoringTabs = nil
+                                    launch.stopLoading()
+                                    self.installRootController(tabs, in: window)
+                                    self.finishStartup()
+                                }
                                 tabs.restore()
                             } else {
+                                launch.stopLoading()
+                                navigation.setNavigationBarHidden(false, animated: false)
                                 navigation.setViewControllers([NativeScreenController(model, host: host, reply: reply)], animated: false)
                                 self.finishStartup()
                             }
                         }
                     }
                 }
-            case .failure(let error): launch.showFailure(error)
+            case .failure(let error):
+                launch.stopLoading()
+                launch.showFailure(error)
             }
         }
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -1085,7 +1219,7 @@ public final class GofastrNativeRenderer {
         guard !privacyLockPending, retainedScreens.contains(where: { $0.protectionReturnRoute != nil }) else { return }
         privacyLockPending = true
         host.privacyShielded = true
-        if let tabs = window?.rootViewController as? MobileTabController {
+        if let tabs = (window?.rootViewController as? MobileTabController) ?? restoringTabs {
             tabs.retireProtectedScreens()
         } else if let navigation = window?.rootViewController as? UINavigationController {
             let retained = navigation.viewControllers.filter { controller in
@@ -1115,6 +1249,7 @@ public final class GofastrNativeRenderer {
 
     private var retainedScreens: [NativeScreenController] {
         if let tabs = window?.rootViewController as? MobileTabController { return tabs.retainedScreens }
+        if let tabs = restoringTabs { return tabs.retainedScreens }
         return (window?.rootViewController as? UINavigationController)?.viewControllers.compactMap { $0 as? NativeScreenController } ?? []
     }
 
@@ -1204,6 +1339,10 @@ public final class GofastrNativeRenderer {
         host.active = false
         host.foregroundGeneration += 1
         retainedScreens.forEach { $0.suspendReads() }
+        if let tabs = restoringTabs {
+            restoringTabs = nil
+            tabs.retainedScreens.forEach { $0.closeSession() }
+        }
         expireCheckpoints()
         host.foreground.cancel()
         pendingStartupRoute = nil
@@ -3518,7 +3657,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         secureStore.register(fields: form.fields)
         groupedCards.removeAll()
         let document = form.style == "document"
+        let componentsFirst = form.componentsFirst == true
         let chrome = MobileFormChrome(theme: screen.theme)
+        if componentsFirst {
+            addImages(to: stack)
+        }
         let primaryFields = form.fields.filter { !document || $0.style != "detail" }
         var index = 0
         while index < primaryFields.count {
@@ -3540,7 +3683,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 index += 1
             }
         }
-        addImages(to: stack)
+        if !componentsFirst {
+            addImages(to: stack)
+        }
         let details = form.fields.filter { $0.style == "detail" }
         if document && !details.isEmpty {
             let group = MobileDisclosureGroup(form.detailsTitle ?? "Details", identifier: "native.document.details")
@@ -5061,86 +5206,108 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                                 foregroundGeneration: actionGeneration, committing: commits,
                                 imagePasteToken: composerImagePasteToken)
         setBusy(true)
-        let (submitted, numbers) = formSubmission(locale: numberLocale)
-        let settlementNumbers = host.supportsDraftNumbers || commits ? numbers : [:]
-        let secureSnapshot = secureStore.snapshotForAction()
-        let submissionValues = secureStore.actionValues(merging: submitted, snapshot: secureSnapshot)
-        if instance != nil {
-            pendingCheckpoint?.cancel()
-            let request = UUID().uuidString
-            MobileComponentExtensions.lastActionID = request
-            let fileGeneration = host.filePresentationGeneration
-            let clipboardGeneration = host.foreground.clipboardGeneration
-            send("action", extra: ["requestId": request, "action": action, "values": submissionValues], numbers: numbers) { [weak self] result in
-                guard let self else { completion?(false); return }
-                guard case .success(let reply) = result else {
+        let originInstance = instance
+        let dispatchSubmission = { [weak self] in
+            guard let self else { completion?(false); return }
+            let (submitted, numbers) = self.formSubmission(locale: numberLocale)
+            let settlementNumbers = self.host.supportsDraftNumbers || commits ? numbers : [:]
+            let secureSnapshot = self.secureStore.snapshotForAction()
+            let submissionValues = self.secureStore.actionValues(merging: submitted, snapshot: secureSnapshot)
+            if self.instance != nil {
+                self.pendingCheckpoint?.cancel()
+                let request = UUID().uuidString
+                MobileComponentExtensions.lastActionID = request
+                let fileGeneration = self.host.filePresentationGeneration
+                let clipboardGeneration = self.host.foreground.clipboardGeneration
+                self.send("action", extra: ["requestId": request, "action": action, "values": submissionValues], numbers: numbers) { [weak self] result in
+                    guard let self else { completion?(false); return }
+                    guard case .success(let reply) = result else {
+                        self.complete(request, clipboardGeneration: clipboardGeneration, actionGeneration: actionGeneration,
+                                      completion: completion, secureSnapshot: secureSnapshot, numbers: settlementNumbers, fileGeneration: fileGeneration)
+                        return
+                    }
+                    if let error = reply.error, reply.response == nil {
+                        self.editor = reply.editor ?? self.editor
+                        self.setBusy(false)
+                        self.actionValues = [:]
+                        self.report(error, editor: reply.editor)
+                        if !numbers.isEmpty { self.checkpointEditor { _ in } }
+                        completion?(false)
+                        return
+                    }
+                    if reply.acceptsSecureSubmission {
+                        self.clearAcceptedSecureFields(secureSnapshot)
+                    }
                     self.complete(request, clipboardGeneration: clipboardGeneration, actionGeneration: actionGeneration,
-                                  completion: completion, secureSnapshot: secureSnapshot, numbers: settlementNumbers, fileGeneration: fileGeneration)
-                    return
+                                  completion: completion, numbers: reply.editor?.pending == true ? numbers : settlementNumbers, fileGeneration: fileGeneration)
                 }
-                if let error = reply.error, reply.response == nil {
-                    self.editor = reply.editor ?? self.editor
-                    self.setBusy(false)
+                return
+            }
+            var legacyValues = submissionValues
+            if let draftKey = self.screen.composer?.draftKey, !draftKey.isEmpty {
+                legacyValues["_gfw_composer_draft"] = draftKey
+            }
+            self.host.dispatch(self.screen.route, action: action, values: legacyValues) { [weak self] result in
+                guard let self else { completion?(false); return }
+                self.setBusy(false)
+                self.actionValues = [:]
+                switch result {
+                case .success(let response):
+                    completion?(true)
+                    self.clearAcceptedSecureFields(secureSnapshot)
+                    self.apply(response, actionGeneration: actionGeneration)
+                    if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
+                        self.host.mutationRevision += 1
+                        if response.share == nil, response.screen == nil,
+                           !self.queuedViewActions.isEmpty, self.screen.view != nil, self.screen.form == nil,
+                           !self.navigationBlocked, !self.listLoading, self.presentedViewController == nil {
+                            let next = self.queuedViewActions.removeFirst()
+                            self.performQueued(next)
+                            return
+                        }
+                        self.discardQueuedViewActions()
+                        if self.screen.view != nil { self.refreshViewTree() }
+                        else if self.screen.list != nil { self.refresh() }
+                        else if self.screen.table != nil { self.refreshTable() }
+                        else if self.screen.richText != nil { self.refreshRichText() }
+                        else if self.screen.progress != nil { self.refreshProgress() }
+                        else if self.componentViews != nil && self.screen.form == nil && self.screen.filePreview == nil { self.refreshComponents() }
+                        else if self.screen.filePreview != nil { self.refreshImages() }
+                    } else {
+                        self.discardQueuedViewActions()
+                    }
+                case .failure(let error):
+                    completion?(false)
+                    self.discardQueuedViewActions()
+                    self.pendingFocusRowID = nil
+                    if self.screen.list != nil {
+                        let anchor = self.listScrollAnchor()
+                        self.showList()
+                        self.restoreListScroll(anchor)
+                    }
+                    UINotificationFeedbackGenerator().notificationOccurred(.error)
+                    self.showFailure(error)
+                }
+            }
+        }
+        if commits, let components = componentViews, !components.isHidden {
+            components.flush { [weak self] ok in
+                guard let self else { completion?(false); return }
+                guard ok, self.busy, !self.privacyRevoked, self.instance == originInstance else {
+                    self.submission = nil
                     self.actionValues = [:]
-                    self.report(error, editor: reply.editor)
-                    if !numbers.isEmpty { self.checkpointEditor { _ in } }
+                    self.setBusy(false)
+                    if !ok {
+                        self.announceFailure("Could not save changes before continuing.")
+                    }
                     completion?(false)
                     return
                 }
-                if reply.acceptsSecureSubmission {
-                    self.clearAcceptedSecureFields(secureSnapshot)
-                }
-                self.complete(request, clipboardGeneration: clipboardGeneration, actionGeneration: actionGeneration,
-                              completion: completion, numbers: reply.editor?.pending == true ? numbers : settlementNumbers, fileGeneration: fileGeneration)
+                dispatchSubmission()
             }
             return
         }
-        var legacyValues = submissionValues
-        if let draftKey = screen.composer?.draftKey, !draftKey.isEmpty {
-            legacyValues["_gfw_composer_draft"] = draftKey
-        }
-        host.dispatch(screen.route, action: action, values: legacyValues) { [weak self] result in
-            guard let self else { completion?(false); return }
-            self.setBusy(false)
-            self.actionValues = [:]
-            switch result {
-            case .success(let response):
-                completion?(true)
-                self.clearAcceptedSecureFields(secureSnapshot)
-                self.apply(response, actionGeneration: actionGeneration)
-                if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
-                    self.host.mutationRevision += 1
-                    if response.share == nil, response.screen == nil,
-                       !self.queuedViewActions.isEmpty, self.screen.view != nil, self.screen.form == nil,
-                       !self.navigationBlocked, !self.listLoading, self.presentedViewController == nil {
-                        let next = self.queuedViewActions.removeFirst()
-                        self.performQueued(next)
-                        return
-                    }
-                    self.discardQueuedViewActions()
-                    if self.screen.view != nil { self.refreshViewTree() }
-                    else if self.screen.list != nil { self.refresh() }
-                    else if self.screen.table != nil { self.refreshTable() }
-                    else if self.screen.richText != nil { self.refreshRichText() }
-                    else if self.screen.progress != nil { self.refreshProgress() }
-                    else if self.componentViews != nil && self.screen.form == nil && self.screen.filePreview == nil { self.refreshComponents() }
-                    else if self.screen.filePreview != nil { self.refreshImages() }
-                } else {
-                    self.discardQueuedViewActions()
-                }
-            case .failure(let error):
-                completion?(false)
-                self.discardQueuedViewActions()
-                self.pendingFocusRowID = nil
-                if self.screen.list != nil {
-                    let anchor = self.listScrollAnchor()
-                    self.showList()
-                    self.restoreListScroll(anchor)
-                }
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
-                self.showFailure(error)
-            }
-        }
+        dispatchSubmission()
     }
 
     private func send(_ kind: String, extra: [String: Any] = [:], numbers: NumberSubmission = [:],

@@ -2236,10 +2236,48 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         // An action the screen cannot take now is refused like one Go refuses.
         if(!canAct(f)) { if(rejected!=null)rejected.run(); return; }
         JSONObject extras=JSON.object("action",action);
+        if (flushComponentsBeforeCommit(f, action, ok -> {
+            f.busy = false;
+            if (!Boolean.TRUE.equals(ok) || f != current || f.retired || destroyed) {
+                f.update();
+                if (!Boolean.TRUE.equals(ok) && !f.retired && !destroyed) {
+                    f.status("Could not save changes before continuing.");
+                }
+                if (rejected != null) rejected.run();
+                return;
+            }
+            mutate(f,"action",extras,extra,null,rejected,null,null,accepted);
+        })) {
+            return;
+        }
         mutate(f,"action",extras,extra,null,rejected,null,null,accepted);
     }
     @Override public boolean leftSinceAction() { return leftSinceAction; }
     @Override public String lastActionID() { return lastActionID; }
+    private boolean flushComponentsBeforeCommit(Frame f, String action, Consumer<Boolean> done) {
+        if (!isCommitAction(f, action) || f.components.isEmpty()) return false;
+        f.busy = true;
+        f.update();
+        List<Extensions.Component> targets = new ArrayList<>();
+        for (ComponentSlot slot : f.components.values()) targets.add(slot.component);
+        flushComponentAt(targets, 0, done);
+        return true;
+    }
+    private boolean isCommitAction(Frame f, String action) {
+        JSONArray actions = JSON.array(f.screen, "actions");
+        for (int i = 0; i < actions.length(); i++) {
+            JSONObject a = actions.optJSONObject(i);
+            if (a != null && action.equals(a.optString("id")) && a.optBoolean("commit", false)) return true;
+        }
+        return false;
+    }
+    private void flushComponentAt(List<Extensions.Component> targets, int index, Consumer<Boolean> done) {
+        if (index >= targets.size()) { done.accept(true); return; }
+        targets.get(index).flush(ok -> {
+            if (!Boolean.TRUE.equals(ok)) { done.accept(false); return; }
+            flushComponentAt(targets, index + 1, done);
+        });
+    }
     BooleanSupplier foregroundAction(Object owner, long generation) {
         Frame frame = current;
         if (frame == null || owner != frame) return () -> false;
@@ -3446,6 +3484,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             progressLayout.bottomMargin=dp(16);
             content.addView(progressControl.view(),progressLayout);
             JSONObject form=screen.optJSONObject("form"),list=screen.optJSONObject("list");
+            boolean componentsFirst=form!=null && form.optBoolean("componentsFirst",false);
+            media=column();
+            if(componentsFirst)content.addView(media);
             if(form!=null) {
                 status(form.optString("status"));
                 JSONArray fields=JSON.array(form,"fields");
@@ -3473,7 +3514,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(list.optBoolean("refreshable"))tools.addView(button("Refresh","native.refresh",v->{recovered=false;refresh(this);}));content.addView(tools);
                 filterControls.setPadding(dp(16),dp(8),dp(16),dp(12));appearance.apply(filterControls,Appearance.Tone.SURFACE);filterControls.setVisibility(View.GONE);content.addView(filterControls);
             }
-            rows=column();content.addView(rows); media=column();content.addView(media);if(detailsPanel!=null){LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,-2);layout.topMargin=dp(20);content.addView(detailsToggle,layout);content.addView(detailsPanel);}update();
+            rows=column();content.addView(rows); if(!componentsFirst)content.addView(media);if(detailsPanel!=null){LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,-2);layout.topMargin=dp(20);content.addView(detailsToggle,layout);content.addView(detailsPanel);}update();
             } finally {
                 buildingTheme = previousTheme;
             }

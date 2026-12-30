@@ -759,6 +759,7 @@ final class BlockEditorCore {
         final String saveSession;
         final String revision;
         final boolean autoSave;
+        final boolean hideSaveButton;
         final Draft draft;
         final List<Token> tokens;
         final List<Trigger> triggers;
@@ -815,6 +816,27 @@ final class BlockEditorCore {
             List<ToolbarAction> toolbarActions,
             String pictureSession
         ) {
+            this(id, title, subtitle, badge, markdown, readOnly, placeholder, saveSession, revision, autoSave, false, draft, tokens, triggers, toolbarActions, pictureSession);
+        }
+
+        DocumentData(
+            String id,
+            String title,
+            String subtitle,
+            String badge,
+            String markdown,
+            boolean readOnly,
+            String placeholder,
+            String saveSession,
+            String revision,
+            boolean autoSave,
+            boolean hideSaveButton,
+            Draft draft,
+            List<Token> tokens,
+            List<Trigger> triggers,
+            List<ToolbarAction> toolbarActions,
+            String pictureSession
+        ) {
             if (!isSafeToken(id)) {
                 throw new IllegalArgumentException("Invalid blockeditor document id");
             }
@@ -842,6 +864,7 @@ final class BlockEditorCore {
             this.saveSession = session;
             this.revision = rev;
             this.autoSave = autoSave;
+            this.hideSaveButton = hideSaveButton;
             this.draft = draft;
             this.tokens = tokens == null ? Collections.emptyList() : tokens;
             this.triggers = safeTriggers;

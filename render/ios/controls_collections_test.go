@@ -491,6 +491,10 @@ func TestUIKitFormAndProgressRuntime(t *testing.T) {
 		t.Parallel()
 		runUIKitCatalystChecks(t, formControlsUIKitHarness+"\n"+formControlsThemeMain)
 	})
+	t.Run("startup loading and components first", func(t *testing.T) {
+		t.Parallel()
+		runUIKitCatalystChecks(t, formControlsUIKitHarness+"\n"+startupLoadingAndFormComponentsChecks)
+	})
 }
 
 func formControlsRuntimeCommand(t *testing.T, route nativeui.Route, options nativeui.RuntimeOptions,
@@ -2878,6 +2882,232 @@ enum PresentationChecks {
         precondition(state.selected == ["locked"], "preserve the Go-authored disabled state")
         let missingFlag = alertJSON.replacingOccurrences(of: #","commit":false"#, with: "")
         precondition((try? decoder.decode(MobilePresentation.self, from: Data(missingFlag.utf8))) == nil)
+    }
+}
+`
+
+const startupLoadingAndFormComponentsChecks = `
+import Foundation
+import UIKit
+
+final class TestFlushComponentView: MobileComponentExtensionView {
+    static var events: [String] = []
+    static var flushResult = true
+    let view = UIView()
+    init() { view.accessibilityIdentifier = "test.flush.component" }
+    func update(payload: String, emit: @escaping (String) -> Void) throws {}
+    func flush(completion: @escaping (Bool) -> Void) {
+        Self.events.append("flush")
+        let result = Self.flushResult
+        DispatchQueue.main.async { completion(result) }
+    }
+    func dispose() {}
+}
+
+struct TestFlushComponentFactory: MobileComponentExtensionFactory {
+    static let name = "test.flush/v1"
+    static func capabilities() -> [String: String] { [name: "available"] }
+    static func make(payload: String, compact: Bool, emit: @escaping (String) -> Void) throws -> MobileComponentExtensionView {
+        TestFlushComponentView()
+    }
+}
+
+final class StartupCheckApplication: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = StartupCheckScene.self
+        return configuration
+    }
+}
+
+final class StartupCheckScene: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        let windowScene = scene as! UIWindowScene
+        RunLoop.main.perform {
+            do {
+                try StartupLoadingAndFormComponentsChecks.run(in: windowScene)
+                exit(EXIT_SUCCESS)
+            } catch {
+                fputs("FAIL: \(error)\n", stderr)
+                exit(EXIT_FAILURE)
+            }
+        }
+    }
+}
+
+@main
+enum StartupLoadingAndFormComponentsChecks {
+    static func main() {
+        UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(StartupCheckApplication.self))
+    }
+    static func check(_ condition: Bool, _ message: String) {
+        if !condition {
+            fputs("FAIL: \(message)\n", stderr)
+            exit(1)
+        }
+    }
+    static func pump(_ seconds: TimeInterval) {
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+    static func waitUntil(_ timeout: TimeInterval, _ predicate: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !predicate() && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        check(predicate(), "timed out waiting for condition")
+    }
+    static func run(in windowScene: UIWindowScene) throws {
+        // 1. Keep the startup loading screen on screen until tab restoration finishes.
+        let rootRoute = "/startup-test-\(UUID().uuidString)"
+        let storageKey = "gofastr.native.navigation.v1." + rootRoute
+        let themeKey = "gofastr.native.launch-theme.v1." + rootRoute
+        UserDefaults.standard.removeObject(forKey: storageKey)
+        UserDefaults.standard.removeObject(forKey: themeKey)
+        defer {
+            UserDefaults.standard.removeObject(forKey: storageKey)
+            UserDefaults.standard.removeObject(forKey: themeKey)
+        }
+        let savedNav = MobileNavigationMetadata(version: 1, activeTab: "work", stacks: ["home": [rootRoute], "work": ["/work", "/work/ENG-1"]])
+        UserDefaults.standard.set(try JSONEncoder().encode(savedNav), forKey: storageKey)
+
+        let releaseRestore = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var restoreStarted = false
+        var closed: [String] = []
+        let tabsJSON = #"""
+        [{"id":"home","label":"Home","route":"\#(rootRoute)"},{"id":"work","label":"Work","route":"/work"}]
+        """#
+        let themeJSON = #"""
+        {"appearance":"dark","background":{"solidHex":"#0B0D14"},"accentHex":"#6366F1"}
+        """#
+        func screenJSON(_ route: String, title: String) -> String {
+            #"{"route":"\#(route)","title":"\#(title)","theme":\#(themeJSON),"tabs":\#(tabsJSON),"activeTab":"home","text":"\#(title)"}"#
+        }
+        let backend = GofastrNativeBackend(
+            start: { _ in },
+            stop: {},
+            root: { rootRoute },
+            render: { route, _ in
+                switch route {
+                case rootRoute: return #"{"version":1,"screen":\#(screenJSON(rootRoute, title: "Home"))}"#
+                case "/work": return #"{"version":1,"screen":\#(screenJSON("/work", title: "Work"))}"#
+                case "/work/ENG-1": return #"{"version":1,"screen":\#(screenJSON("/work/ENG-1", title: "ENG-1"))}"#
+                default: return #"{"version":1,"screen":\#(screenJSON(route, title: route))}"#
+                }
+            },
+            dispatch: { _, _, _ in #"{"version":1}"# },
+            command: { raw in
+                let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] ?? [:]
+                let kind = obj["kind"] as? String ?? ""
+                switch kind {
+                case "hello":
+                    return #"{"version":1,"connection":"c1","capabilities":{"navigation/v1":"available","editor/v1":"available","lifecycle/v1":"available"}}"#
+                case "open":
+                    let route = obj["route"] as? String ?? rootRoute
+                    if route == "/work" {
+                        lock.lock(); restoreStarted = true; lock.unlock()
+                        _ = releaseRestore.wait(timeout: .now() + 5)
+                    }
+                    let title = route == "/work/ENG-1" ? "ENG-1" : (route == "/work" ? "Work" : "Home")
+                    return #"{"version":1,"instance":"i-\#(route)","screen":\#(screenJSON(route, title: title))}"#
+                case "close":
+                    if let inst = obj["instance"] as? String {
+                        lock.lock(); closed.append(inst); lock.unlock()
+                    }
+                    return #"{"version":1}"#
+                default:
+                    return #"{"version":1}"#
+                }
+            }
+        )
+
+        let renderer = GofastrNativeRenderer(backend: backend)
+        let window = renderer.makeWindow(scene: windowScene)
+        check((window.rootViewController as? UINavigationController)?.topViewController?.view.accessibilityIdentifier == "native.launch",
+              "initial root must be the launch loading screen")
+        waitUntil(5.0) { lock.lock(); defer { lock.unlock() }; return restoreStarted }
+        pump(0.05)
+        check(!(window.rootViewController is MobileTabController), "tab controller must not appear while restoring")
+        check((window.rootViewController as? UINavigationController)?.topViewController?.view.accessibilityIdentifier == "native.launch",
+              "launch screen must stay visible during tab restoration")
+        releaseRestore.signal()
+        waitUntil(5.0) { window.rootViewController is MobileTabController }
+        let tabs = window.rootViewController as! MobileTabController
+        check(tabs.selectedIndex == 1, "restored tab must already be selected when tabs appear, got \(tabs.selectedIndex)")
+        let activeRoutes = (tabs.activeNavigation?.viewControllers.compactMap { ($0 as? NativeScreenController)?.route }) ?? []
+        check(activeRoutes == ["/work", "/work/ENG-1"], "restored stack = \(activeRoutes)")
+        check(UserDefaults.standard.data(forKey: themeKey) != nil, "launch theme must be persisted for next cold start")
+        renderer.stop()
+
+        // 2. Form.ComponentsFirst places components ahead of grouped fields, and commit actions flush first.
+        MobileComponentExtensions.install([TestFlushComponentFactory.self])
+        TestFlushComponentView.events = []
+        TestFlushComponentView.flushResult = true
+        let formBackend = GofastrNativeBackend(
+            start: { _ in },
+            stop: {},
+            root: { "/new" },
+            render: { _, _ in #"{"version":1}"# },
+            dispatch: { _, action, _ in
+                TestFlushComponentView.events.append("dispatch:" + action)
+                return #"{"version":1,"announcement":"Created"}"#
+            }
+        )
+        let formHost = MobileHost(formBackend)
+        let decoder = JSONDecoder()
+        let screenData = Data(#"""
+        {
+          "route": "/new",
+          "title": "New Task",
+          "actions": [{"id": "create", "label": "Create", "primary": true, "commit": true}],
+          "form": {
+            "componentsFirst": true,
+            "fields": [
+              {"key": "status", "label": "Status", "value": "todo", "kind": "select", "options": [{"value": "todo", "label": "To do"}]}
+            ]
+          },
+          "components": [
+            {"id": "editor", "name": "test.flush/v1", "payload": "{}"}
+          ]
+        }
+        """#.utf8)
+        let formScreen = try decoder.decode(MobileScreen.self, from: screenData)
+        let controller = NativeScreenController(formScreen, host: formHost)
+        let formWindow = UIWindow(windowScene: windowScene)
+        formWindow.rootViewController = UINavigationController(rootViewController: controller)
+        formWindow.makeKeyAndVisible()
+        controller.loadViewIfNeeded()
+        controller.view.layoutIfNeeded()
+
+        func findStack(_ view: UIView) -> UIStackView? {
+            if let stack = view as? UIStackView, stack.arrangedSubviews.contains(where: { $0 is MobileComponentViews }) {
+                return stack
+            }
+            for child in view.subviews {
+                if let found = findStack(child) { return found }
+            }
+            return nil
+        }
+        let stack = findStack(controller.view)
+        check(stack != nil, "missing form content stack")
+        let compIndex = stack?.arrangedSubviews.firstIndex { $0 is MobileComponentViews } ?? -1
+        let cardIndex = stack?.arrangedSubviews.firstIndex { $0 is MobileGroupedCardView } ?? -1
+        check(compIndex >= 0 && cardIndex > compIndex, "componentsFirst must place components (\(compIndex)) before grouped fields (\(cardIndex))")
+
+        var doneOK: Bool?
+        controller.perform("create") { doneOK = $0 }
+        waitUntil(3.0) { doneOK != nil }
+        check(doneOK == true, "commit action must succeed after flush")
+        check(TestFlushComponentView.events == ["flush", "dispatch:create"], "expected flush before dispatch, got \(TestFlushComponentView.events)")
+
+        TestFlushComponentView.events = []
+        TestFlushComponentView.flushResult = false
+        var failOK: Bool?
+        controller.perform("create") { failOK = $0 }
+        waitUntil(3.0) { failOK != nil }
+        check(failOK == false, "commit action must abort when flush fails")
+        check(TestFlushComponentView.events == ["flush"], "dispatch must not run after failed flush, got \(TestFlushComponentView.events)")
     }
 }
 `

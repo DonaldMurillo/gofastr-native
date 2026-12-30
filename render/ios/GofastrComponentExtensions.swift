@@ -211,11 +211,13 @@ protocol MobileComponentExtensionView: AnyObject {
     var view: UIView { get }
     var awaitingSystemPermission: Bool { get }
     func update(payload: String, emit: @escaping (String) -> Void) throws
+    func flush(completion: @escaping (Bool) -> Void)
     func dispose()
 }
 
 extension MobileComponentExtensionView {
     var awaitingSystemPermission: Bool { false }
+    func flush(completion: @escaping (Bool) -> Void) { completion(true) }
 }
 
 protocol MobileComponentExtensionFactory {
@@ -322,6 +324,19 @@ final class MobileComponentViews: UIStackView {
             addArrangedSubview(message)
             isHidden = false
         }
+    }
+
+    func flush(completion: @escaping (Bool) -> Void) {
+        let targets = reconciler.resources
+        guard !targets.isEmpty else { completion(true); return }
+        func step(_ index: Int) {
+            guard index < targets.count else { completion(true); return }
+            targets[index].flush { ok in
+                guard ok else { completion(false); return }
+                step(index + 1)
+            }
+        }
+        step(0)
     }
 
     func dispose() {

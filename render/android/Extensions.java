@@ -37,6 +37,8 @@ public final class Extensions {
         default void resume() {}
         /** The screen is hidden; stop playback, sensors and timers. */
         void suspend();
+        /** Flushes pending editor changes before a committing screen action runs. */
+        default void flush(Consumer<Boolean> done) { done.accept(true); }
         /** The component is removed; release everything. Called once. */
         void dispose();
     }

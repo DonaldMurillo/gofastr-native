@@ -998,6 +998,7 @@
       pictureSession,
       revision,
       autoSave: Boolean(doc.autoSave),
+      hideSaveButton: Boolean(doc.hideSaveButton),
       tokens,
       draft,
       triggers,
@@ -1337,8 +1338,8 @@
       subtitleEl.textContent = doc.subtitle;
       subtitleEl.hidden = !doc.subtitle;
       titleInput.disabled = doc.readOnly;
-      saveBtn.hidden = !canSave();
-      saveBtn.disabled = !canSave() || saving;
+      saveBtn.hidden = !canSave() || doc.hideSaveButton;
+      saveBtn.disabled = !canSave() || doc.hideSaveButton || saving;
       toolbar.hidden = doc.readOnly;
       pictureAdd.hidden = !canAddPictures();
       pictureSlash.hidden = !canAddPictures();

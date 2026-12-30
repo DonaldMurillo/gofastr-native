@@ -390,11 +390,12 @@ type RowAction struct {
 
 // Form binds mobile controls to named string values supplied to Go actions.
 type Form struct {
-	Fields       []Field `json:"fields"`
-	Status       string  `json:"status,omitempty"`
-	Draft        *Draft  `json:"draft,omitempty"`
-	Style        string  `json:"style,omitempty"`
-	DetailsTitle string  `json:"detailsTitle,omitempty"`
+	Fields          []Field `json:"fields"`
+	Status          string  `json:"status,omitempty"`
+	Draft           *Draft  `json:"draft,omitempty"`
+	Style           string  `json:"style,omitempty"`
+	DetailsTitle    string  `json:"detailsTitle,omitempty"`
+	ComponentsFirst bool    `json:"componentsFirst,omitempty"`
 }
 
 // FieldSecureText is a single-line, masked form input. Its initial Value must
