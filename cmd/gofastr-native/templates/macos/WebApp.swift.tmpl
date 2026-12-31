@@ -180,7 +180,7 @@ final class GoWebWindowController: NSWindowController, NSWindowDelegate, NSMenuI
         lastKey = key;
         post({ kind: 'chrome', fullBleed, appearance });
       };
-      const interactive = 'a,button,input,select,textarea,summary,label,[role="button"],[tabindex],[contenteditable="true"],[data-gfw-view-action],[data-gfw-hold-action],[data-gfw-draggable],[data-gfw-scrub],[data-gfw-no-drag]';
+      const interactive = 'a,button,input,select,textarea,summary,label,[role="button"],[tabindex],[contenteditable="true"],[data-gfw-view-action],[data-gfw-view-dest],[data-gfw-hold-action],[data-gfw-draggable],[data-gfw-droptarget],[data-gfw-motion],[data-gfw-scrub],[data-gfw-a11y-host],[data-gfw-component],[data-gfw-overlay][data-gfw-open],[data-gfw-no-drag]';
       document.addEventListener('mousedown', event => {
         if (event.button !== 0 || event.defaultPrevented) return;
         const target = event.target;

@@ -455,7 +455,7 @@ func TestMacOSWebHostTemplate(t *testing.T) {
 	assertContainsAll(t, "App.swift", mustReadStr(t, host), `appScheme = "gofastr"`, `appOrigin = "gofastr://app"`,
 		a.Prefix+"Start(dataDir, appOrigin", a.Prefix+"Handle(", a.Prefix+"Open(", a.Prefix+"Bridge(", a.Prefix+"Stop(",
 		"isInspectable = true", "runOpenPanelWith", "NSWorkspace.shared.open", "@main",
-		"gofastrChrome", "fullSizeContentView", "titlebarAppearsTransparent", "--gfw-titlebar-leading", "performDrag(with:")
+		"gofastrChrome", "fullSizeContentView", "titlebarAppearsTransparent", "--gfw-titlebar-leading", "performDrag(with:", "[data-gfw-motion]", "[data-gfw-overlay][data-gfw-open]")
 	a.Debuggable = false
 	must(t, writeRendered("templates/macos/WebApp.swift.tmpl", host, a.forIOS()))
 	assertNotContainsAny(t, "non-debug App.swift", mustReadStr(t, host), "isInspectable", "GOFASTR_MOBILE_EVAL")
