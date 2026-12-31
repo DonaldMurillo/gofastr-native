@@ -137,8 +137,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     /// The mounted form can be removed while its session stays on the navigation stack.
     private weak var formSession: MacSession?
     private var stack: NSStackView!
-    private var standardTopConstraint: NSLayoutConstraint!
-    private var fullBleedTopConstraint: NSLayoutConstraint!
+    private var topConstraint: NSLayoutConstraint!
     private var bottomConstraint: NSLayoutConstraint!
 
     init(column: MacColumn) {
@@ -252,11 +251,13 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         for view in [titles, progressView, headerRow, footerRow] {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
-        standardTopConstraint = stack.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 12)
-        fullBleedTopConstraint = stack.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor)
+        // The pane root extends under the transparent title bar via
+        // fullSizeContentView; full-bleed removes the 12 pt top gap while
+        // keeping structured pane content flush below traffic lights / toolbar.
+        topConstraint = stack.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 12)
         bottomConstraint = stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12)
         NSLayoutConstraint.activate([
-            standardTopConstraint,
+            topConstraint,
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             bottomConstraint,
@@ -269,8 +270,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
 
     private func applyPaneTheme(_ theme: MacScreenTheme?) {
         let fullBleed = theme?.fullBleed == true
-        standardTopConstraint.isActive = !fullBleed
-        fullBleedTopConstraint.isActive = fullBleed
+        topConstraint.constant = fullBleed ? 0 : 12
         bottomConstraint.constant = fullBleed ? 0 : -12
         if let color = macParseHexColor(theme?.background?.solidHex) {
             view.wantsLayer = true
