@@ -251,15 +251,16 @@ func (w *screens) forgetTyped(frame nativeframe.Frame) {
 }
 
 func (w *screens) frameNode(frame nativeframe.Frame) Node {
+	leadingTop := len(frame.Tabs) == 0
 	var body Node
 	switch {
 	case len(frame.Panes) >= 2:
-		body = Split("panes", 36, w.paneNode(frame.Panes[0], true), w.paneNode(frame.Panes[1], false))
+		body = Split("panes", 36, w.paneNodeInWindow(frame.Panes[0], true, leadingTop), w.paneNodeInWindow(frame.Panes[1], false, false))
 	case len(frame.Panes) == 1 && frame.Placeholder != "":
 		placeholder := VStack(0, append(append([]Node{{}}, textLines(frame.Placeholder)...), Node{})...).Padding(24)
-		body = Split("panes", 36, w.paneNode(frame.Panes[0], true), Panel(placeholder))
+		body = Split("panes", 36, w.paneNodeInWindow(frame.Panes[0], true, leadingTop), Panel(placeholder))
 	case len(frame.Panes) == 1:
-		body = w.paneNode(frame.Panes[0], false)
+		body = w.paneNodeInWindow(frame.Panes[0], false, leadingTop)
 	}
 	main := VStack(0, body, Status(frame.Status))
 	if len(frame.Tabs) == 0 {
@@ -280,10 +281,14 @@ func (w *screens) frameNode(frame nativeframe.Frame) Node {
 // heading and the actions, then the screen's content. In the narrow list
 // pane of a split the actions go on a row of their own under the heading.
 func (w *screens) paneNode(p nativeframe.PaneView, narrow bool) Node {
+	return w.paneNodeInWindow(p, narrow, false)
+}
+
+func (w *screens) paneNodeInWindow(p nativeframe.PaneView, narrow, leadingTop bool) Node {
 	key := paneKey(p)
 	fullBleed := p.Theme != nil && p.Theme.FullBleed
 	bar := []Node{}
-	if fullBleed && p.Level == 0 && w.titlebar.Leading > 0 {
+	if fullBleed && leadingTop && w.titlebar.Leading > 0 {
 		bar = append(bar, Node{}.Width(int(math.Ceil(w.titlebar.Leading))))
 	}
 	if p.CanGoBack {

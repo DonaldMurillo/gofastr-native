@@ -1176,4 +1176,23 @@ func TestGPUWindowFullBleedTitlebarInsetsAndDrag(t *testing.T) {
 	w.button(image.Pt(400, 14), true, true)
 	w.button(image.Pt(400, 14), false, false)
 	mustErrIf(t, drags != 1 || zooms != 1, "double-click on empty titlebar: drags=%d zooms=%d", drags, zooms)
+
+	sc := &screens{titlebar: nativeui.TitlebarInsets{Height: 28, Leading: 78}}
+	pushed := nativeframe.Frame{Panes: []nativeframe.PaneView{{
+		Key: "detail", Level: 1, Heading: "Detail", CanGoBack: true,
+		Theme: &nativeui.ScreenTheme{FullBleed: true},
+	}}}
+	var s scene
+	mustErr(t, s.set(sc.frameNode(pushed)))
+	s.layout(image.Pt(800, 600))
+	back, found := s.find("pane1-back")
+	mustErrIf(t, !found || back.box.Min.X < 78, "pushed full-bleed back button = %+v (found=%v)", back.box, found)
+	tabbed := nativeframe.Frame{
+		Tabs:  []nativeframe.TabView{{Label: "Home"}},
+		Panes: pushed.Panes,
+	}
+	mustErr(t, s.set(sc.frameNode(tabbed)))
+	s.layout(image.Pt(800, 600))
+	back, found = s.find("pane1-back")
+	mustErrIf(t, !found || back.box.Min.X >= 78, "tabbed full-bleed back button should not double-inset: %+v", back.box)
 }
