@@ -1117,7 +1117,8 @@ func TestGPUWindowFullBleedTitlebarInsetsAndDrag(t *testing.T) {
 		nativeui.Spacer(1),
 	).Height(28)
 	body := nativeui.Box(nativeui.Text("Body").WithID("body-text")).WithID("safe-body").SafeArea()
-	root := nativeui.VStack(0, topBar, body)
+	leaf := nativeui.Text("Leaf").WithID("safe-leaf").SafeArea()
+	root := nativeui.VStack(0, topBar, body, leaf)
 	w, err := newGPUWindow(t.Context(), func() View {
 		return View{
 			FullBleed: true,
@@ -1152,6 +1153,17 @@ func TestGPUWindowFullBleedTitlebarInsetsAndDrag(t *testing.T) {
 	safeBody := item.state.view.items["#safe-body"]
 	bodyText := item.state.view.items["#body-text"]
 	mustErrIf(t, safeBody == nil || bodyText == nil || bodyText.frame.Y != 28, "safe-area top offset = %v", bodyText)
+	safeLeaf := item.state.view.items["#safe-leaf"]
+	mustErrIf(t, safeLeaf == nil, "missing safe-area leaf")
+	var leafPainted bool
+	for _, op := range item.state.view.paintOps(time.Now(), false) {
+		if op.key == "#safe-leaf" && op.kind == viewOpText {
+			leafPainted = true
+			wantY := safeLeaf.frame.Y + 28
+			mustErrIf(t, op.m.ty != wantY, "safe-area leaf painted at y=%v, want %v", op.m.ty, wantY)
+		}
+	}
+	mustErrIf(t, !leafPainted, "safe-area leaf text op missing")
 
 	w.button(image.Pt(120, 14), true, true)
 	w.button(image.Pt(120, 14), false, false)

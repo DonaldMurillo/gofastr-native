@@ -161,6 +161,14 @@ func (h *viewHost) setSafeAreaTop(top float64) {
 	h.safeAreaTop = top
 }
 
+func (h *viewHost) paddingOf(v *nativeui.View) (top, leading, bottom, trailing float64) {
+	top, leading, bottom, trailing = viewPaddingOf(v)
+	if v.Style != nil && v.Style.SafeArea && h.safeAreaTop > 0 {
+		top += h.safeAreaTop
+	}
+	return top, leading, bottom, trailing
+}
+
 // update takes the node's content and size and lays the tree out again
 // when the tree, the size or a mounted slot's height changed. Keyed state
 // follows nodes that keep their keys and kinds.
@@ -323,10 +331,7 @@ func (h *viewHost) slotFrames(now time.Time) map[string]viewSlotFrame {
 			continue
 		}
 		box := v.m.bounds(it.frame.W, it.frame.H)
-		top, leading, bottom, trailing := viewPaddingOf(it.view)
-		if it.view.Style != nil && it.view.Style.SafeArea {
-			top += h.safeAreaTop
-		}
+		top, leading, bottom, trailing := h.paddingOf(it.view)
 		box = viewRect{box.X + leading, box.Y + top, max(0, box.W-leading-trailing), max(0, box.H-top-bottom)}
 		out[it.view.ComponentID] = viewSlotFrame{box: box, clip: v.clip, alpha: v.alpha}
 	}
