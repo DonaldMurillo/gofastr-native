@@ -169,9 +169,7 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 	}
 
 	if node.Style != nil {
-		if node.Style.SafeArea {
-			attrs["data-gfw-safe-area"] = "true"
-		}
+		applyViewStyleAttrs(*node.Style, attrs)
 		styles = append(styles, cssViewStyle(*node.Style)...)
 	}
 	if node.Typography != nil {
@@ -526,19 +524,8 @@ func cssViewStyle(s nativeui.ViewStyle) []string {
 	if s.Shadow != nil {
 		out = append(out, fmt.Sprintf("box-shadow:%.1fpx %.1fpx %.1fpx %s", s.Shadow.DX, s.Shadow.DY, s.Shadow.Radius, s.Shadow.ColorHex))
 	}
-	if s.SafeArea {
-		var top, trailing, bottom, leading float64
-		if s.Padding != nil {
-			top, trailing, bottom, leading = s.Padding.Top, s.Padding.Trailing, s.Padding.Bottom, s.Padding.Leading
-		}
-		out = append(out,
-			fmt.Sprintf("padding-top:calc(%.2fpx + max(env(safe-area-inset-top, 0px), var(--gfw-titlebar-height, 0px)))", top),
-			fmt.Sprintf("padding-right:calc(%.2fpx + env(safe-area-inset-right, 0px))", trailing),
-			fmt.Sprintf("padding-bottom:calc(%.2fpx + env(safe-area-inset-bottom, 0px))", bottom),
-			fmt.Sprintf("padding-left:calc(%.2fpx + env(safe-area-inset-left, 0px))", leading),
-		)
-	} else if s.Padding != nil {
-		out = append(out, fmt.Sprintf("padding:%.2fpx %.2fpx %.2fpx %.2fpx", s.Padding.Top, s.Padding.Trailing, s.Padding.Bottom, s.Padding.Leading))
+	if pad := cssViewPadding(s); len(pad) > 0 {
+		out = append(out, pad...)
 	}
 	if s.Flex > 0 {
 		out = append(out, fmt.Sprintf("flex:%.2f", s.Flex))
@@ -602,6 +589,31 @@ func cssViewStyle(s nativeui.ViewStyle) []string {
 		out = append(out, fmt.Sprintf("border-radius:%.2fpx", radius), "overflow:hidden")
 	}
 	return out
+}
+
+func applyViewStyleAttrs(s nativeui.ViewStyle, attrs map[string]string) {
+	if s.SafeArea {
+		attrs["data-gfw-safe-area"] = "true"
+	}
+}
+
+func cssViewPadding(s nativeui.ViewStyle) []string {
+	if s.SafeArea {
+		var top, trailing, bottom, leading float64
+		if s.Padding != nil {
+			top, trailing, bottom, leading = s.Padding.Top, s.Padding.Trailing, s.Padding.Bottom, s.Padding.Leading
+		}
+		return []string{
+			fmt.Sprintf("padding-top:calc(%.2fpx + max(env(safe-area-inset-top, 0px), var(--gfw-titlebar-height, 0px)))", top),
+			fmt.Sprintf("padding-right:calc(%.2fpx + env(safe-area-inset-right, 0px))", trailing),
+			fmt.Sprintf("padding-bottom:calc(%.2fpx + env(safe-area-inset-bottom, 0px))", bottom),
+			fmt.Sprintf("padding-left:calc(%.2fpx + env(safe-area-inset-left, 0px))", leading),
+		}
+	}
+	if s.Padding != nil {
+		return []string{fmt.Sprintf("padding:%.2fpx %.2fpx %.2fpx %.2fpx", s.Padding.Top, s.Padding.Trailing, s.Padding.Bottom, s.Padding.Leading)}
+	}
+	return nil
 }
 
 // viewOwnsControl reports whether a node kind is its own focusable control,

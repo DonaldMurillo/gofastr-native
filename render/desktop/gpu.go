@@ -753,9 +753,7 @@ func (w *gpuWindow) click(point image.Point) {
 			w.surfacePointer(item, PointerDown, point)
 		}
 	case viewNode:
-		if !w.viewPress(item, point) {
-			w.handleTitlebarClick(point)
-		}
+		w.clickView(item, point)
 	case sliderNode:
 		if item.focusable() {
 			w.scene.focus = item.node.key
@@ -780,6 +778,12 @@ func (w *gpuWindow) click(point image.Point) {
 			w.dismissDialog(item)
 		}
 	default:
+		w.handleTitlebarClick(point)
+	}
+}
+
+func (w *gpuWindow) clickView(item placedNode, point image.Point) {
+	if !w.viewPress(item, point) {
 		w.handleTitlebarClick(point)
 	}
 }
