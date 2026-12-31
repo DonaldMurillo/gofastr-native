@@ -4191,7 +4191,7 @@
   const syncScreenThemeAttrs = (root, next) => {
     if (!root || !next) return;
     clearAppliedVstyle(root);
-    for (const attr of ['data-gfw-themed', 'data-gfw-appearance', 'data-gfw-vstyle']) {
+    for (const attr of ['data-gfw-themed', 'data-gfw-fullbleed', 'data-gfw-appearance', 'data-gfw-vstyle']) {
       if (next.hasAttribute?.(attr)) root.setAttribute(attr, next.getAttribute(attr));
       else root.removeAttribute?.(attr);
     }

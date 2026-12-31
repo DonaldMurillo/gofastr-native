@@ -456,6 +456,7 @@ test('live screen refresh syncs theme attributes and clears stale inline vstyle 
           next.setAttribute('data-gfw-config', JSON.stringify({ route: '/items', routes: [{ path: '/items' }], live: { version: 'v' + (step + 1) } }));
           if (html === 'light-screen') {
             next.setAttribute('data-gfw-themed', 'true');
+            next.setAttribute('data-gfw-fullbleed', 'true');
             next.setAttribute('data-gfw-appearance', 'light');
             next.setAttribute('data-gfw-vstyle', '--gfw-screen-bg:#ffffff;--gfw-input-surface:#f7f7f7');
           }
@@ -476,6 +477,7 @@ test('live screen refresh syncs theme attributes and clears stale inline vstyle 
   await flush();
   await flush();
   assert.equal(fixture.root.getAttribute('data-gfw-themed'), 'true');
+  assert.equal(fixture.root.getAttribute('data-gfw-fullbleed'), 'true');
   assert.equal(fixture.root.getAttribute('data-gfw-appearance'), 'light');
   assert.equal(fixture.root.style['--gfw-screen-bg'], '#ffffff');
   assert.equal(fixture.root.style['--gfw-input-surface'], '#f7f7f7');
@@ -486,6 +488,7 @@ test('live screen refresh syncs theme attributes and clears stale inline vstyle 
   await flush();
   await flush();
   assert.equal(fixture.root.hasAttribute('data-gfw-themed'), false);
+  assert.equal(fixture.root.hasAttribute('data-gfw-fullbleed'), false);
   assert.equal(fixture.root.hasAttribute('data-gfw-appearance'), false);
   assert.equal(fixture.root.hasAttribute('data-gfw-vstyle'), false);
   assert.equal(fixture.root.style['--gfw-screen-bg'], undefined);
