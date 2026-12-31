@@ -25,6 +25,7 @@ func TestNormalizeViewportDerivesClasses(t *testing.T) {
 		{"width only", Viewport{Width: 500}, Viewport{Width: 500, SizeClass: SizeClassCompact}},
 		{"explicit classes kept", Viewport{Width: 1000, Height: 500, Orientation: OrientationPortrait, SizeClass: SizeClassCompact, DeviceClass: DeviceClassFoldable}, Viewport{Width: 1000, Height: 500, Orientation: OrientationPortrait, SizeClass: SizeClassCompact, DeviceClass: DeviceClassFoldable}},
 		{"limits", Viewport{Width: 16384, Height: 16384, Scale: 6}, Viewport{Width: 16384, Height: 16384, Scale: 6, Orientation: OrientationPortrait, SizeClass: SizeClassExpanded}},
+		{"titlebar insets", Viewport{Width: 1200, Height: 800, Scale: 2, DeviceClass: DeviceClassDesktop, Titlebar: TitlebarInsets{Height: 28, Leading: 78}}, Viewport{Width: 1200, Height: 800, Scale: 2, DeviceClass: DeviceClassDesktop, Orientation: OrientationLandscape, SizeClass: SizeClassExpanded, Titlebar: TitlebarInsets{Height: 28, Leading: 78}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, err := NormalizeViewport(tc.in); err != nil || got != tc.want {
@@ -48,6 +49,10 @@ func TestNormalizeViewportRejectsInvalidValues(t *testing.T) {
 		"unknown orient": {Width: 100, Height: 100, Orientation: "sideways"}, "unknown size": {Width: 100, Height: 100, SizeClass: "huge"},
 		"unknown device": {Width: 100, Height: 100, DeviceClass: "watch"}, "case sensitive": {Width: 100, Height: 100, DeviceClass: "Phone"},
 		"negative height": {Width: 100, Height: -0.5}, "negative infinty": {Width: math.Inf(-1)},
+		"negative titlebar height": {Width: 100, Height: 100, Titlebar: TitlebarInsets{Height: -1}},
+		"huge titlebar height":     {Width: 100, Height: 100, Titlebar: TitlebarInsets{Height: 300}},
+		"NaN titlebar leading":     {Width: 100, Height: 100, Titlebar: TitlebarInsets{Leading: math.NaN()}},
+		"huge titlebar trailing":   {Width: 100, Height: 100, Titlebar: TitlebarInsets{Trailing: 600}},
 	} {
 		if _, err := NormalizeViewport(vp); err == nil {
 			t.Errorf("%s: NormalizeViewport(%+v) accepted an invalid viewport", name, vp)
@@ -93,6 +98,14 @@ func TestViewportJSONWire(t *testing.T) {
 	}
 	if encoded, _ := json.Marshal(Hello{Minimum: 1, Maximum: 1, Renderer: "uikit"}); strings.Contains(string(encoded), "viewport") {
 		t.Fatalf("a hello without a viewport omits it: %s", encoded)
+	}
+	withTitlebar, err := json.Marshal(Viewport{Width: 1200, Height: 800, DeviceClass: DeviceClassDesktop, Titlebar: TitlebarInsets{Height: 28, Leading: 78}})
+	if err != nil || !strings.Contains(string(withTitlebar), `"titlebar":{"height":28,"leading":78}`) {
+		t.Fatalf("titlebar wire = %s (%v)", withTitlebar, err)
+	}
+	var decoded Viewport
+	if err := json.Unmarshal(withTitlebar, &decoded); err != nil || decoded.Titlebar != (TitlebarInsets{Height: 28, Leading: 78}) {
+		t.Fatalf("decoded titlebar = %+v (%v)", decoded, err)
 	}
 }
 

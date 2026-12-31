@@ -62,8 +62,9 @@ type scene struct {
 	fileDrops []fileDropArea
 	// viewText measures view text, and viewClock tells view hosts the
 	// time; nil uses estimated widths and time.Now.
-	viewText  viewTextMeasurer
-	viewClock func() time.Time
+	viewText    viewTextMeasurer
+	viewClock   func() time.Time
+	safeAreaTop float64
 }
 
 // set reconciles control state by key. Reordering a node keeps its state.

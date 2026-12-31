@@ -496,11 +496,18 @@ func appendFormExtras(controls []render.HTML, screen nativeui.Screen, images, at
 	return append(controls, images, attachments, components)
 }
 
+func setFullBleedAttr(fullBleed bool, attrs map[string]string) {
+	if fullBleed {
+		attrs["data-gfw-fullbleed"] = "true"
+	}
+}
+
 func applyScreenThemeAttrs(theme *nativeui.ScreenTheme, attrs map[string]string) {
 	if theme == nil {
 		return
 	}
 	attrs["data-gfw-themed"] = "true"
+	setFullBleedAttr(theme.FullBleed, attrs)
 	if theme.Appearance == "dark" || theme.Appearance == "light" {
 		attrs["data-gfw-appearance"] = theme.Appearance
 	}

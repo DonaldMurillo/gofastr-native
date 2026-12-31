@@ -42,14 +42,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 final class GoWebWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, WKNavigationDelegate, WKUIDelegate {
     private let webView: WKWebView
     private var titleObservation: NSKeyValueObservation?
+    private var fullBleed = false
+    private var appearanceName = ""
 {{if .Debuggable}}    private var evaluated = false
 {{end}}
     init() {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(GoSchemeHandler(), forURLScheme: appScheme)
         let bridge = GoBridge()
+        let chrome = GoChromeHandler()
         config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "gofastr")
+        config.userContentController.add(chrome, contentWorld: .page, name: "gofastrChrome")
+        config.userContentController.addUserScript(WKUserScript(source: Self.chromeScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 960, height: 640), configuration: config)
+        webView.autoresizingMask = [.width, .height]
         bridge.webView = webView
         webView.allowsBackForwardNavigationGestures = true
         webView.underPageBackgroundColor = .windowBackgroundColor
@@ -67,6 +73,7 @@ final class GoWebWindowController: NSWindowController, NSWindowDelegate, NSMenuI
         window.setFrameAutosaveName("Main")
         window.tabbingMode = .disallowed
         super.init(window: window)
+        chrome.controller = self
         window.delegate = self
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -139,8 +146,9 @@ final class GoWebWindowController: NSWindowController, NSWindowDelegate, NSMenuI
         }
     }
 
-{{if .Debuggable}}    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        // gofastr-native's check hook in development builds:
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        publishTitlebarInsets()
+{{if .Debuggable}}        // gofastr-native's check hook in development builds:
         // GOFASTR_MOBILE_EVAL is the body of an async JS function run once in
         // the first page; its result is logged.
         guard !evaluated, let script = ProcessInfo.processInfo.environment["GOFASTR_MOBILE_EVAL"] else { return }
@@ -151,9 +159,131 @@ final class GoWebWindowController: NSWindowController, NSWindowDelegate, NSMenuI
             case .failure(let e): NSLog("gofastr-native eval failed: %@", e.localizedDescription)
             }
         }
+{{end}}    }
+
+    // MARK: Full-bleed titlebar chrome
+
+    private static let chromeScript = """
+    (() => {
+      if (window.__gofastr_mac_chrome) return;
+      window.__gofastr_mac_chrome = true;
+      const post = msg => {
+        try { window.webkit?.messageHandlers?.gofastrChrome?.postMessage(msg); } catch (_) {}
+      };
+      let lastKey = '';
+      const sync = () => {
+        const screen = document.querySelector('[data-gfw-screen]');
+        const fullBleed = !!screen && screen.getAttribute('data-gfw-fullbleed') === 'true';
+        const appearance = (screen && screen.getAttribute('data-gfw-appearance')) || '';
+        const key = (fullBleed ? '1' : '0') + ':' + appearance;
+        if (key === lastKey) return;
+        lastKey = key;
+        post({ kind: 'chrome', fullBleed, appearance });
+      };
+      const interactive = 'a,button,input,select,textarea,summary,label,[role="button"],[tabindex],[contenteditable="true"],[data-gfw-view-action],[data-gfw-view-dest],[data-gfw-hold-action],[data-gfw-draggable],[data-gfw-droptarget],[data-gfw-motion],[data-gfw-scrub],[data-gfw-a11y-host],[data-gfw-component],[data-gfw-overlay][data-gfw-open],[data-gfw-no-drag]';
+      document.addEventListener('mousedown', event => {
+        if (event.button !== 0 || event.defaultPrevented) return;
+        const target = event.target;
+        if (!target || typeof target.closest !== 'function') return;
+        const tb = window.__gofastr_titlebar;
+        const inBand = !!(tb && tb.height > 0 && event.clientY >= 0 && event.clientY <= tb.height);
+        const inDrag = !!target.closest('[data-gfw-window-drag]');
+        if (!inBand && !inDrag) return;
+        if (target.closest(interactive)) return;
+        post({ kind: event.detail === 2 ? 'doubleClick' : 'drag' });
+      }, false);
+      const observer = new MutationObserver(sync);
+      observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-gfw-fullbleed', 'data-gfw-appearance'] });
+      sync();
+    })();
+    """
+
+    func applyChrome(fullBleed: Bool, appearance: String) {
+        guard let window else { return }
+        if appearance != appearanceName {
+            appearanceName = appearance
+            switch appearance {
+            case "dark": window.appearance = NSAppearance(named: .darkAqua)
+            case "light": window.appearance = NSAppearance(named: .aqua)
+            default: window.appearance = nil
+            }
+        }
+        if fullBleed != self.fullBleed {
+            self.fullBleed = fullBleed
+            if fullBleed {
+                window.styleMask.insert(.fullSizeContentView)
+                window.titlebarAppearsTransparent = true
+                window.titleVisibility = .hidden
+                window.titlebarSeparatorStyle = .none
+            } else {
+                window.styleMask.remove(.fullSizeContentView)
+                window.titlebarAppearsTransparent = false
+                window.titleVisibility = .visible
+                window.titlebarSeparatorStyle = .automatic
+            }
+            window.contentView?.needsLayout = true
+        }
+        publishTitlebarInsets()
     }
 
-{{end}}    // MARK: Page dialogs and files
+    func startWindowDrag() {
+        guard let window, let event = NSApp.currentEvent else { return }
+        window.performDrag(with: event)
+    }
+
+    func handleTitlebarDoubleClick() {
+        guard let window else { return }
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "Minimize": window.performMiniaturize(nil)
+        case "None": break
+        default: window.performZoom(nil)
+        }
+    }
+
+    private func titlebarInsets() -> (height: Int, leading: Int, trailing: Int) {
+        guard fullBleed, let window, !window.styleMask.contains(.fullScreen) else {
+            return (0, 0, 0)
+        }
+        let height = max(0, Int(round(window.frame.height - window.contentLayoutRect.height)))
+        let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
+            .compactMap { window.standardWindowButton($0) }
+            .filter { !$0.isHidden }
+        var leading = 78
+        if !buttons.isEmpty {
+            let rects = buttons.map { $0.convert($0.bounds, to: nil) }
+            if window.windowTitlebarLayoutDirection == .rightToLeft {
+                let minX = rects.map(\.minX).min() ?? 0
+                leading = max(0, Int(ceil(window.frame.width - minX + 12)))
+            } else {
+                let maxX = rects.map(\.maxX).max() ?? 0
+                leading = max(0, Int(ceil(maxX + 12)))
+            }
+        }
+        return (height, leading, 0)
+    }
+
+    private func publishTitlebarInsets() {
+        let insets = titlebarInsets()
+        let script = """
+        (() => {
+          const r = document.documentElement.style;
+          r.setProperty('--gfw-titlebar-height', '\(insets.height)px');
+          r.setProperty('--gfw-titlebar-leading', '\(insets.leading)px');
+          r.setProperty('--gfw-titlebar-trailing', '\(insets.trailing)px');
+          const next = { height: \(insets.height), leading: \(insets.leading), trailing: \(insets.trailing) };
+          const prev = window.__gofastr_titlebar;
+          if (!prev || prev.height !== next.height || prev.leading !== next.leading || prev.trailing !== next.trailing) {
+            window.__gofastr_titlebar = next;
+            window.dispatchEvent(new Event('gofastr:titlebar'));
+          }
+        })();
+        """
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    func windowDidResize(_ notification: Notification) { publishTitlebarInsets() }
+    func windowDidEnterFullScreen(_ notification: Notification) { publishTitlebarInsets() }
+    func windowDidExitFullScreen(_ notification: Notification) { publishTitlebarInsets() }    // MARK: Page dialogs and files
 
     /// A link or script that opens a new window opens its page in this one,
     /// or a web page in the browser.
@@ -214,6 +344,31 @@ final class GoWebWindowController: NSWindowController, NSWindowDelegate, NSMenuI
 
     func windowWillClose(_ notification: Notification) {
         titleObservation = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "gofastrChrome")
+    }
+}
+
+/// Receives full-bleed window chrome and titlebar drag messages from the page.
+final class GoChromeHandler: NSObject, WKScriptMessageHandler {
+    weak var controller: GoWebWindowController?
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame,
+              message.frameInfo.securityOrigin.protocol == appScheme,
+              let body = message.body as? [String: Any],
+              let kind = body["kind"] as? String else { return }
+        switch kind {
+        case "chrome":
+            let fullBleed = (body["fullBleed"] as? Bool) ?? false
+            let appearance = (body["appearance"] as? String) ?? ""
+            self.controller?.applyChrome(fullBleed: fullBleed, appearance: appearance)
+        case "drag":
+            self.controller?.startWindowDrag()
+        case "doubleClick":
+            self.controller?.handleTitlebarDoubleClick()
+        default:
+            break
+        }
     }
 }
 

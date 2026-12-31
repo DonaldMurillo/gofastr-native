@@ -213,6 +213,8 @@ type screens struct {
 	// width is the window's width in logical pixels, or 0 before the
 	// window reports one, which draws the wide layout.
 	width int
+	// titlebar holds the latest overlaid title-bar insets (e.g. macOS traffic lights).
+	titlebar nativeui.TitlebarInsets
 	// wide is the layout the last view drew: screens side by side, or
 	// one at a time.
 	wide bool

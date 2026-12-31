@@ -26,6 +26,7 @@ func (s *scene) placeView(item placedNode) {
 			slotSizes[id] = float64(scrollHeightAt(item.node.children[index], box.Dx()))
 		}
 	}
+	host.setSafeAreaTop(s.safeAreaTop)
 	host.update(content, viewSize{float64(box.Dx()), float64(box.Dy())}, slotSizes)
 	host.moved = false
 	s.items = append(s.items, item)

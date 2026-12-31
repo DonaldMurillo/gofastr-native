@@ -4191,7 +4191,7 @@
   const syncScreenThemeAttrs = (root, next) => {
     if (!root || !next) return;
     clearAppliedVstyle(root);
-    for (const attr of ['data-gfw-themed', 'data-gfw-appearance', 'data-gfw-vstyle']) {
+    for (const attr of ['data-gfw-themed', 'data-gfw-fullbleed', 'data-gfw-appearance', 'data-gfw-vstyle']) {
       if (next.hasAttribute?.(attr)) root.setAttribute(attr, next.getAttribute(attr));
       else root.removeAttribute?.(attr);
     }
@@ -4991,7 +4991,7 @@
       if (node.backdropHex) styles.push(`--gfw-overlay-backdrop:${node.backdropHex}`);
     } else if (kind === 'divider') {
       const t = node.thickness > 0 ? node.thickness : 1;
-      styles.push(`height:${Number(t).toFixed(2)}px`, `background:${node.tintHex || 'rgba(255,255,255,0.16)'}`, 'width:100%');
+      styles.push(`--gfw-divider-thickness:${Number(t).toFixed(2)}px`, `background:${node.tintHex || 'rgba(255,255,255,0.16)'}`);
     }
 
     if (node.style) {
@@ -5005,7 +5005,18 @@
         if (s.border.width > 0 && bc) styles.push(`border:${Number(s.border.width).toFixed(2)}px solid ${bc}`);
       }
       if (s.shadow) styles.push(`box-shadow:${Number(s.shadow.dx || 0).toFixed(1)}px ${Number(s.shadow.dy || 0).toFixed(1)}px ${Number(s.shadow.radius || 0).toFixed(1)}px ${s.shadow.colorHex || '#000'}`);
-      if (s.padding) styles.push(`padding:${Number(s.padding.top || 0).toFixed(2)}px ${Number(s.padding.trailing || 0).toFixed(2)}px ${Number(s.padding.bottom || 0).toFixed(2)}px ${Number(s.padding.leading || 0).toFixed(2)}px`);
+      if (s.safeArea) {
+        attrs['data-gfw-safe-area'] = 'true';
+        const p = s.padding || {};
+        styles.push(
+          `padding-top:calc(${Number(p.top || 0).toFixed(2)}px + max(env(safe-area-inset-top, 0px), var(--gfw-titlebar-height, 0px)))`,
+          `padding-right:calc(${Number(p.trailing || 0).toFixed(2)}px + env(safe-area-inset-right, 0px))`,
+          `padding-bottom:calc(${Number(p.bottom || 0).toFixed(2)}px + env(safe-area-inset-bottom, 0px))`,
+          `padding-left:calc(${Number(p.leading || 0).toFixed(2)}px + env(safe-area-inset-left, 0px))`
+        );
+      } else if (s.padding) {
+        styles.push(`padding:${Number(s.padding.top || 0).toFixed(2)}px ${Number(s.padding.trailing || 0).toFixed(2)}px ${Number(s.padding.bottom || 0).toFixed(2)}px ${Number(s.padding.leading || 0).toFixed(2)}px`);
+      }
       if (s.flex > 0) styles.push(`flex:${Number(s.flex).toFixed(2)}`);
       if (s.width > 0) styles.push(`width:${Number(s.width).toFixed(2)}px`);
       if (s.height > 0) styles.push(`height:${Number(s.height).toFixed(2)}px`);

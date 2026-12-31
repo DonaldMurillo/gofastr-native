@@ -40,7 +40,7 @@ func (h *viewHost) controlOps(it *viewItem, base viewOp, vis viewVisual, inside 
 	var ops []viewOp
 	switch v.Kind {
 	case nativeui.ViewImage:
-		top, leading, bottom, trailing := viewPaddingOf(v)
+		top, leading, bottom, trailing := h.paddingOf(v)
 		inner := viewRect{leading, top, max(0, it.frame.W-leading-trailing), max(0, it.frame.H-top-bottom)}
 		if inner.empty() {
 			return nil
@@ -64,7 +64,7 @@ func (h *viewHost) controlOps(it *viewItem, base viewOp, vis viewVisual, inside 
 		op.kind, op.image = viewOpImage, spec
 		ops = append(ops, op)
 	case nativeui.ViewTextInput:
-		top, leading, bottom, trailing := viewInputPadding(v)
+		top, leading, bottom, trailing := h.inputPadding(v)
 		inner := viewRect{leading, top, max(0, it.frame.W-leading-trailing), max(0, it.frame.H-top-bottom)}
 		value := v.Value
 		e := (*viewEdit)(nil)
@@ -108,7 +108,7 @@ func (h *viewHost) controlOps(it *viewItem, base viewOp, vis viewVisual, inside 
 			ops = append(ops, clipTo(caret, viewRect{inner.X - 1, inner.Y, inner.W + 2, inner.H}))
 		}
 	case nativeui.ViewSlider:
-		x0, x1, cy := viewSliderTrack(it)
+		x0, x1, cy := h.sliderTrack(it)
 		t := 0.0
 		if span := v.Max - v.Min; span > 0 {
 			t = max(0, min(1, (h.sliderValue(it)-v.Min)/span))
@@ -122,7 +122,7 @@ func (h *viewHost) controlOps(it *viewItem, base viewOp, vis viewVisual, inside 
 	case nativeui.ViewPicker:
 		selected := h.pickerSelected(it)
 		if v.PickerStyle == "menu" {
-			top, leading, bottom, trailing := viewInputPadding(v)
+			top, leading, bottom, trailing := h.inputPadding(v)
 			inner := viewRect{leading, top, max(0, it.frame.W-leading-trailing-viewChevronW), max(0, it.frame.H-top-bottom)}
 			text, ink := "Choose…", h.inkOf(v).withAlpha(0.45)
 			if i := viewPickerIndex(v, selected); i >= 0 {

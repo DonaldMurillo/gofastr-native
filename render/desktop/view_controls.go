@@ -418,7 +418,7 @@ func (h *viewHost) placeCaret(it *viewItem, local viewPoint) {
 	if e == nil {
 		return
 	}
-	top, leading, _, trailing := viewInputPadding(it.view)
+	top, leading, _, trailing := h.inputPadding(it.view)
 	innerW := max(0, it.frame.W-leading-trailing)
 	_, _, scroll := h.caretAt(it, e, innerW)
 	lines := strings.Split(e.value, "\n")
@@ -449,13 +449,17 @@ func (h *viewHost) placeCaret(it *viewItem, local viewPoint) {
 	e.caret = offset + best
 }
 
-// viewInputPadding is a text input's or picker's padding: its own, or the
-// default inset of a field.
-func viewInputPadding(v *nativeui.View) (top, leading, bottom, trailing float64) {
+// inputPadding is a text input's or picker's padding: its own, or the
+// default inset of a field, including any active safe-area top inset.
+func (h *viewHost) inputPadding(v *nativeui.View) (top, leading, bottom, trailing float64) {
 	if v.Style != nil && v.Style.Padding != nil {
-		return viewPaddingOf(v)
+		return h.paddingOf(v)
 	}
-	return viewInputPadY, viewInputPadX, viewInputPadY, viewInputPadX
+	top = viewInputPadY
+	if v.Style != nil && v.Style.SafeArea && h.safeAreaTop > 0 {
+		top += h.safeAreaTop
+	}
+	return top, viewInputPadX, viewInputPadY, viewInputPadX
 }
 
 // --- sliders ---
@@ -492,14 +496,14 @@ func (h *viewHost) sliderValue(it *viewItem) float64 {
 }
 
 // sliderTrack is a slider's track in its own pixels.
-func viewSliderTrack(it *viewItem) (x0, x1, y float64) {
-	top, leading, bottom, trailing := viewPaddingOf(it.view)
+func (h *viewHost) sliderTrack(it *viewItem) (x0, x1, y float64) {
+	top, leading, bottom, trailing := h.paddingOf(it.view)
 	return leading + viewSliderThumb/2, it.frame.W - trailing - viewSliderThumb/2, top + (it.frame.H-top-bottom)/2
 }
 
 // sliderAt is the value under x in a slider's own pixels.
 func (h *viewHost) sliderAt(it *viewItem, x float64) float64 {
-	x0, x1, _ := viewSliderTrack(it)
+	x0, x1, _ := h.sliderTrack(it)
 	t := 0.0
 	if x1 > x0 {
 		t = max(0, min(1, (x-x0)/(x1-x0)))

@@ -875,7 +875,7 @@ func TestScreensReportViewportAndRelayOnResize(t *testing.T) {
 		return func() bool { return true }
 	}
 	h.w = newScreens(app, t.TempDir(), inline, after, nil, nil)
-	h.w.viewportChanged(700, 760, 2)
+	h.w.viewportChanged(700, 760, 2, nativeui.TitlebarInsets{})
 	h.refresh()
 	first := seen()
 	mustErrIf(t, len(first) == 0 || first[0].Width != 700 || first[0].Height != 760 || first[0].Scale != 2 ||
@@ -885,8 +885,8 @@ func TestScreensReportViewportAndRelayOnResize(t *testing.T) {
 	host := item.state.view
 	mustErrIf(t, host == nil || host.items["#layout"].view.Text != "One column", "the narrow layout was not drawn")
 	before, _ := h.w.controller.State(0)
-	h.view.viewport(1000, 760, 2)
-	h.view.viewport(1200, 800, 2)
+	h.view.viewport(1000, 760, 2, nativeui.TitlebarInsets{})
+	h.view.viewport(1200, 800, 2, nativeui.TitlebarInsets{Height: 28, Leading: 78})
 	mustErrIf(t, len(h.timers) == 0, "a resize scheduled no report")
 	timers := h.timers
 	h.timers = nil
@@ -895,7 +895,7 @@ func TestScreensReportViewportAndRelayOnResize(t *testing.T) {
 	}
 	h.refresh()
 	all := seen()
-	if last := all[len(all)-1]; last.Width != 1200 || last.Height != 800 || last.Orientation != nativeui.OrientationLandscape {
+	if last := all[len(all)-1]; last.Width != 1200 || last.Height != 800 || last.Orientation != nativeui.OrientationLandscape || last.Titlebar != (nativeui.TitlebarInsets{Height: 28, Leading: 78}) {
 		t.Fatalf("resize viewport = %+v", last)
 	}
 	item = findViewItem(t, &h.s)
@@ -914,7 +914,7 @@ func TestGPUWindowReportsViewportOnlyOnChange(t *testing.T) {
 	var scales []float64
 	t.Setenv("NO_AT_BRIDGE", "1")
 	w, err := newGPUWindow(t.Context(), func() View {
-		return View{viewport: func(width, height int, scale float64) {
+		return View{viewport: func(width, height int, scale float64, _ nativeui.TitlebarInsets) {
 			reports = append(reports, image.Pt(width, height))
 			scales = append(scales, scale)
 		}}
@@ -1105,4 +1105,94 @@ func TestGPUWindowSyncWindowVisibilityRoutesToView(t *testing.T) {
 	}
 	w.syncWindowVisibility(true)
 	mustErrIf(t, len(events) != 3 || !events[2], "restore sync did not fire callback: events=%v", events)
+}
+
+func TestGPUWindowFullBleedTitlebarInsetsAndDrag(t *testing.T) {
+	t.Setenv("NO_AT_BRIDGE", "1")
+	var gotTitlebar nativeui.TitlebarInsets
+	var tapped, drags, zooms int
+	topBar := nativeui.HStack(0,
+		nativeui.Box().Width(78),
+		nativeui.Button("Workspace", "pick").WithID("ws").Width(120).Height(28),
+		nativeui.Spacer(1),
+	).Height(28)
+	body := nativeui.Box(nativeui.Text("Body").WithID("body-text")).WithID("safe-body").SafeArea()
+	leaf := nativeui.Text("Leaf").WithID("safe-leaf").SafeArea()
+	root := nativeui.VStack(0, topBar, body, leaf)
+	w, err := newGPUWindow(t.Context(), func() View {
+		return View{
+			FullBleed: true,
+			Content: viewHostNode("main-view", viewContent{
+				root:  &root,
+				theme: &nativeui.ScreenTheme{FullBleed: true},
+				dispatch: func(action string, _ map[string]string) {
+					if action == "pick" {
+						tapped++
+					}
+				},
+			}),
+			viewport: func(_, _ int, _ float64, tb nativeui.TitlebarInsets) { gotTitlebar = tb },
+		}
+	})
+	mustErr(t, err)
+	w.windowVisible = func() bool { return false }
+	w.applyTitlebar = func(fullBleed bool) nativeui.TitlebarInsets {
+		if fullBleed {
+			return nativeui.TitlebarInsets{Height: 28, Leading: 78}
+		}
+		return nativeui.TitlebarInsets{}
+	}
+	w.dragWindow = func() { drags++ }
+	w.zoomWindow = func() { zooms++ }
+	w.layoutSize = image.Pt(800, 600)
+	w.deviceScale = 2
+	mustErr(t, w.Update())
+	mustErrIf(t, gotTitlebar != (nativeui.TitlebarInsets{Height: 28, Leading: 78}), "reported titlebar = %+v", gotTitlebar)
+	item, ok := w.scene.find("main-view")
+	mustErrIf(t, !ok || item.state.view == nil, "missing view host")
+	safeBody := item.state.view.items["#safe-body"]
+	bodyText := item.state.view.items["#body-text"]
+	mustErrIf(t, safeBody == nil || bodyText == nil || bodyText.frame.Y != 28, "safe-area top offset = %v", bodyText)
+	safeLeaf := item.state.view.items["#safe-leaf"]
+	mustErrIf(t, safeLeaf == nil, "missing safe-area leaf")
+	var leafPainted bool
+	for _, op := range item.state.view.paintOps(time.Now(), false) {
+		if op.key == "#safe-leaf" && op.kind == viewOpText {
+			leafPainted = true
+			wantY := safeLeaf.frame.Y + 28
+			mustErrIf(t, op.m.ty != wantY, "safe-area leaf painted at y=%v, want %v", op.m.ty, wantY)
+		}
+	}
+	mustErrIf(t, !leafPainted, "safe-area leaf text op missing")
+
+	w.button(image.Pt(120, 14), true, true)
+	w.button(image.Pt(120, 14), false, false)
+	mustErrIf(t, tapped != 1 || drags != 0, "button in titlebar: tapped=%d drags=%d", tapped, drags)
+
+	w.button(image.Pt(400, 14), true, true)
+	w.button(image.Pt(400, 14), false, false)
+	mustErrIf(t, drags != 1 || zooms != 0, "first empty titlebar click: drags=%d zooms=%d", drags, zooms)
+
+	w.button(image.Pt(400, 14), true, true)
+	w.button(image.Pt(400, 14), false, false)
+	mustErrIf(t, drags != 1 || zooms != 1, "double-click on empty titlebar: drags=%d zooms=%d", drags, zooms)
+
+	sc := &screens{titlebar: nativeui.TitlebarInsets{Height: 28, Leading: 78}}
+	pushed := nativeframe.Frame{Panes: []nativeframe.PaneView{{
+		Key: "detail", Level: 1, Heading: "Detail", CanGoBack: true,
+		Theme: &nativeui.ScreenTheme{FullBleed: true},
+	}}}
+	var s scene
+	mustErr(t, s.set(sc.frameNode(pushed)))
+	s.layout(image.Pt(800, 600))
+	back, found := s.find("pane1-back")
+	mustErrIf(t, !found || back.box.Min.X < 78, "pushed full-bleed back button = %+v (found=%v)", back.box, found)
+	tabbed := nativeframe.Frame{
+		Tabs:  []nativeframe.TabView{{Label: "Home"}},
+		Panes: pushed.Panes,
+	}
+	mustErr(t, s.set(sc.frameNode(tabbed)))
+	s.layout(image.Pt(800, 600))
+	back, found = s.find("pane1-back")
+	mustErrIf(t, !found || back.box.Min.X >= 78, "tabbed full-bleed back button should not double-inset: %+v", back.box)
 }

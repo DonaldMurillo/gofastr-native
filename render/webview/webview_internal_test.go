@@ -888,7 +888,7 @@ func TestWebViewRendersComposableViewAndComponentSlot(t *testing.T) {
 				WithStyle(nativeui.ViewStyle{Background: nativeui.Solid("#0B0D14"), Border: &nativeui.BorderStyle{ColorHex: "#38BDF8", Width: 2, Radius: 16}, RotationDeg: 180}).
 				WithGestures(nativeui.ViewGestures{OnTap: &nativeui.ViewAction{Action: "inc", Values: map[string]string{"delta": "1"}}}),
 				nativeui.SlotNode("embedded"),
-			)).WithID("root").WithAnimation(nativeui.ViewAnimation{Kind: "pulse"})
+			)).WithID("root").WithStyle(nativeui.ViewStyle{SafeArea: true, Padding: nativeui.UniformPadding(8)}).WithAnimation(nativeui.ViewAnimation{Kind: "pulse"})
 			header := nativeui.SlotNode("composer_slot")
 			return nativeui.Screen{
 				Title: "View Test", Composer: &nativeui.Composer{Action: "inc", Header: &header},
@@ -900,7 +900,7 @@ func TestWebViewRendersComposableViewAndComponentSlot(t *testing.T) {
 		Actions: map[string]nativeui.Handle{"inc": noopViewAction},
 	}, testViewSlotDef)
 	expectViewMarkup(t, "composable view", body,
-		[]string{`data-gfw-view=""`, `data-gfw-appearance="dark"`, `data-gfw-fullbleed="true"`, `rotate(180.00deg)`, `data-gfw-view-action="inc"`, `data-gfw-component="embedded"`, `gfw-anim-pulse`}, nil)
+		[]string{`data-gfw-view=""`, `data-gfw-appearance="dark"`, `data-gfw-fullbleed="true"`, `data-gfw-safe-area="true"`, `var(--gfw-titlebar-height, 0px)`, `rotate(180.00deg)`, `data-gfw-view-action="inc"`, `data-gfw-component="embedded"`, `gfw-anim-pulse`}, nil)
 	for _, id := range []string{"embedded", "composer_slot"} {
 		if n := strings.Count(body, `data-gfw-component="`+id+`"`); n != 1 {
 			t.Fatalf("expected slotted component %q to render once, got %d", id, n)

@@ -173,12 +173,42 @@ struct MacSaved: Decodable {
     let draftKey: String?
 }
 
+struct MacViewFill: Decodable, Equatable {
+    let solidHex: String?
+}
+
+struct MacScreenTheme: Decodable, Equatable {
+    let appearance: String?
+    let background: MacViewFill?
+    let accentHex: String?
+    let fullBleed: Bool?
+    let sheetStyle: String?
+}
+
+func macParseHexColor(_ raw: String?) -> NSColor? {
+    guard var hex = raw?.trimmingCharacters(in: .whitespacesAndNewlines), hex.hasPrefix("#") else { return nil }
+    hex.removeFirst()
+    guard hex.count == 6 || hex.count == 8, let value = UInt64(hex, radix: 16) else { return nil }
+    if hex.count == 6 {
+        let r = CGFloat((value >> 16) & 0xFF) / 255
+        let g = CGFloat((value >> 8) & 0xFF) / 255
+        let b = CGFloat(value & 0xFF) / 255
+        return NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
+    }
+    let r = CGFloat((value >> 24) & 0xFF) / 255
+    let g = CGFloat((value >> 16) & 0xFF) / 255
+    let b = CGFloat((value >> 8) & 0xFF) / 255
+    let a = CGFloat(value & 0xFF) / 255
+    return NSColor(srgbRed: r, green: g, blue: b, alpha: a)
+}
+
 struct MacScreen: Decodable {
     var route: String
     let title: String
     let prompt: String?
     let text: String?
     let richText: MacRichText?
+    var theme: MacScreenTheme? = nil
     let actions: [MacAction]?
     let appMenu: [MacMenuGroup]?
     let list: MacList?
@@ -1667,6 +1697,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             showSelectionCount()
         }
         refreshToolbar()
+        syncWindowChrome()
         syncAppMenu()
         syncFileDropTargets()
     }
@@ -1701,6 +1732,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             content.select(route: first.screen.route)
         }
         refreshToolbar()
+        syncWindowChrome()
         syncAppMenu()
         syncFileDropTargets()
     }
@@ -3026,6 +3058,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 } else if detailStack.last === session {
                     detail.show(session)
                     refreshToolbar()
+                    syncWindowChrome()
                     syncAppMenu()
                 }
             }
@@ -3129,6 +3162,38 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
         while !toolbar.items.isEmpty { toolbar.removeItem(at: 0) }
         for id in ids { toolbar.insertItem(withItemIdentifier: id, at: toolbar.items.count) }
+    }
+
+    private func syncWindowChrome() {
+        guard let window else { return }
+        let theme = contentSession?.screen.theme ?? detailStack.last?.screen.theme
+        let fullBleed = theme?.fullBleed == true
+        switch theme?.appearance {
+        case "dark": window.appearance = NSAppearance(named: .darkAqua)
+        case "light": window.appearance = NSAppearance(named: .aqua)
+        default: window.appearance = nil
+        }
+        window.backgroundColor = macParseHexColor(theme?.background?.solidHex) ?? .windowBackgroundColor
+        if fullBleed {
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            window.isMovableByWindowBackground = true
+            let hasControls = (window.toolbar?.items ?? []).contains {
+                $0.itemIdentifier != .flexibleSpace &&
+                $0.itemIdentifier != .sidebarTrackingSeparator &&
+                $0.itemIdentifier != Self.detailSeparator
+            }
+            window.toolbarStyle = hasControls ? .unifiedCompact : .unified
+            window.toolbar?.isVisible = hasControls
+        } else {
+            window.titleVisibility = .visible
+            window.titlebarAppearsTransparent = false
+            window.titlebarSeparatorStyle = .automatic
+            window.toolbarStyle = .unified
+            window.toolbar?.isVisible = true
+            window.isMovableByWindowBackground = false
+        }
     }
 
     public func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {

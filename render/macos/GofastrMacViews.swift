@@ -137,6 +137,8 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     /// The mounted form can be removed while its session stays on the navigation stack.
     private weak var formSession: MacSession?
     private var stack: NSStackView!
+    private var topConstraint: NSLayoutConstraint!
+    private var bottomConstraint: NSLayoutConstraint!
 
     init(column: MacColumn) {
         self.column = column
@@ -249,16 +251,33 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         for view in [titles, progressView, headerRow, footerRow] {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
+        // The pane root extends under the transparent title bar via
+        // fullSizeContentView; full-bleed removes the 12 pt top gap while
+        // keeping structured pane content flush below traffic lights / toolbar.
+        topConstraint = stack.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 12)
+        bottomConstraint = stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 12),
+            topConstraint,
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
+            bottomConstraint,
             message.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             message.centerYAnchor.constraint(equalTo: root.centerYAnchor),
             message.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -48),
         ])
         view = root
+    }
+
+    private func applyPaneTheme(_ theme: MacScreenTheme?) {
+        let fullBleed = theme?.fullBleed == true
+        topConstraint.constant = fullBleed ? 0 : 12
+        bottomConstraint.constant = fullBleed ? 0 : -12
+        if let color = macParseHexColor(theme?.background?.solidHex) {
+            view.wantsLayer = true
+            view.layer?.backgroundColor = color.cgColor
+        } else {
+            view.layer?.backgroundColor = nil
+        }
     }
 
     /// The preferred control to receive initial keyboard focus in this pane.
@@ -292,6 +311,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         progressSpacer.isHidden = true
         media.show(nil)
         stack.isHidden = true
+        applyPaneTheme(nil)
         message.stringValue = text
         message.isHidden = false
     }
@@ -323,9 +343,10 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         showMedia(session)
         stack.isHidden = false
         if !noteRoutes.contains(screen.route) { clearNote() }
+        applyPaneTheme(screen.theme)
         // In the content column the window title already names the screen,
-        // and a document's title field is its heading.
-        let titled = column != .content && screen.form?.isDocument != true
+        // a document's title field is its heading, and full-bleed hides chrome.
+        let titled = column != .content && screen.form?.isDocument != true && screen.theme?.fullBleed != true
         heading.stringValue = titled ? screen.title : ""
         prompt.stringValue = titled ? (screen.prompt ?? "") : ""
         heading.superview?.isHidden = heading.stringValue.isEmpty && prompt.stringValue.isEmpty
