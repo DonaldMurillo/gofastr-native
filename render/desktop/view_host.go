@@ -86,14 +86,16 @@ type viewHost struct {
 
 	// laid out: the tree, its items in tree order, by key, and the size
 	// and inputs of the layout.
-	root      *viewItem
-	order     []*viewItem
-	items     map[string]*viewItem
-	size      viewSize
-	laidRoot  *nativeui.View
-	slotSizes map[string]float64
-	visuals   []viewVisual
-	animating bool
+	root        *viewItem
+	order       []*viewItem
+	items       map[string]*viewItem
+	size        viewSize
+	safeAreaTop float64
+	laidRoot    *nativeui.View
+	laidSafeTop float64
+	slotSizes   map[string]float64
+	visuals     []viewVisual
+	animating   bool
 
 	states map[string]*viewNodeState
 	// store keeps the local state of a tree that declares any; the tree
@@ -152,6 +154,13 @@ func (h *viewHost) motionState(it *viewItem) *viewMotionState {
 	return state.motion
 }
 
+func (h *viewHost) setSafeAreaTop(top float64) {
+	if top < 0 {
+		top = 0
+	}
+	h.safeAreaTop = top
+}
+
 // update takes the node's content and size and lays the tree out again
 // when the tree, the size or a mounted slot's height changed. Keyed state
 // follows nodes that keep their keys and kinds.
@@ -165,7 +174,7 @@ func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[stri
 		clear(h.states)
 		return
 	}
-	if content.root == h.laidRoot && size == h.size && maps.Equal(slotSizes, h.slotSizes) {
+	if content.root == h.laidRoot && size == h.size && h.safeAreaTop == h.laidSafeTop && maps.Equal(slotSizes, h.slotSizes) {
 		return
 	}
 	if content.root != h.laidRoot {
@@ -179,7 +188,7 @@ func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[stri
 			h.store = nil
 		}
 	}
-	h.laidRoot, h.size, h.slotSizes = content.root, size, maps.Clone(slotSizes)
+	h.laidRoot, h.size, h.laidSafeTop, h.slotSizes = content.root, size, h.safeAreaTop, maps.Clone(slotSizes)
 	h.relayout()
 }
 
@@ -192,7 +201,9 @@ func (h *viewHost) relayout() {
 	}
 	size := h.size
 	h.root, h.order = buildViewItems(tree, keyOf)
-	newViewLayouter(h.text, h.slotSizes).layout(h.root, size.W, size.H)
+	l := newViewLayouter(h.text, h.slotSizes)
+	l.safeAreaTop = h.safeAreaTop
+	l.layout(h.root, size.W, size.H)
 	previous := h.items
 	h.items = make(map[string]*viewItem, len(h.order))
 	now := h.now()
@@ -313,6 +324,9 @@ func (h *viewHost) slotFrames(now time.Time) map[string]viewSlotFrame {
 		}
 		box := v.m.bounds(it.frame.W, it.frame.H)
 		top, leading, bottom, trailing := viewPaddingOf(it.view)
+		if it.view.Style != nil && it.view.Style.SafeArea {
+			top += h.safeAreaTop
+		}
 		box = viewRect{box.X + leading, box.Y + top, max(0, box.W-leading-trailing), max(0, box.H-top-bottom)}
 		out[it.view.ComponentID] = viewSlotFrame{box: box, clip: v.clip, alpha: v.alpha}
 	}

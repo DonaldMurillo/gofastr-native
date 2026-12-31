@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -31,11 +32,18 @@ func (w *screens) resized(width int, focus string) bool {
 	return true
 }
 
-// viewportChanged takes the window's logical size and display scale and
-// passes them to the controller, which reports them to the runtime once
-// the size holds still.
-func (w *screens) viewportChanged(width, height int, scale float64) {
-	w.controller.SetViewport(nativeui.Viewport{Width: float64(width), Height: float64(height), Scale: scale, DeviceClass: nativeui.DeviceClassDesktop})
+// viewportChanged takes the window's logical size, display scale and
+// overlaid title-bar insets and passes them to the controller, which
+// reports them to the runtime once the size holds still.
+func (w *screens) viewportChanged(width, height int, scale float64, titlebar nativeui.TitlebarInsets) {
+	if w.titlebar != titlebar {
+		w.titlebar = titlebar
+		select {
+		case w.updates <- struct{}{}:
+		default:
+		}
+	}
+	w.controller.SetViewport(nativeui.Viewport{Width: float64(width), Height: float64(height), Scale: scale, DeviceClass: nativeui.DeviceClassDesktop, Titlebar: titlebar})
 }
 
 // visibilityChanged updates foreground visibility when the GPU window is
@@ -96,13 +104,21 @@ func (w *screens) build() View {
 		tray = w.screenNotificationArea(frame)
 	}
 	return View{
-		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, viewport: w.viewportChanged, visibility: w.visibilityChanged, fileDrops: w.fileDrops,
+		Title: title, Content: content, Focus: focus, Close: w.close, FullBleed: frameFullBleed(frame), resize: w.resized, viewport: w.viewportChanged, visibility: w.visibilityChanged, fileDrops: w.fileDrops,
 		appMenu: w.screenAppMenu(frame), notificationArea: tray,
 		teardown: w.controller.FinalizeKeepAwake,
 		shortcut: func(focus, dialog string, letter byte, shift bool) bool {
 			return w.pressScreenShortcut(frame, focus, dialog, letter, shift)
 		},
 	}
+}
+
+func frameFullBleed(frame nativeframe.Frame) bool {
+	if len(frame.Panes) == 0 {
+		return false
+	}
+	p := frame.Panes[0]
+	return p.Theme != nil && p.Theme.FullBleed
 }
 
 // refocus is where the focus goes when a resize changes the layout and
@@ -253,7 +269,11 @@ func (w *screens) frameNode(frame nativeframe.Frame) Node {
 	for i, tab := range frame.Tabs {
 		labels[i] = tab.Label
 	}
-	return TabStrip("tabs", Tabs{Labels: labels, Selected: max(0, frame.ActiveTab), Change: w.controller.OpenTab}, main)
+	leadingInset := 0
+	if frameFullBleed(frame) && w.titlebar.Leading > 0 {
+		leadingInset = int(math.Ceil(w.titlebar.Leading))
+	}
+	return TabStrip("tabs", Tabs{Labels: labels, Selected: max(0, frame.ActiveTab), Change: w.controller.OpenTab, LeadingInset: leadingInset}, main)
 }
 
 // paneNode draws one screen of the window: a toolbar with Back, the
@@ -261,7 +281,11 @@ func (w *screens) frameNode(frame nativeframe.Frame) Node {
 // pane of a split the actions go on a row of their own under the heading.
 func (w *screens) paneNode(p nativeframe.PaneView, narrow bool) Node {
 	key := paneKey(p)
+	fullBleed := p.Theme != nil && p.Theme.FullBleed
 	bar := []Node{}
+	if fullBleed && p.Level == 0 && w.titlebar.Leading > 0 {
+		bar = append(bar, Node{}.Width(int(math.Ceil(w.titlebar.Leading))))
+	}
 	if p.CanGoBack {
 		bar = append(bar, PushButton(key+"-back", Button{Label: "Back", Icon: IconBack, Press: w.controller.Back}).Width(iconButtonWidth))
 	}
@@ -283,8 +307,8 @@ func (w *screens) paneNode(p nativeframe.PaneView, narrow bool) Node {
 		body = []Node{Scroll(scrollKey, VStack(8, body...))}
 	}
 	pane := VStack(8, append(rows, body...)...).Padding(12)
-	if p.View != nil && p.Theme != nil && p.Theme.FullBleed {
-		// A full-bleed view fills the pane edge to edge, with a toolbar
+	if fullBleed {
+		// A full-bleed screen fills the pane edge to edge, with a toolbar
 		// only when it has Back or actions to offer.
 		if !p.CanGoBack && len(w.actionNodes(p)) == 0 {
 			rows = nil

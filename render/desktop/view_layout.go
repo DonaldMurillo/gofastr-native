@@ -292,8 +292,17 @@ type viewMeasureKey struct {
 type viewLayouter struct {
 	text viewTextMeasurer
 	// slots are the heights of mounted components by ID.
-	slots map[string]float64
-	memo  map[viewMeasureKey]viewSize
+	slots       map[string]float64
+	safeAreaTop float64
+	memo        map[viewMeasureKey]viewSize
+}
+
+func (l *viewLayouter) paddingOf(v *nativeui.View) (top, leading, bottom, trailing float64) {
+	top, leading, bottom, trailing = viewPaddingOf(v)
+	if v.Style != nil && v.Style.SafeArea && l.safeAreaTop > 0 {
+		top += l.safeAreaTop
+	}
+	return top, leading, bottom, trailing
 }
 
 func newViewLayouter(text viewTextMeasurer, slots map[string]float64) *viewLayouter {
@@ -361,7 +370,7 @@ func (l *viewLayouter) measure(it *viewItem, aw, ah float64) viewSize {
 	if st.MaxWidth > 0 {
 		aw = min(aw, st.MaxWidth)
 	}
-	top, leading, bottom, trailing := viewPaddingOf(it.view)
+	top, leading, bottom, trailing := l.paddingOf(it.view)
 	content := l.content(it, max(0, aw-leading-trailing), max(0, ah-top-bottom))
 	w, h := content.W+leading+trailing, content.H+top+bottom
 	if fixedW > 0 {
@@ -627,7 +636,7 @@ func (l *viewLayouter) stackContent(it *viewItem, horizontal bool, iw, ih, spaci
 func (l *viewLayouter) place(it *viewItem, w, h float64) {
 	it.frame.W, it.frame.H = max(0, w), max(0, h)
 	v := it.view
-	top, leading, bottom, trailing := viewPaddingOf(v)
+	top, leading, bottom, trailing := l.paddingOf(v)
 	inner := viewRect{leading, top, max(0, w-leading-trailing), max(0, h-top-bottom)}
 	it.font = viewFontOf(v)
 	switch v.Kind {
@@ -962,7 +971,7 @@ func (l *viewLayouter) placeOverlay(it *viewItem, inner viewRect, align string) 
 func (l *viewLayouter) placeScroll(it *viewItem, inner viewRect) {
 	v := it.view
 	spacing := viewScrollSpacing(v)
-	top, leading, bottom, trailing := viewPaddingOf(v)
+	top, leading, bottom, trailing := l.paddingOf(v)
 	it.viewport = inner
 	if v.Axis == "horizontal" {
 		natural := l.stackContent(it, true, math.Inf(1), inner.H, spacing).W

@@ -232,6 +232,77 @@ func checkSecondaryWindowRouteValidation() {
         expect(!macValidWindowRoute(invalid), "invalid route should be rejected: " + invalid)
     }
 }
+
+func checkFullBleedWindowChrome(in dir: URL) throws {
+    let lock = NSLock()
+    var mode = "bare"
+    let backend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/" }, command: { raw in
+        let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+        func makeReply(_ fields: [String: Any]) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: fields.merging(["version": 1]) { $1 }), as: UTF8.self)
+        }
+        lock.lock()
+        let current = mode
+        lock.unlock()
+        switch input["kind"] as! String {
+        case "hello":
+            let caps = (input["hello"] as! [String: Any])["capabilities"] as! [String: String]
+            return try makeReply(["connection": "fb-conn", "contract": ["version": 1, "renderer": "appkit", "capabilities": caps]])
+        case "open":
+            let route = input["route"] as? String ?? "/"
+            var screen: [String: Any] = ["route": route, "title": "Workspace", "text": "Body"]
+            switch current {
+            case "bare":
+                screen["theme"] = ["appearance": "dark", "background": ["solidHex": "#141416"], "fullBleed": true]
+            case "compact":
+                screen["theme"] = ["appearance": "dark", "background": ["solidHex": "#141416"], "fullBleed": true]
+                screen["actions"] = [["id": "new", "label": "New", "primary": true]]
+            default:
+                break
+            }
+            return try makeReply(["instance": "fb-\(current)", "screen": screen])
+        case "action":
+            let next = input["action"] as? String ?? "standard"
+            lock.lock()
+            mode = next
+            lock.unlock()
+            return try makeReply(["response": ["navigation": ["kind": "reload"]]])
+        default:
+            return try makeReply([:])
+        }
+    })
+    let hooks = MacWindowHooks(terminate: {}, replyTerminate: { _ in })
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), hooks: hooks)
+    renderer.start(directory: dir.path, title: "FullBleedTest")
+    awaitUI("full-bleed bare screen opens") { renderer.hostWindow != nil && !renderer.isBusy }
+    let win = renderer.hostWindow!
+    expect(win.styleMask.contains(.fullSizeContentView), "full-bleed uses fullSizeContentView")
+    expect(win.titleVisibility == .hidden, "full-bleed hides title text")
+    expect(win.titlebarAppearsTransparent, "full-bleed uses transparent titlebar")
+    expect(win.titlebarSeparatorStyle == .none, "full-bleed removes titlebar separator")
+    expect(win.isMovableByWindowBackground, "full-bleed enables window background dragging")
+    expect(win.toolbar?.isVisible == false, "full-bleed without toolbar items hides empty toolbar")
+    expect(win.appearance?.name == .darkAqua, "full-bleed applies dark appearance")
+    lock.lock(); mode = "compact"; lock.unlock()
+    let compact = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), hooks: hooks)
+    compact.start(directory: dir.path, title: "CompactTest")
+    awaitUI("full-bleed compact screen opens") { compact.hostWindow != nil && !compact.isBusy }
+    let compactWin = compact.hostWindow!
+    expect(compactWin.titleVisibility == .hidden && compactWin.titlebarAppearsTransparent, "compact full-bleed hides titlebar")
+    expect(compactWin.toolbar?.isVisible == true && compactWin.toolbarStyle == .unifiedCompact, "full-bleed with actions uses compact toolbar")
+    lock.lock(); mode = "standard"; lock.unlock()
+    let standard = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), hooks: hooks)
+    standard.start(directory: dir.path, title: "StandardTest")
+    awaitUI("standard screen opens") { standard.hostWindow != nil && !standard.isBusy }
+    let stdWin = standard.hostWindow!
+    expect(stdWin.titleVisibility == .visible && !stdWin.titlebarAppearsTransparent && stdWin.toolbarStyle == .unified && stdWin.toolbar?.isVisible == true && !stdWin.isMovableByWindowBackground, "standard screen keeps default titlebar chrome")
+    win.close()
+    compactWin.close()
+    stdWin.close()
+    renderer.stop()
+    compact.stop()
+    standard.stop()
+}
 func checkSecondaryWindowsLegacyDiscard(in dir: URL, acceptsSecondaryWindows: Bool, quit: Bool, multiple: Bool = false) throws {
     let lock = NSLock()
     var hellos: [[String: String]] = []

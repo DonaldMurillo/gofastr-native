@@ -31,9 +31,24 @@ const (
 const (
 	maxViewportDimension = 16384
 	maxViewportScale     = 6
+	maxTitlebarHeight    = 256
+	maxTitlebarEdge      = 512
 	mediumViewportWidth  = 600
 	expandedViewportWide = 840
 )
+
+// TitlebarInsets describes the region occupied by host window controls
+// (such as macOS traffic-light buttons) when a full-bleed screen extends
+// into the title bar. Zero when the host draws a separate title bar or in
+// native full-screen mode.
+type TitlebarInsets struct {
+	// Height is the title-bar band height in logical points (0..256).
+	Height float64 `json:"height,omitempty"`
+	// Leading is the leading inset occupied by window controls (0..512).
+	Leading float64 `json:"leading,omitempty"`
+	// Trailing is the trailing inset occupied by window controls (0..512).
+	Trailing float64 `json:"trailing,omitempty"`
+}
 
 // Viewport describes the renderer's current logical screen/window dimensions
 // and layout classification. The zero value means the renderer has not
@@ -50,6 +65,11 @@ type Viewport struct {
 	DeviceClass string `json:"deviceClass,omitempty"`
 	// Scale is the display density multiplier (optional, 0 or 1..6).
 	Scale float64 `json:"scale,omitempty"`
+	// Titlebar reports the logical inset occupied by overlaid window
+	// controls (such as macOS traffic lights) when content extends into
+	// the title bar. Zero when the title bar is separate or in native
+	// full-screen mode.
+	Titlebar TitlebarInsets `json:"titlebar,omitzero"`
 }
 
 // NormalizeViewport validates a reported viewport and fills in the
@@ -71,6 +91,19 @@ func NormalizeViewport(viewport Viewport) (Viewport, error) {
 	}
 	if scale := viewport.Scale; math.IsNaN(scale) || math.IsInf(scale, 0) || scale != 0 && (scale < 1 || scale > maxViewportScale) {
 		return Viewport{}, fmt.Errorf("nativeui: viewport scale must be 0 or within 1..%d", maxViewportScale)
+	}
+	for _, inset := range [...]struct {
+		name  string
+		value float64
+		limit float64
+	}{
+		{"titlebar height", viewport.Titlebar.Height, maxTitlebarHeight},
+		{"titlebar leading", viewport.Titlebar.Leading, maxTitlebarEdge},
+		{"titlebar trailing", viewport.Titlebar.Trailing, maxTitlebarEdge},
+	} {
+		if math.IsNaN(inset.value) || math.IsInf(inset.value, 0) || inset.value < 0 || inset.value > inset.limit {
+			return Viewport{}, fmt.Errorf("nativeui: viewport %s must be within 0..%d", inset.name, int(inset.limit))
+		}
 	}
 	switch viewport.Orientation {
 	case "", OrientationPortrait, OrientationLandscape:

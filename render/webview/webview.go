@@ -501,6 +501,9 @@ func applyScreenThemeAttrs(theme *nativeui.ScreenTheme, attrs map[string]string)
 		return
 	}
 	attrs["data-gfw-themed"] = "true"
+	if theme.FullBleed {
+		attrs["data-gfw-fullbleed"] = "true"
+	}
 	if theme.Appearance == "dark" || theme.Appearance == "light" {
 		attrs["data-gfw-appearance"] = theme.Appearance
 	}

@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -51,10 +52,19 @@ type gpuWindow struct {
 	layoutSize  image.Point
 	// viewWidth is the width last given to the view's resize.
 	viewWidth int
-	// viewSize and viewScale are the size and scale last given to the
-	// view's viewport hook.
+	// viewSize, viewScale and viewTitlebar are the last viewport values
+	// given to the view's viewport hook.
 	viewSize        image.Point
 	viewScale       dpiScale
+	viewTitlebar    nativeui.TitlebarInsets
+	titlebar        nativeui.TitlebarInsets
+	titlebarKnown   bool
+	titlebarFull    bool
+	titlebarSize    image.Point
+	titlebarClick   titlebarClick
+	applyTitlebar   func(fullBleed bool) nativeui.TitlebarInsets
+	dragWindow      func()
+	zoomWindow      func()
 	visibilityKnown bool
 	lastVisible     bool
 	firstFrame      bool
@@ -92,6 +102,11 @@ type tableClick struct {
 	key, row string
 	point    image.Point
 	at       time.Time
+}
+
+type titlebarClick struct {
+	point image.Point
+	at    time.Time
 }
 
 func run(ctx context.Context, view func() View, updates <-chan struct{}) error {
@@ -441,7 +456,6 @@ func (w *gpuWindow) Update() (err error) {
 			w.dirty.Store(true)
 		}
 	}
-	w.reportViewport()
 	w.syncWindowVisibility(w.isWindowVisible())
 	if w.dirty.Swap(false) {
 		w.refresh()
@@ -449,6 +463,8 @@ func (w *gpuWindow) Update() (err error) {
 	if w.err != nil {
 		return w.err
 	}
+	w.syncTitlebar()
+	w.reportViewport()
 	w.scene.layout(w.layoutSize)
 	x, y := ebiten.CursorPositionF()
 	w.pointer(w.deviceScale.logicalPoint(x, y))
@@ -667,11 +683,13 @@ func (w *gpuWindow) click(point image.Point) {
 	}
 	item, ok := w.hit(point)
 	if !ok {
+		w.handleTitlebarClick(point)
 		return
 	}
 	w.confirmInput()
 	item, ok = w.scene.find(item.node.key)
 	if !ok {
+		w.handleTitlebarClick(point)
 		return
 	}
 	switch item.node.kind {
@@ -735,7 +753,9 @@ func (w *gpuWindow) click(point image.Point) {
 			w.surfacePointer(item, PointerDown, point)
 		}
 	case viewNode:
-		w.viewPress(item, point)
+		if !w.viewPress(item, point) {
+			w.handleTitlebarClick(point)
+		}
 	case sliderNode:
 		if item.focusable() {
 			w.scene.focus = item.node.key
@@ -759,6 +779,60 @@ func (w *gpuWindow) click(point image.Point) {
 		if !point.In(item.split) {
 			w.dismissDialog(item)
 		}
+	default:
+		w.handleTitlebarClick(point)
+	}
+}
+
+func (w *gpuWindow) syncTitlebar() {
+	want := w.current.FullBleed
+	if w.titlebarKnown && w.titlebarFull == want && (!want || w.titlebarSize == w.layoutSize) {
+		return
+	}
+	apply := w.applyTitlebar
+	if apply == nil {
+		apply = applyPlatformTitlebar
+	}
+	insets := apply(want)
+	w.titlebarKnown = true
+	w.titlebarFull = want
+	w.titlebarSize = w.layoutSize
+	if insets != w.titlebar {
+		w.titlebar = insets
+		if w.scene.safeAreaTop != insets.Height {
+			w.scene.safeAreaTop = insets.Height
+			w.scene.dirty = true
+		}
+	}
+}
+
+func (w *gpuWindow) handleTitlebarClick(point image.Point) {
+	if !w.current.FullBleed || w.titlebar.Height <= 0 {
+		return
+	}
+	if _, modal := w.scene.topDialog(); modal {
+		return
+	}
+	if point.Y < 0 || point.Y >= int(math.Ceil(w.titlebar.Height)) {
+		return
+	}
+	now := time.Now()
+	prev := w.titlebarClick
+	if !prev.at.IsZero() && now.Sub(prev.at) <= 400*time.Millisecond &&
+		point.In(image.Rectangle{Min: prev.point.Sub(image.Pt(4, 4)), Max: prev.point.Add(image.Pt(5, 5))}) {
+		w.titlebarClick = titlebarClick{}
+		if w.zoomWindow != nil {
+			w.zoomWindow()
+		} else {
+			handlePlatformTitlebarDoubleClick()
+		}
+		return
+	}
+	w.titlebarClick = titlebarClick{point: point, at: now}
+	if w.dragWindow != nil {
+		w.dragWindow()
+	} else {
+		startPlatformWindowDrag()
 	}
 }
 

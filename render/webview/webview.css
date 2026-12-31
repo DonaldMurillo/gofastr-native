@@ -1,6 +1,11 @@
 [data-gfw-screen][data-gfw-appearance="dark"] { color-scheme: dark; --color-bg: #121316; --color-surface: #1c1e24; --color-surface-soft: #23262e; --color-border: #4b5060; --color-text: #f3f4f6; --color-text-muted: #9ca3af; --color-danger: #f87171; --gfm-bg: var(--color-bg); --gfm-surface: var(--color-surface); --gfm-border: var(--color-border); --gfw-input-surface: var(--color-surface); --gfw-input-border: var(--color-border); }
 [data-gfw-screen][data-gfw-appearance="light"] { color-scheme: light; --color-bg: #f7f5ef; --color-surface: #ffffff; --color-surface-soft: #eeece6; --color-border: #b3afa6; --color-text: #1c1917; --color-text-muted: #69665f; --color-danger: #b91c1c; --gfm-bg: var(--color-bg); --gfm-surface: var(--color-surface); --gfm-border: var(--color-border); --gfw-input-surface: var(--color-surface); --gfw-input-border: var(--color-border); }
 [data-gfw-screen][data-gfw-themed="true"], [data-gfw-screen][data-gfw-themed="true"] .gfm-screen { min-height: 100%; background: var(--gfw-screen-bg, var(--color-bg)); color: var(--color-text); }
+[data-gfw-screen][data-gfw-fullbleed="true"] .gfm-nav, [data-gfw-screen][data-gfw-fullbleed="true"] .gfm-heading { display: none; }
+[data-gfw-screen][data-gfw-fullbleed="true"], [data-gfw-screen][data-gfw-fullbleed="true"] .gfm-screen { min-height: 100dvh; padding-bottom: 0; }
+[data-gfw-screen][data-gfw-fullbleed="true"] .gfm-content { max-width: none; margin-inline: 0; }
+[data-gfw-screen][data-gfw-fullbleed="true"] .gfw-view-root { min-height: 100dvh; display: flex; flex-direction: column; }
+[data-gfw-screen][data-gfw-fullbleed="true"] .gfw-view-root > .gfw-v { flex: 1 1 auto; }
 [data-gfw-screen] .gfw-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1.25rem var(--gfm-gutter); line-height: 1.6; }
 [data-gfw-screen] .gfw-rich-text strong { font-weight: 700; }
 [data-gfw-screen] .gfw-progress { padding: 1rem var(--gfm-gutter); display: grid; gap: .5rem; }
@@ -275,7 +280,8 @@
 /* A sideways scroll keeps its content at its own width: it scrolls instead of squeezing. */
 [data-gfw-screen] [data-gfw-scroll-axis="horizontal"] > *, [data-gfw-screen] [data-gfw-scroll-axis="horizontal"] > .gfw-v-hstack > * { flex-shrink: 0; }
 [data-gfw-screen] [data-gfw-scroll-axis="horizontal"] { overscroll-behavior-x: contain; }
-[data-gfw-screen] .gfw-v-divider { width: 100%; height: 1px; background: rgba(255, 255, 255, 0.16); }
+[data-gfw-screen] .gfw-v-divider { width: 100%; height: var(--gfw-divider-thickness, 1px); background: rgba(255, 255, 255, 0.16); flex: 0 0 auto; }
+[data-gfw-screen] .gfw-v-hstack > .gfw-v-divider { width: var(--gfw-divider-thickness, 1px); height: auto; align-self: stretch; }
 [data-gfw-screen] .gfw-v-spacer { flex: 1 1 auto; }
 [data-gfw-screen] .gfw-v-button { appearance: none; border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 [data-gfw-screen] .gfw-v-badge { display: inline-flex; align-items: center; justify-content: center; }

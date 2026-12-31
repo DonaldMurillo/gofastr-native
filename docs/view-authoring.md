@@ -315,6 +315,22 @@ func screen(ctx context.Context, req nativeui.Request) (nativeui.Screen, error) 
 }
 ```
 
+On macOS (`--renderer webview`, `--renderer gpu`, and `--renderer native`),
+`FullBleed: true` extends window content under a transparent, hidden title bar
+alongside the traffic-light window controls. `Request.Viewport.Titlebar`
+reports the overlaid title-bar band height and leading clearance (zero in
+native full-screen mode or when a standard title bar is shown), so a custom top
+bar can sit beside the traffic lights while `.SafeArea()` keeps lower content
+below the title bar:
+
+```go
+topBar := nativeui.HStack(8,
+	nativeui.Box().Width(req.Viewport.Titlebar.Leading),
+	workspacePicker,
+	nativeui.Spacer(1),
+).Height(max(38, req.Viewport.Titlebar.Height))
+```
+
 The builder does not validate anything itself. `App.Render` validates the
 finished tree as before, so an undeclared action, a bad hex color or an
 out-of-range value is still reported there.

@@ -527,3 +527,12 @@ func TestClipboardCommandsUseUTF8(t *testing.T) {
 		t.Fatalf("last variable %q: pbcopy and pbpaste would not use UTF-8", last)
 	}
 }
+
+func TestDarwinTitlebarNilWindowSafe(t *testing.T) {
+	if got := applyDarwinTitlebarOnWindow(0, true); got != (nativeui.TitlebarInsets{}) {
+		t.Fatalf("nil window insets = %+v", got)
+	}
+	if got := darwinTitlebarInsetsOnWindow(0, true); got != (nativeui.TitlebarInsets{}) {
+		t.Fatalf("nil window query = %+v", got)
+	}
+}

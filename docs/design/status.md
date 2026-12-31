@@ -22,6 +22,24 @@
   to hide the tab bar below the root. Mounted UIKit tests cover nested pushes,
   popping back, replacing a stack and the unchanged default on a second tab.
 
+- **macOS full-bleed title-bar chrome** (`nativeui`, `render/macos`,
+  `render/desktop`, `render/webview`, `cmd/gofastr-native`):
+  `ScreenTheme.FullBleed` extends content into a transparent, hidden macOS
+  title bar across all three macOS renderers (AppKit native, Metal GPU, and
+  WKWebView), and `Viewport.Titlebar` (`TitlebarInsets`) reports overlaid
+  title-bar height and traffic-light leading clearance (zero in native
+  full-screen mode). Empty title-bar space drags the window and honors
+  double-click zoom/minimize, while controls in the bar remain interactive.
+  In `render/webview`, `ViewDivider` inside `ViewHStack` also lays out as a
+  vertical hairline via `--gfw-divider-thickness` and full-bleed view roots
+  flex-fill `100dvh`. Verified by Go unit tests (`nativeui`, `render/webview`,
+  `render/desktop`, `cmd/gofastr-native`), Node viewport and view tests
+  (`render/webview/viewport.test.cjs`, `render/webview/view.test.cjs`),
+  rendered `WebApp.swift.tmpl` Swift `-typecheck -warnings-as-errors` checks,
+  executable AppKit Swift runtime checks (`render/macos`), and visual
+  inspection of launched macOS windows for all three renderers (Metal GPU,
+  WKWebView, and AppKit native). VoiceOver/hardware accessibility pass NOT RUN.
+
 ## v0.17.0
 
 - **Android icons**. The native renderer draws the share and notes icons
