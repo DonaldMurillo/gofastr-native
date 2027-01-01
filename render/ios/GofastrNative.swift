@@ -709,6 +709,7 @@ final class MobileHost {
             self.keepAwake.release(owner: screen.keepAwakeOwner)
             self.releaseOrientation(owner: screen.keepAwakeOwner, in: screen.viewIfLoaded?.window)
             self.releaseStatusBar(owner: screen.keepAwakeOwner, from: screen, in: screen.viewIfLoaded?.window)
+            self.releaseBrightness(owner: screen.keepAwakeOwner, in: screen.viewIfLoaded?.window)
         }
     }
 
