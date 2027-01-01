@@ -643,6 +643,7 @@ func (app *App) validateTabs(screen Screen) error {
 		return errors.New("nativeui: invalid tab shell")
 	}
 	seen, roots := make(map[string]bool), make(map[string]bool)
+	regular := 0
 	for _, tab := range screen.Tabs {
 		if !behavior.SafeToken(tab.ID) || seen[tab.ID] || strings.TrimSpace(tab.Label) == "" || tab.Icon != "" && !behavior.SafeToken(string(tab.Icon)) {
 			return errors.New("nativeui: invalid or duplicate tab")
@@ -660,7 +661,13 @@ func (app *App) validateTabs(screen Screen) error {
 		if root.Path != tab.Route || strings.ContainsAny(root.Path, "{}") || roots[tab.Route] {
 			return errors.New("nativeui: tabs require distinct registered literal roots")
 		}
+		if !tab.Sheet {
+			regular++
+		}
 		seen[tab.ID], roots[tab.Route] = true, true
+	}
+	if len(screen.Tabs) != 0 && regular == 0 {
+		return errors.New("nativeui: at least one tab must not be a sheet")
 	}
 	if len(screen.Tabs) != 0 && !seen[screen.ActiveTab] {
 		return errors.New("nativeui: active tab must identify a declared tab")

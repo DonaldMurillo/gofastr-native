@@ -838,6 +838,7 @@ func TestTabBadgeValidationAndWire(t *testing.T) {
 		{"too long badge", Tab{ID: "home", Label: "Home", Route: "/home", Badge: "12345678901234567"}, "invalid tab badge"},
 		{"control badge", Tab{ID: "home", Label: "Home", Route: "/home", Badge: "1\n2"}, "invalid tab badge"},
 		{"bad color", Tab{ID: "home", Label: "Home", Route: "/home", Badge: "3", BadgeColor: "red"}, "invalid tab badgeColor"},
+		{"all sheet tabs", Tab{ID: "home", Label: "Home", Route: "/home", Sheet: true}, "at least one tab must not be a sheet"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := app.validateTabs(Screen{Tabs: []Tab{tc.tab}, ActiveTab: "home"})
@@ -845,5 +846,12 @@ func TestTabBadgeValidationAndWire(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+	moreTabs := []Tab{
+		{ID: "home", Label: "Home", Route: "/home"},
+		{ID: "chat", Label: "More", Route: "/chat", Sheet: true, Badge: "5"},
+	}
+	if err := app.validateTabs(Screen{Tabs: moreTabs, ActiveTab: "home"}); err != nil {
+		t.Fatalf("validateTabs with sheet tab failed: %v", err)
 	}
 }

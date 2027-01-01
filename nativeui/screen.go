@@ -363,6 +363,9 @@ type Tab struct {
 	// BadgeColor optionally tints the badge background as a hex color
 	// (for example "#6366F1" or "#EF4444"). Empty uses the platform default.
 	BadgeColor string `json:"badgeColor,omitempty"`
+	// Sheet presents this tab's route in an expandable modal sheet instead of
+	// switching away from the active tab (for example, an overflow "More" menu).
+	Sheet bool `json:"sheet,omitempty"`
 }
 
 // Action names a Go handler or a secondary-window destination.

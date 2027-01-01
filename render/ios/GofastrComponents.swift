@@ -450,6 +450,7 @@ struct MobileTab: Decodable, Equatable {
     let hideBarOnPush: Bool?
     let badge: String?
     let badgeColor: String?
+    let sheet: Bool?
 }
 
 struct MobileRequirement: Decodable {
