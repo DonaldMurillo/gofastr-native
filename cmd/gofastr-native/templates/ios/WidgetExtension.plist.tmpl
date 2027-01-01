@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleExecutable</key><string>{{xml .Exe}}</string>
 <key>CFBundleIdentifier</key><string>{{xml .ID}}</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundleName</key><string>{{xml .Name}}</string>
 <key>CFBundleDisplayName</key><string>{{xml .Name}}</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
@@ -10,6 +12,7 @@
 <key>CFBundleVersion</key><string>{{xml .Build}}</string>
 <key>MinimumOSVersion</key><string>{{xml .MinOS}}</string>
 <key>CFBundleSupportedPlatforms</key><array><string>{{xml .IOSSupportedPlatform}}</string></array>
+<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 <key>DTPlatformName</key><string>{{xml .IOSPlatform}}</string>
 {{if .IOSBuildMetadata.SDKName}}{{if .IOSBuildMetadata.MachineOSBuild}}<key>BuildMachineOSBuild</key><string>{{xml .IOSBuildMetadata.MachineOSBuild}}</string>
 {{end}}<key>DTCompiler</key><string>{{xml .IOSBuildMetadata.Compiler}}</string>

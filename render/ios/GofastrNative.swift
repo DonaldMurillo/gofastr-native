@@ -1201,7 +1201,8 @@ public final class GofastrNativeRenderer {
     private func openLocalRoute(_ route: String) -> Bool {
         guard Thread.isMainThread else { return DispatchQueue.main.sync { self.openLocalRoute(route) } }
         guard !stopped, window != nil, host.backend.command != nil, pendingStartupRoute == nil else { return false }
-        if !starting {
+        let inactive = !host.active || privacyLockPending || UIApplication.shared.applicationState != .active
+        if !starting && !inactive {
             if let tabs = window?.rootViewController as? MobileTabController {
                 guard tabs.canOpenRoute else { return false }
             } else if let navigation = window?.rootViewController as? UINavigationController {
@@ -1210,7 +1211,7 @@ public final class GofastrNativeRenderer {
             } else { return false }
         }
         guard let target = host.routeScreen(route, duringStartup: starting) else { return false }
-        if starting { pendingStartupRoute = MobilePendingRoute(route: route, screen: target) }
+        if starting || inactive { pendingStartupRoute = MobilePendingRoute(route: route, screen: target) }
         else { openRoute(route, draftKey: target.form?.draft?.key) }
         return true
     }

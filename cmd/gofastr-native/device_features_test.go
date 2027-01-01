@@ -257,7 +257,14 @@ func TestLiveActivitiesFlagsAndExtensionBuild(t *testing.T) {
 	var plan bytes.Buffer
 	must(t, buildIOSFeatureExtensions(&runner{ctx: context.Background(), dryRun: true, out: &plan}, a, t.TempDir(), filepath.Join(t.TempDir(), "App.app"), "/SDK", "arm64-apple-ios16.0-simulator"))
 	assertContainsAll(t, "live-activity extension plan", plan.String(),
-		"GofastrWidgetExtension.swift", "GofastrLiveActivities.swift", "-Xlinker -weak_framework -Xlinker ActivityKit", "Widget.appex",
+		"GofastrWidgetExtension.swift", "GofastrLiveActivities.swift", "-Xlinker -weak_framework -Xlinker ActivityKit", "-Xlinker -e -Xlinker _NSExtensionMain", "Widget.appex",
+	)
+	widgetPlist := renderAndroidTemplate(t, "templates/ios/WidgetExtension.plist.tmpl", a)
+	wellFormed(t, "widget extension Info.plist", widgetPlist)
+	assertContainsAll(t, "widget extension Info.plist", string(widgetPlist),
+		"<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>",
+		"<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>",
+		"<key>GofastrLiveActivityScheme</key><string>tally</string>",
 	)
 }
 

@@ -68,9 +68,7 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 			args = append(args, "-framework", framework)
 		}
 		args = appendWeakFrameworks(args, f.weakFrameworks)
-		if f.name == "Share" {
-			args = append(args, "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain")
-		}
+		args = append(args, "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain")
 		args = append(append(args, "-o", filepath.Join(bundle, ext.Exe)), appendExtensionSharedPaths(sources, directory, f.shared, f.extraShared)...)
 		if err := r.run("compile "+f.name+" extension", "xcrun", args...); err != nil {
 			return err
