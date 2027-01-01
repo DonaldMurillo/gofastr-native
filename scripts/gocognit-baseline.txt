@@ -7,7 +7,7 @@ cmd/gofastr-native/android_libc.go androidLibcOverlay 71
 cmd/gofastr-native/android_libraries.go prepareAndroidLibraries 65
 cmd/gofastr-native/android_push.go mergeLibraryManifests 49
 cmd/gofastr-native/app_scaffold.go resolveNativeSource 29
-cmd/gofastr-native/buildflags.go (*buildFlags).validate 100
+cmd/gofastr-native/buildflags.go (*buildFlags).validate 93
 cmd/gofastr-native/bundle_module.go buildBundleModule 41
 cmd/gofastr-native/dev_command.go devCommand 28
 cmd/gofastr-native/device_features.go validateDeviceFeatures 48
@@ -21,7 +21,6 @@ cmd/gofastr-native/internal/inspectcmd/inspect_command.go validInspectOutput 56
 cmd/gofastr-native/internal/projectfs/writefile.go PruneGenerated 28
 cmd/gofastr-native/internal/provision/ios_provisioning.go (EntitlementSet).AllowedBy 32
 cmd/gofastr-native/internal/sharecmd/share_command.go PrepareShare 51
-cmd/gofastr-native/ios.go assembleIOSBundle 26
 cmd/gofastr-native/ios.go pickSimulator 27
 cmd/gofastr-native/ios_extension_plist.go mergeIOSExtensionPlist 28
 cmd/gofastr-native/ios_features.go buildIOSExtensions 36

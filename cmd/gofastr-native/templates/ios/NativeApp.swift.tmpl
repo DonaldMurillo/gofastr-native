@@ -82,7 +82,16 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 {{end}}        return true
     }
 
-{{if .Push}}    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+{{if .IOSAppIntents}}    func openAppIntent(_ declaration: String, values: [String: String?]) throws {
+        let data = try JSONEncoder().encode(values.compactMapValues { $0 })
+        var error: NSError?
+        let route = IosintentbindRoute(declaration, String(decoding: data, as: UTF8.self), &error)
+        guard error == nil, renderer.openAppIntentRoute(route) else {
+            throw NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn’t open this shortcut."])
+        }
+    }
+
+{{end}}{{if .Push}}    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         GofastrPush.didRegister(deviceToken: deviceToken)
     }
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {

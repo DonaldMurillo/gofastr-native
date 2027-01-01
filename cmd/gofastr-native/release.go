@@ -444,6 +444,7 @@ func newReleaseReport(a app, platform string) *report.ReleaseReport {
 		{a.SecureStorage, "secure-storage"}, {a.Calendar, "calendar"}, {a.Location, "location"},
 		{a.AndroidGeofences, "android-geofences"}, {a.AndroidBackgroundLocation, "android-background-location"},
 		{a.Widgets, "widgets"}, {a.AppGroup != "", "app-group"}, {a.SignInWithApple, "sign-in-with-apple"},
+		{a.IOSAppIntents != "", "ios-app-intents"},
 		{a.BluetoothLE, "bluetooth-le"}, {a.AndroidNFC, "android-nfc"}, {a.AndroidSteps, "android-steps"},
 	} {
 		if f.on {

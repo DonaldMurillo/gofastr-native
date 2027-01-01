@@ -37,6 +37,7 @@ type buildFlags struct {
 	photoLibraryUsage, speechUsage                                  *string
 	iosLocalNetworkUsage, iosBonjourServices                        *string
 	iosPrivacyManifest                                              *string
+	iosAppIntents                                                   *string
 	iosNonExemptEncryption                                          *bool
 	appGroup, device, shot, existingApp, require, icon              *string
 	pushConfig, pushLibraries                                       *string
@@ -94,6 +95,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		iosLocalNetworkUsage:      fs.String("ios-local-network-usage", "", "iOS local network purpose text for peer-to-peer and LAN hosting"),
 		iosBonjourServices:        fs.String("ios-bonjour-services", "", "comma-separated Bonjour service types for iOS NSBonjourServices (e.g. _app._tcp,_app._udp)"),
 		iosPrivacyManifest:        fs.String("ios-privacy-manifest", "", "optional iOS PrivacyInfo.xcprivacy XML plist override"),
+		iosAppIntents:             fs.String("ios-app-intents", "", "run a Go command package declaring App Shortcuts (native iOS)"),
 		iosNonExemptEncryption:    fs.Bool("ios-non-exempt-encryption", false, "set ITSAppUsesNonExemptEncryption=true in iOS Info.plist (default false)"),
 		microphoneUsage:           fs.String("microphone-usage", "", "iOS microphone purpose string; empty disables recording"),
 		speechUsage:               fs.String("speech-usage", "", "iOS native speech recognition purpose text; requires --microphone-usage"),
@@ -142,6 +144,7 @@ func (f *buildFlags) given(name string) bool {
 }
 
 var doctorRejectedBuildRunDevFlags = []string{
+	"ios-app-intents",
 	"android-local-network", "android-target-api", "arcore-aar", "android-document-scan", "android-background-audio", "android-screen-share", "picture-in-picture", "contacts",
 	"android-health-rationale", "app-link-hosts", "android-oauth-redirect-uri", "android-passkeys-rp-id",
 	"ios-passkeys-rp-id", "android-background-jobs", "android-geofences", "android-background-location", "android-steps",
@@ -214,16 +217,7 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 	if _, err := debugTraceBindFlags(*f.debugTrace, false, r); err != nil {
 		return fail(err.Error())
 	}
-	if err := validateURLScheme(*f.urlScheme); err != nil {
-		return fail(err.Error())
-	}
-	if *f.urlScheme != "" && r != "native" {
-		return fail("--url-scheme requires --renderer native")
-	}
-	if *f.appLinkHosts != "" && (r != "native" || (p != "android-emu" && !isIOS)) {
-		return fail("--app-link-hosts requires an iOS or Android --platform and --renderer native")
-	}
-	if _, err := androidcfg.ParseAppLinkHosts(*f.appLinkHosts); err != nil {
+	if err := f.validateEntryPoints(isIOS); err != nil {
 		return fail(err.Error())
 	}
 	if *f.oauthRedirect != "" && (p != "android-emu" || r != "native") {
@@ -318,6 +312,29 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 	return 0
 }
 
+func (f *buildFlags) validateEntryPoints(isIOS bool) error {
+	native := *f.renderer == "native"
+	if f.given("ios-app-intents") {
+		if !isIOS || !native {
+			return fmt.Errorf("--ios-app-intents requires an iOS platform and --renderer native")
+		}
+		if pkg := *f.iosAppIntents; !strings.HasPrefix(pkg, "./") || len(pkg) == 2 || strings.ContainsAny(pkg, "@\r\n") {
+			return fmt.Errorf("--ios-app-intents expects a local Go command package such as ./cmd/shortcuts")
+		}
+	}
+	if err := validateURLScheme(*f.urlScheme); err != nil {
+		return err
+	}
+	if *f.urlScheme != "" && !native {
+		return fmt.Errorf("--url-scheme requires --renderer native")
+	}
+	if *f.appLinkHosts != "" && (!native || (*f.platform != "android-emu" && !isIOS)) {
+		return fmt.Errorf("--app-link-hosts requires an iOS or Android --platform and --renderer native")
+	}
+	_, err := androidcfg.ParseAppLinkHosts(*f.appLinkHosts)
+	return err
+}
+
 func (f *buildFlags) validateDoctor(fail func(string) int) int {
 	if f.given("icon") {
 		return fail("--icon applies only to build and run")
@@ -363,6 +380,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 		return fail(2, err)
 	}
 	a.URLScheme = *f.urlScheme
+	a.IOSAppIntents = *f.iosAppIntents
 	a.AppLinkHosts, _ = androidcfg.ParseAppLinkHosts(*f.appLinkHosts)
 	a.OAuthRedirect, _ = parseAndroidOAuthRedirect(*f.oauthRedirect, a.URLScheme)
 	a.AndroidPasskeysRPIDs, _ = androidcfg.ParseAndroidPasskeysRPIDs(*f.passkeysRPID)

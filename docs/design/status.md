@@ -36,6 +36,13 @@
   after a workspace switch and [save inline composer drafts](../composer.md#saving-inline-drafts-on-uikit)
   through the Go runtime draft store. Simulator and hardware checks NOT RUN.
 
+- Native iOS builds can opt into [App Intents and Siri Shortcuts](../ios-app-intents.md)
+  with `--ios-app-intents ./cmd/shortcuts`. A Go command declares the actions,
+  phrases and text parameters. UIKit opens a local screen through its existing
+  navigation guards. The starter example opens an item draft for review.
+  Go tests cover declaration validation, Swift generation and routing.
+  Simulator, device, Siri and accessibility checks NOT RUN.
+
 - **Merge gate, PR review gate, and native capability parity matrix**
   (`cmd/mergegate`, `scripts/pr-review-findings.sh`, `nativeui`,
   `cmd/gofastr-native/internal/inspectcmd`):

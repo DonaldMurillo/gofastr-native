@@ -49,6 +49,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Authentication](authentication.md): Sign in with Apple and OAuth.
 - [In-app purchases and subscriptions](iap.md)
 - [iOS web links](ios-web-links.md)
+- [iOS App Intents and Siri Shortcuts](ios-app-intents.md) open registered Go screens with optional text input.
 - [Network status](network-status.md)
 - [NFC](nfc.md): foreground NDEF reads and bounded writes on Android.
 - [Motion sensors](motion.md): accelerometer, gyroscope, compass, barometer and opt-in Android step counter.

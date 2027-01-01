@@ -3048,6 +3048,10 @@ enum StartupLoadingAndFormComponentsChecks {
         )
 
         let renderer = GofastrNativeRenderer(backend: backend)
+        renderer.start()
+        check(!renderer.openAppIntentRoute("//example.org"), "shortcut accepted an external destination")
+        check(renderer.openAppIntentRoute("/work/ENG-1"), "cold shortcut refused before scene connection")
+        check(!renderer.openAppIntentRoute(rootRoute), "a second shortcut replaced the pending destination")
         let window = renderer.makeWindow(scene: windowScene)
         check((window.rootViewController as? UINavigationController)?.topViewController?.view.accessibilityIdentifier == "native.launch",
               "initial root must be the launch loading screen")
@@ -3075,6 +3079,7 @@ enum StartupLoadingAndFormComponentsChecks {
         check(freshTabs.selectedIndex == 0 && freshTabs.retainedScreens.map(\.route) == [rootRoute, "/work"], "reset restored stale history")
         waitUntil(5.0) { lock.lock(); defer { lock.unlock() }; return Set(closed).isSuperset(of: ["i-" + rootRoute, "i-/work", "i-/work/ENG-1"]) }
         renderer.stop()
+        check(!renderer.openAppIntentRoute(rootRoute), "stopped renderer accepted a shortcut")
 
         // 2. Form.ComponentsFirst places components ahead of grouped fields, and commit actions flush first.
         MobileComponentExtensions.install([TestFlushComponentFactory.self])

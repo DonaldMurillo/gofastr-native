@@ -143,7 +143,7 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			return 1
 		}
 	}
-	queries := []watchQuery{{dir: "", pattern: s.pkg}}
+	queries := s.buildWatchQueries()
 	if s.test {
 		queries = append(queries, watchQuery{dir: s.moduleRoot, pattern: "./...", test: true})
 	}
@@ -160,6 +160,14 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 1
 	}
 	return s.exit(stderr, loop.Run(ctx))
+}
+
+func (s *devSession) buildWatchQueries() []watchQuery {
+	queries := []watchQuery{{pattern: s.pkg}}
+	if s.a.IOSAppIntents != "" {
+		queries = append(queries, watchQuery{pattern: s.a.IOSAppIntents})
+	}
+	return queries
 }
 
 type devSession struct {

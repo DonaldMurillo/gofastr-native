@@ -90,6 +90,8 @@ Flags (build, run):
                 and Android speech recognition
   --speech-usage      optional native iOS dictation purpose text; requires --microphone-usage
   --url-scheme  optional application-specific deep-link scheme (native renderer)
+  --ios-app-intents ./cmd/shortcuts  run a Go command declaring Siri and Shortcuts
+                actions for the native iOS host (skipped in dry runs)
   --app-link-hosts  comma-separated Universal Link or App Link hosts (native iOS and Android)
   --android-oauth-redirect-uri  exact custom-scheme OAuth callback URI (native Android)
   --android-passkeys-rp-id  comma-separated WebAuthn relying party domain(s) (native Android)

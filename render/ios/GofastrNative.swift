@@ -1184,6 +1184,19 @@ public final class GofastrNativeRenderer {
         MobileUniversalLink.open(activity, allowedHosts: allowedHosts, route: openLocalRoute)
     }
 
+    // An AppIntent can run after application launch but before scene connection
+    // or activation. Reuse the cold-link slot and its negotiated capability check.
+    func openAppIntentRoute(_ route: String) -> Bool {
+        guard Thread.isMainThread, let route = MobileLocalRoute.validate(route), !stopped, startQueued,
+              host.backend.command != nil, pendingStartupRoute == nil else { return false }
+        if !starting && host.active && !privacyLockPending && UIApplication.shared.applicationState == .active {
+            return openLocalRoute(route)
+        }
+        guard let target = host.routeScreen(route, duringStartup: starting) else { return false }
+        pendingStartupRoute = MobilePendingRoute(route: route, screen: target)
+        return true
+    }
+
     private func openLocalRoute(_ route: String) -> Bool {
         guard Thread.isMainThread else { return DispatchQueue.main.sync { self.openLocalRoute(route) } }
         guard !stopped, window != nil, host.backend.command != nil, pendingStartupRoute == nil else { return false }
