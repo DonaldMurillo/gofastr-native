@@ -1984,14 +1984,19 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let selectionState: Bool? = screen.list?.selection != nil ? selectionMode : nil
         let reorderState: Bool? = offersReorder ? reorderMode : nil
         let actions = screen.actions ?? []
+        let localizationChanged = renderedChromeLocalization != screen.localization
         if renderedChromeActions == actions && renderedChromeSelectionMode == selectionState
-            && renderedChromeReorderMode == reorderState && renderedChromeLocalization == screen.localization {
+            && renderedChromeReorderMode == reorderState && !localizationChanged {
             return
         }
         renderedChromeActions = actions
         renderedChromeSelectionMode = selectionState
         renderedChromeReorderMode = reorderState
         renderedChromeLocalization = screen.localization
+        if localizationChanged {
+            if !inputs.isEmpty { applyFormChromeToInputs() }
+            activeTriggerSheet?.applyTheme(screen.theme, localization: screen.localization)
+        }
         let plan = MobileToolbarPlan(actions)
         func symbol(_ action: MobileAction) -> UIImage? {
             let symbols = [
@@ -3001,7 +3006,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let selectionBindingChanged = screen.list?.selection?.key != list.selection?.key
         let filtersChanged = screen.list?.filters != list.filters
         let contentChanged = screen.list != list || screen.components != model.components || screen.progress != model.progress || pendingFocusRowID != nil
-        let footerChanged = loadingFooterRevision != nil || (screen.live != nil) != (model.live != nil) || readMessage != message
+        let localizationChanged = screen.localization != model.localization
+        let footerChanged = loadingFooterRevision != nil || (screen.live != nil) != (model.live != nil) || readMessage != message || localizationChanged
         readMessage = message
         screen = model
         listNeedsRefresh = false
