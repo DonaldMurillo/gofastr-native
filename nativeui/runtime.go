@@ -91,6 +91,7 @@ type runtimeSession struct {
 	draft           *behavior.DraftRevision
 	restored        bool
 	draftStored     bool
+	composerDraft   *composerDraft
 	draftFailed     bool
 	nextDraftKey    string
 	used            time.Time
@@ -418,6 +419,10 @@ func (runtime *Runtime) handleSession(ctx context.Context, contract Contract, co
 		reply.Error = commandFailure("superseded", "This draft was opened in a newer screen. Reopen this editor before making further changes.")
 		return reply
 	}
+	if command.Kind == "composer-draft" {
+		reply.Error = runtime.checkpointComposer(ctx, session, command)
+		return reply
+	}
 	if command.Kind == "viewport" && session.screen.Form != nil {
 		// An editor keeps its controls and buffer. Native layouts adapt
 		// its fields; the next render uses the new viewport.
@@ -672,12 +677,10 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		reply.Error = commandFailure("busy", "Too many active screens. Close an unused screen before continuing.")
 		return reply
 	}
-	previousOwner := ""
-	if runtime.options.Drafts != nil && session.draftKey != "" {
-		if previousOwner, failure = runtime.restoreDraft(ctx, session, reply.Instance, command); failure != nil {
-			reply.Instance, reply.Error = "", failure
-			return reply
-		}
+	previousOwner, failure := runtime.restoreInputs(ctx, session, command)
+	if failure != nil {
+		reply.Instance, reply.Error = "", failure
+		return reply
 	}
 	runtime.sessions[reply.Instance] = session
 	reply.Screen, reply.Editor = &screen, runtime.editorState(session)

@@ -115,7 +115,7 @@ internal/wsclient/wsclient.go (*Conn).ReadText 58
 mobilehost/android_snapshot.go androidSnapshotCommand 27
 nativeui/app.go NewWithExtensions 33
 nativeui/app_dispatch.go (*App).dispatch 84
-nativeui/app_dispatch.go (*App).result 174
+nativeui/app_dispatch.go (*App).result 164
 nativeui/app_events.go (*AppEvents).handle 27
 nativeui/app_render.go (*App).Render 126
 nativeui/components.go availableAction 149
@@ -132,7 +132,7 @@ nativeui/plugin.go orderPlugins 26
 nativeui/protocol.go negotiate 90
 nativeui/rendering.go (*App).validateRenderingComponents 30
 nativeui/runtime.go (*Runtime).handle 32
-nativeui/runtime.go (*Runtime).open 36
+nativeui/runtime.go (*Runtime).open 33
 nativeui/runtime.go (*Runtime).updateSession 75
 nativeui/runtime_actions.go (*Runtime).action 66
 nativeui/runtime_actions.go (*Runtime).complete 71

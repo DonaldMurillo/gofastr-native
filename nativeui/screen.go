@@ -148,8 +148,14 @@ type Composer struct {
 	ValueKey string `json:"valueKey,omitempty"`
 	// DraftKey binds transient input to a logical destination across refreshes.
 	// Use an opaque, non-secret token when one route can change recipients.
-	// This does not persist the composer's text.
+	// Set PersistDraft separately to save text.
 	DraftKey string `json:"draftKey,omitempty"`
+	// InitialText seeds a UIKit multiline composer once on mount. A stored
+	// draft takes precedence. Refreshes never replace the live buffer.
+	InitialText string `json:"initialText,omitempty"`
+	// PersistDraft checkpoints unsent multiline text in RuntimeOptions.Drafts
+	// on UIKit. Use a distinct DraftKey for each account and destination.
+	PersistDraft bool `json:"persistDraft,omitempty"`
 	// Placeholder is plain text of at most 256 bytes. Renderers also use it
 	// as the input's accessibility label ("Message" when empty).
 	Placeholder string `json:"placeholder,omitempty"`
@@ -484,7 +490,7 @@ type Request struct {
 	Refresh bool
 }
 
-// Navigation requests push, sheet, replace, pop or dismiss. Replace opens a
+// Navigation requests push, sheet, replace, pop, dismiss or ResetTabs. Replace opens a
 // destination in place of the current screen. Runtime hosts without the replace
 // operation receive push. Hosts advertising deferred-open load the destination
 // after the action settles. Other hosts receive it with the action response.
@@ -492,6 +498,11 @@ type Navigation struct {
 	Kind  string `json:"kind"`
 	Route string `json:"route,omitempty"`
 }
+
+// ResetTabs asks UIKit to discard all tab stacks and reopen the app root
+// after a workspace change. Check the navigation/v1 reset-tabs operation
+// before switching. The old stacks cannot be recovered after this effect.
+func ResetTabs() *Navigation { return &Navigation{Kind: "reset-tabs"} }
 
 // ComposerInsert inserts plain text or a styled inline token directly into
 // the active screen's Composer input when an action or continuation completes.

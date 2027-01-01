@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- UIKit can [reset retained tabs](../../render/ios/docs/components.md#switching-workspaces)
+  after a workspace switch and [save inline composer drafts](../composer.md#saving-inline-drafts-on-uikit)
+  through the Go runtime draft store. Simulator and hardware checks NOT RUN.
+
 - UIKit and Android can [replace a finished form](../mobile-runtime.md#leaving-a-completed-form)
   and load an action destination once. UIKit shows progress during slow
   actions without changing the title. Long grouped labels wrap beside switches.

@@ -2987,6 +2987,8 @@ enum StartupLoadingAndFormComponentsChecks {
         UserDefaults.standard.set(try JSONEncoder().encode(savedNav), forKey: storageKey)
 
         let releaseRestore = DispatchSemaphore(value: 0)
+        let releaseReset = DispatchSemaphore(value: 0)
+        var resetting = false
         let lock = NSLock()
         var restoreStarted = false
         var closed: [String] = []
@@ -3020,12 +3022,20 @@ enum StartupLoadingAndFormComponentsChecks {
                     return #"{"version":1,"connection":"c1","capabilities":{"navigation/v1":"available","editor/v1":"available","lifecycle/v1":"available"}}"#
                 case "open":
                     let route = obj["route"] as? String ?? rootRoute
+                    lock.lock(); let fresh = resetting; lock.unlock()
+                    if fresh {
+                        if route == rootRoute { _ = releaseReset.wait(timeout: .now() + 5) }
+                        return #"{"version":1,"instance":"new-\#(route)","screen":\#(screenJSON(route, title: "Fresh"))}"#
+                    }
                     if route == "/work" {
                         lock.lock(); restoreStarted = true; lock.unlock()
                         _ = releaseRestore.wait(timeout: .now() + 5)
                     }
                     let title = route == "/work/ENG-1" ? "ENG-1" : (route == "/work" ? "Work" : "Home")
                     return #"{"version":1,"instance":"i-\#(route)","screen":\#(screenJSON(route, title: title))}"#
+                case "complete":
+                    lock.lock(); resetting = true; lock.unlock()
+                    return #"{"version":1,"revision":0,"effectIds":{"navigation":"switch"},"response":{"version":1,"navigation":{"kind":"reset-tabs"}}}"#
                 case "close":
                     if let inst = obj["instance"] as? String {
                         lock.lock(); closed.append(inst); lock.unlock()
@@ -3053,6 +3063,17 @@ enum StartupLoadingAndFormComponentsChecks {
         let activeRoutes = (tabs.activeNavigation?.viewControllers.compactMap { ($0 as? NativeScreenController)?.route }) ?? []
         check(activeRoutes == ["/work", "/work/ENG-1"], "restored stack = \(activeRoutes)")
         check(UserDefaults.standard.data(forKey: themeKey) != nil, "launch theme must be persisted for next cold start")
+        (tabs.activeNavigation?.topViewController as? NativeScreenController)?.perform("switch")
+        waitUntil(5.0) { window.rootViewController !== tabs }
+        check((window.rootViewController as? UINavigationController)?.topViewController?.view.accessibilityIdentifier == "native.launch",
+              "the previous workspace must disappear before the new root responds")
+        tabs.persist()
+        check(tabs.retainedScreens.isEmpty && UserDefaults.standard.data(forKey: storageKey) == nil, "old stacks must be retired")
+        releaseReset.signal()
+        waitUntil(5.0) { window.rootViewController is MobileTabController }
+        let freshTabs = window.rootViewController as! MobileTabController
+        check(freshTabs.selectedIndex == 0 && freshTabs.retainedScreens.map(\.route) == [rootRoute, "/work"], "reset restored stale history")
+        waitUntil(5.0) { lock.lock(); defer { lock.unlock() }; return Set(closed).isSuperset(of: ["i-" + rootRoute, "i-/work", "i-/work/ENG-1"]) }
         renderer.stop()
 
         // 2. Form.ComponentsFirst places components ahead of grouped fields, and commit actions flush first.

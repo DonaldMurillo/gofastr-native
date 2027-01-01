@@ -40,6 +40,8 @@ nativeui.Route{
 | `Action` | none | Required. Must name a handler declared on the route. It cannot be the screen's `List.ReorderAction` or `FileDropAction`. |
 | `DraftKey` | empty | Optional safe token that binds unsent input to a [destination](#keeping-a-draft-with-its-destination). |
 | `ValueKey` | `"body"` | The key the text arrives under in `Request.Values`. A safe token; `row`, `_csrf` and `_gfw_selection` are reserved and rejected. |
+| `InitialText` | empty | UIKit multiline text used once when the bar mounts. |
+| `PersistDraft` | false | Recover [unsent text](#saving-inline-drafts-on-uikit) from the runtime draft store. Requires multiline and a stable draft key. |
 | `Placeholder` | empty | Plain text, at most 256 bytes. Renderers also use it as the field's accessibility label, or `"Message"` when it is empty. |
 | `SendLabel` | `"Send"` | Plain text, at most 64 bytes. UIKit always draws an icon-only send button and uses `SendLabel` as its VoiceOver label; Android and WebView show `SendLabel` as button text in plain single-line mode and use it as the accessible label (`contentDescription` / `aria-label` and `title`) on the circular `↑` button when `Multiline` or accessory actions are present. |
 | `Disabled` | `false` | Shows the bar but refuses input, and Go rejects the action. |
@@ -68,6 +70,35 @@ input to a different destination. The key does not save the text to disk.
 Handlers receive the key from the admitted screen in `Request.ComposerDraftKey`.
 Check that the destination still belongs to the active account before
 staging an attachment or sending. The key itself grants no access.
+
+### Saving inline drafts on UIKit
+
+Give the runtime a `behavior.DraftStore` through `RuntimeOptions.Drafts` and
+return a keyed composer on the room screen. For example,
+
+```go
+screen.Composer = &nativeui.Composer{
+    Action: "send", Multiline: true, AutoScroll: true,
+    DraftKey: roomDraftKey, PersistDraft: true,
+}
+```
+
+Choose a different opaque key for every account, workspace and room. Reserve
+`composer/v1/<DraftKey>` in the store for these snapshots. Do not reuse that
+namespace for form drafts. Protected screens reject persistence. A runtime
+without a store, or a host without the UIKit `composer` operation on `drafts/v1`,
+keeps input transient. Existing keyed composers remain transient by default.
+
+A fresh open restores plain text, including whitespace and token wire text.
+If the store has no entry, UIKit uses `InitialText`. Omit that field to start
+empty after a send. Live renders leave the selection and buffer alone. While
+editing an existing message, the new-message draft stays separate.
+
+UIKit checkpoints committed input after 300 ms of inactivity and flushes on
+blur, departure and suspension. An empty buffer clears the stored revision.
+Successful sends clear it only when no newer edit has arrived. Failed sends
+keep it. This saves text only. Manage staged attachments in the app and apply
+the app's retention policy to local drafts when signing out.
 
 ### Pasting an image
 

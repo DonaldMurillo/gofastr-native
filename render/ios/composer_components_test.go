@@ -1795,6 +1795,23 @@ enum ComposerChecks {
         func editing(_ extra: String) throws -> MobileComposer { try decoder.decode(MobileComposer.self, from: Data(#"{"action":"send","multiline":true\#(extra)}"#.utf8)) }
         let edit4 = #","edit":{"id":"m4","content":[{"text":"See "},{"text":"[spec.pdf](/files/9)","tokenLabel":"spec.pdf"},{"text":"\ntoday"}]}"#
         let edit5 = #","edit":{"id":"m5","content":[{"text":"Other"}]}"#
+        let seeded = try editing(#","draftKey":"room","persistDraft":true,"initialText":"saved\n🐈""#)
+        let draftBar = MobileComposerBar(seeded)
+        let draftView = find(UITextView.self, "native.composer.input", in: draftBar)!
+        precondition(draftBar.currentSerializedText == "saved\n🐈" && draftView.selectedRange.location == 8)
+        var changes: [String] = []
+        draftBar.onDraftChange = { changes.append($0) }
+        draftView.text = "a new\nmessage"
+        draftBar.textViewDidChange(draftView)
+        draftView.selectedRange = NSRange(location: 2, length: 0)
+        draftBar.update(seeded)
+        precondition(draftBar.currentSerializedText == "a new\nmessage" && draftView.selectedRange.location == 2)
+        draftBar.update(try editing(#","draftKey":"room","persistDraft":true"# + edit4))
+        draftView.text = "editing"
+        draftBar.textViewDidChange(draftView)
+        draftBar.finishSend(of: "m4")
+        precondition(draftBar.currentSerializedText == "a new\nmessage" && changes == ["a new\nmessage"])
+        draftBar.dispose()
         let editBar = MobileComposerBar(try editing(""))
         let editHost = UIViewController()
         editHost.view.addSubview(editBar)

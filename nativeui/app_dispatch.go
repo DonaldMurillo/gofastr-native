@@ -430,24 +430,37 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		}
 	}
 	if result.Navigation != nil {
-		switch result.Navigation.Kind {
-		case "push", "sheet", "replace":
-			screen, err := app.navigationScreen(ctx, result.Navigation.Route, deferred)
-			if err != nil {
-				return Response{}, err
-			}
-			response.Screen = screen
-		case "pop", "dismiss":
-			if result.Navigation.Route != "" {
-				if _, err := app.Resolve(result.Navigation.Route); err != nil {
-					return Response{}, err
-				}
-			}
-		default:
-			return Response{}, errors.New("nativeui: unsupported navigation")
+		screen, err := app.resolveNavigation(ctx, result, deferred)
+		if err != nil {
+			return Response{}, err
 		}
+		response.Screen = screen
 	}
 	return response, nil
+}
+
+func (app *App) resolveNavigation(ctx context.Context, result Result, deferred bool) (*Screen, error) {
+	nav := result.Navigation
+	switch nav.Kind {
+	case "push", "sheet", "replace":
+		return app.navigationScreen(ctx, nav.Route, deferred)
+	case "pop", "dismiss":
+		if nav.Route != "" {
+			_, err := app.Resolve(nav.Route)
+			return nil, err
+		}
+	case "reset-tabs":
+		if nav.Route != "" || result.Share != "" || result.ComposerInsert != nil {
+			return nil, errors.New("nativeui: reset-tabs reopens the app root without a route, share or composer insertion")
+		}
+		contract, _ := RendererContract(ctx)
+		if contract.OperationSupport(CapabilityNavigation, nav.Kind) != SupportAvailable {
+			return nil, &ActionError{Code: "unsupported", Message: "This renderer cannot reset tabs."}
+		}
+	default:
+		return nil, errors.New("nativeui: unsupported navigation")
+	}
+	return nil, nil
 }
 
 func (app *App) navigationScreen(ctx context.Context, route string, deferred bool) (*Screen, error) {

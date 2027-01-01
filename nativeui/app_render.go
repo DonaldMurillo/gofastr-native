@@ -123,6 +123,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	}
 	if screen.Composer != nil {
 		screen.Composer.ImagePaste = screen.Composer.imagePasteFor(contract)
+		screen.Composer.PersistDraft = screen.Composer.supportsPersistence(contract)
 	}
 	if screen.Progress != nil {
 		progress := *screen.Progress

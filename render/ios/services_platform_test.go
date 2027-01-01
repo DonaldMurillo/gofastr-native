@@ -1489,7 +1489,40 @@ final class CheckpointEvents: @unchecked Sendable {
 }
 @main struct ReliabilityChecks {
     static func main() {
+        var writes: [(String, Int, (Bool) -> Void)] = []
+        let draft = MobileComposerDraft { writes.append(($0, $1, $2)) }
+        draft.changed("p")
+        draft.changed("pending")
+        precondition(writes.isEmpty)
+        draft.flush()
+        precondition(writes.count == 1 && writes[0].0 == "pending")
+        draft.changed("")
+        draft.flush()
+        var stored: Bool?
+        draft.flush { stored = $0 }
+        writes[0].2(false)
+        precondition(stored == nil && writes.count == 2 && writes[1].0 == "" && writes[1].1 > writes[0].1)
+        writes[1].2(true)
+        precondition(stored == true)
+        draft.changed("retry")
+        draft.flush { stored = $0 }
+        writes[2].2(false)
+        precondition(stored == false)
+        draft.flush()
+        precondition(writes[3].0 == "retry" && writes[3].1 > writes[2].1)
+        writes[3].2(true)
+        draft.changed("before")
+        draft.changed("after")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        precondition(writes.count == 5 && writes[4].0 == "after")
+        writes[4].2(true)
         let sequencer = MobileCommandSequencer()
+        let write = BlockOperation {}, reopen = BlockOperation {}, close = BlockOperation {}
+        sequencer.prepare(write, kind: "composer-draft", instance: "chat")
+        sequencer.prepare(close, kind: "close", instance: "chat")
+        sequencer.prepare(reopen, kind: "open", instance: nil)
+        precondition([close, reopen].allSatisfy { op in op.dependencies.contains { $0 === write } })
+        write.start()
         let events = CheckpointEvents()
         let saveStarted = DispatchSemaphore(value: 0)
         let releaseSave = DispatchSemaphore(value: 0)

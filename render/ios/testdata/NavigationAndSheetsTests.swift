@@ -647,6 +647,69 @@ final class NavigationAndSheetsTests: XCTestCase {
         }
     }
 
+    func testInlineDraftSurvivesFailedSendAndNewerEdits() async throws {
+        let screen = #"{"route":"/room","title":"Room","text":"Hi","composer":{"action":"send","multiline":true,"autoScroll":true,"draftKey":"room","initialText":"seed","persistDraft":true}}"#
+        let opened = try JSONDecoder().decode(MobileReply.self, from: Data(#"{"version":1,"instance":"room","screen":\#(screen)}"#.utf8))
+        let held = expectation(description: "Second send in flight")
+        let release = DispatchSemaphore(value: 0)
+        let cleared = expectation(description: "Cleared the sent revision")
+        var writes: [String] = []
+        var attempts = 0
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/room" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+            command: { encoded in
+                let command = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
+                switch command["kind"] as? String {
+                case "composer-draft":
+                    let text = try XCTUnwrap((command["values"] as? [String: String])?["text"])
+                    writes.append(text)
+                    if text.isEmpty { cleared.fulfill() }
+                    let revision = try XCTUnwrap(command["revision"] as? Int)
+                    return #"{"version":1,"revision":\#(revision)}"#
+                case "action":
+                    attempts += 1
+                    if attempts == 1 { return #"{"version":1,"error":{"code":"validation","message":"Try again"}}"# }
+                case "complete":
+                    if attempts == 2 {
+                        held.fulfill()
+                        XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
+                    }
+                    return #"{"version":1,"revision":0,"committed":true,"response":{"version":1}}"#
+                default: break
+                }
+                return #"{"version":1,"revision":0}"#
+            }))
+        let chat = NativeScreenController(try XCTUnwrap(opened.screen), host: host, reply: opened)
+        let window = try await mount(UINavigationController(rootViewController: chat))
+        defer { window.isHidden = true }
+        let bar = try XCTUnwrap(descendants(chat.view).compactMap { $0 as? MobileComposerBar }.first)
+        let input = try XCTUnwrap(descendants(bar).first { $0.accessibilityIdentifier == "native.composer.input" } as? UITextView)
+        let send = try XCTUnwrap(descendants(bar).first { $0.accessibilityIdentifier == "native.composer.send" } as? UIButton)
+        XCTAssertEqual(input.text, "seed")
+        input.text = " message\none "
+        bar.textViewDidChange(input)
+        send.sendActions(for: .touchUpInside)
+        try await waitUntil { !chat.navigationBlocked }
+        XCTAssertEqual(input.text, " message\none ")
+        if let alert = chat.presentedViewController {
+            try await waitUntil { alert.transitionCoordinator == nil }
+            alert.dismiss(animated: false)
+            try await waitUntil { chat.presentedViewController == nil }
+        }
+        send.sendActions(for: .touchUpInside)
+        await fulfillment(of: [held], timeout: 3)
+        input.text = "next"
+        bar.textViewDidChange(input)
+        release.signal()
+        try await waitUntil { !chat.navigationBlocked }
+        XCTAssertEqual(input.text, "next")
+        send.sendActions(for: .touchUpInside)
+        await fulfillment(of: [cleared], timeout: 3)
+        XCTAssertEqual(writes, [" message\none ", "next", ""])
+        XCTAssertTrue(bar.currentSerializedText.isEmpty)
+        chat.closeSession()
+    }
+
     func testLegacyReplacementRetainsUnsavedInput() async throws {
         let original = #"""
             {"route":"/form","title":"Example","actions":[{"id":"more","label":"More"}],

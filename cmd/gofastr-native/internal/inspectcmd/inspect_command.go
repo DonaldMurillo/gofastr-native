@@ -142,7 +142,8 @@ func InspectProfiles() []InspectProfile {
 	}
 	profiles := []InspectProfile{
 		{Name: "uikit", Renderer: "uikit", Caps: uikit, Operations: map[string][]string{
-			string(nativeui.CapabilityNavigation):    {"deferred-open", "replace"},
+			string(nativeui.CapabilityNavigation):    {"deferred-open", "replace", "reset-tabs"},
+			string(nativeui.CapabilityDrafts):        {"composer"},
 			string(nativeui.CapabilityAR):            {string(ar.Check)},
 			string(nativeui.CapabilityAudio):         {audio.SelectRoute},
 			string(nativeui.CapabilityClipboard):     clipAll[1:],

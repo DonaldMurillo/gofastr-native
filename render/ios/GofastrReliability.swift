@@ -6,11 +6,22 @@ final class MobileCommandSequencer {
     }
     private var pending: [String: Pending] = [:]
     private weak var privacyLock: Operation?
+    private var draftWrites: [Pending] = []
 
     func prepare(_ operation: Operation, kind: String, instance: String?, afterPrivacyLock: Bool = false) {
         if kind == "lock" { privacyLock = operation }
         if afterPrivacyLock, let privacyLock, !privacyLock.isFinished {
             operation.addDependency(privacyLock)
+        }
+        // A quick reopen can use a different instance. Read the store only
+        // after outstanding composer checkpoints (including clears) finish.
+        if kind == "composer-draft" || kind == "open" {
+            draftWrites.removeAll { $0.operation?.isFinished != false }
+            if kind == "open" {
+                for write in draftWrites { if let previous = write.operation { operation.addDependency(previous) } }
+            } else {
+                draftWrites.append(Pending(operation: operation))
+            }
         }
         guard kind != "watch", let instance, !instance.isEmpty else { return }
         pending = pending.filter { $0.value.operation?.isFinished == false }
@@ -20,6 +31,53 @@ final class MobileCommandSequencer {
         if !["open", "action", "respond", "file-result", "service-result"].contains(kind) {
             pending[instance] = Pending(operation: operation)
         }
+    }
+}
+
+// Owned by the mounted controller, even when a read replaces its Go instance.
+final class MobileComposerDraft {
+    typealias Write = (String, Int, @escaping (Bool) -> Void) -> Void
+    private let write: Write
+    private var debounce: DispatchWorkItem?
+    private var pending: String?
+    private var revision = 0
+    private var inFlight: Int?
+    private var waiters: [(Bool) -> Void] = []
+
+    init(write: @escaping Write) { self.write = write }
+
+    func changed(_ text: String) {
+        pending = text
+        debounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.flush() }
+        debounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(300), execute: item)
+    }
+
+    func flush(completion: ((Bool) -> Void)? = nil) {
+        debounce?.cancel()
+        debounce = nil
+        if let completion { waiters.append(completion) }
+        guard let text = pending else {
+            if inFlight == nil { finish(true) }
+            return
+        }
+        pending = nil
+        revision += 1
+        let current = revision
+        inFlight = current
+        write(text, current) { stored in
+            guard self.inFlight == current else { return }
+            self.inFlight = nil
+            if !stored && self.pending == nil { self.pending = text }
+            self.finish(stored && self.pending == nil)
+        }
+    }
+
+    private func finish(_ stored: Bool) {
+        let completions = waiters
+        waiters.removeAll()
+        completions.forEach { $0(stored) }
     }
 }
 
