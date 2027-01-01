@@ -65,8 +65,24 @@ actor MobileLiveActivityCoordinator {
     static let shared = MobileLiveActivityCoordinator()
 
     private var lastModel: MobileLiveActivity?
+    private var desiredModel: MobileLiveActivity?
+    private var hasDesired = false
+    private var reconciling = false
 
     func sync(_ model: MobileLiveActivity?) async {
+        desiredModel = model
+        hasDesired = true
+        guard !reconciling else { return }
+        reconciling = true
+        defer { reconciling = false }
+        while hasDesired {
+            let target = desiredModel
+            hasDesired = false
+            await reconcile(target)
+        }
+    }
+
+    private func reconcile(_ model: MobileLiveActivity?) async {
         guard Bundle.main.object(forInfoDictionaryKey: "GofastrLiveActivities") as? Bool == true else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
 
@@ -97,7 +113,7 @@ actor MobileLiveActivityCoordinator {
             for extra in running where extra.id != existing.id {
                 await extra.end(nil, dismissalPolicy: .immediate)
             }
-            if lastModel == model { return }
+            if hasDesired || lastModel == model { return }
             let alertChanged = (model.alertRevision ?? "").isEmpty == false && model.alertRevision != lastModel?.alertRevision
             let alert: AlertConfiguration? = alertChanged
                 ? AlertConfiguration(title: LocalizedStringResource(stringLiteral: model.title),
@@ -112,6 +128,7 @@ actor MobileLiveActivityCoordinator {
         for stale in running {
             await stale.end(nil, dismissalPolicy: .immediate)
         }
+        if hasDesired { return }
         do {
             _ = try Activity.request(
                 attributes: GofastrLiveActivityAttributes(activityID: model.id),

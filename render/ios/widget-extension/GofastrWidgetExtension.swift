@@ -104,23 +104,37 @@ struct GofastrSummaryWidget: Widget {
 #if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
 @available(iOSApplicationExtension 16.2, *)
 private enum GofastrLiveColor {
-    static func color(_ hex: String, fallback: Color) -> Color {
+    private static func rgba(_ hex: String) -> (Double, Double, Double, Double)? {
         var raw = hex.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.hasPrefix("#") { raw.removeFirst() }
-        guard raw.count == 6, let value = UInt64(raw, radix: 16) else { return fallback }
-        let r = Double((value >> 16) & 0xFF) / 255.0
-        let g = Double((value >> 8) & 0xFF) / 255.0
-        let b = Double(value & 0xFF) / 255.0
-        return Color(red: r, green: g, blue: b)
+        guard let value = UInt64(raw, radix: 16) else { return nil }
+        switch raw.count {
+        case 6:
+            return (
+                Double((value >> 16) & 0xFF) / 255.0,
+                Double((value >> 8) & 0xFF) / 255.0,
+                Double(value & 0xFF) / 255.0,
+                1.0
+            )
+        case 8:
+            return (
+                Double((value >> 24) & 0xFF) / 255.0,
+                Double((value >> 16) & 0xFF) / 255.0,
+                Double((value >> 8) & 0xFF) / 255.0,
+                Double(value & 0xFF) / 255.0
+            )
+        default:
+            return nil
+        }
+    }
+
+    static func color(_ hex: String, fallback: Color) -> Color {
+        guard let (r, g, b, a) = rgba(hex) else { return fallback }
+        return Color(red: r, green: g, blue: b, opacity: a)
     }
 
     static func isLight(_ hex: String) -> Bool {
-        var raw = hex.trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.hasPrefix("#") { raw.removeFirst() }
-        guard raw.count == 6, let value = UInt64(raw, radix: 16) else { return true }
-        let r = Double((value >> 16) & 0xFF) / 255.0
-        let g = Double((value >> 8) & 0xFF) / 255.0
-        let b = Double(value & 0xFF) / 255.0
+        guard let (r, g, b, _) = rgba(hex) else { return true }
         return (0.299 * r + 0.587 * g + 0.114 * b) > 0.65
     }
 }
