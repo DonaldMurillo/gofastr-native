@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"debug/macho"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -86,11 +88,7 @@ func doctorIOSDevice(r *runner, options deviceDoctorOptions, stderr io.Writer) i
 	execute := func(name string, args ...string) ([]byte, error) {
 		r.header("read-only readiness: " + name)
 		fmt.Fprintf(r.out, "    $ %s\n", shellJoin(name, args))
-		content, err := r.command(name, args...).CombinedOutput()
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(content)))
-		}
-		return content, nil
+		return readinessOutput(r.command(name, args...), name, args)
 	}
 	var checks []check
 	for _, tool := range []struct {
@@ -244,4 +242,19 @@ func inspectDeviceApp(options deviceDoctorOptions, required map[string]bool, dev
 	profileCheck, err := provision.InspectProvisioningMode(profile, info.Identifier, team, devices, now, options.allowAppStore)
 	add("provisioning expiry/team/app/device match", err == nil, profileCheck, "use an unexpired matching existing profile allowing the selected device; provisioning/signing changes require the owner outside doctor")
 	return checks
+}
+
+// codesign -d reports signature metadata on stderr. Other probes return
+// machine-readable data on stdout and can emit unrelated warnings on stderr.
+func readinessOutput(cmd *exec.Cmd, name string, args []string) ([]byte, error) {
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(diagnostics.String()))
+	}
+	if name == "codesign" && len(args) > 0 && args[0] == "-d" {
+		return diagnostics.Bytes(), nil
+	}
+	return out, nil
 }

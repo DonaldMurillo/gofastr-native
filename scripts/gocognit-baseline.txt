@@ -14,7 +14,7 @@ cmd/gofastr-native/device_features.go validateDeviceFeatures 48
 cmd/gofastr-native/doctor.go doctorAndroid 26
 cmd/gofastr-native/doctor.go doctorGo 26
 cmd/gofastr-native/doctor.go doctorWithOptions 26
-cmd/gofastr-native/doctor_ios_device.go doctorIOSDevice 36
+cmd/gofastr-native/doctor_ios_device.go doctorIOSDevice 34
 cmd/gofastr-native/extensions.go discoverExtensionManifests 37
 cmd/gofastr-native/internal/inspectcmd/inspect_command.go inspectPrint 30
 cmd/gofastr-native/internal/inspectcmd/inspect_command.go validInspectOutput 56
