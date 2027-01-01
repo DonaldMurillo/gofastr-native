@@ -380,20 +380,23 @@ func TestIOSAppIntentSource(t *testing.T) {
 		"struct GofastrEntityQuery_task: EntityQuery", "openAppWhenRun: Bool = false",
 		"var input_priority: GofastrEnum_priority", "var input_flag: Bool?", "var input_count: Int?", "var input_item: GofastrEntity_task?",
 		"static var parameterSummary: some ParameterSummary", "ProvidesDialog", "performBackgroundAppIntent(",
-		`"Add a \(\.$input_priority) task in \(.applicationName)"`)
+		`"Add a \(\.$input_priority) task in \(.applicationName)"`,
+		"struct GofastrControlOpenIntent_open_hbtn: AppIntent", `app.renderer.openAppIntentRoute("/tasks/new")`,
+		"struct GofastrControlOpenIntent_inbox_hbtn: AppIntent", `app.renderer.openAppIntentRoute("/inbox")`)
 	cSwift, hasControls, err := renderIOSControlWidgets(mData)
 	if err != nil || !hasControls {
 		t.Fatalf("renderIOSControlWidgets failed: has=%v err=%v", hasControls, err)
 	}
 	assertContainsAll(t, "ControlWidgets", string(cSwift),
 		"@available(iOS 18.0, iOSApplicationExtension 18.0, *)",
+		"struct GofastrControlOpenIntent_open_hbtn: AppIntent",
+		"struct GofastrControlOpenIntent_inbox_hbtn: AppIntent",
+		"static var openAppWhenRun: Bool = true",
+		"static var isDiscoverable: Bool = false",
 		"struct GofastrControl_open_hbtn: ControlWidget", "ControlWidgetButton(",
-		`GofastrWidgetConfiguration.destination(route: "/tasks/new")`,
-		`GofastrWidgetConfiguration.destination(route: "/inbox")`,
-		"OpenURLIntent(url)",
 		"struct GofastrControl_focus_htoggle: ControlWidget", "ControlWidgetToggle(",
 		"SetValueIntent", "GofastrGeneratedControlsBundle")
-	assertNotContainsAny(t, "ControlWidgets self-open", string(cSwift), "opensIntent: self")
+	assertNotContainsAny(t, "ControlWidgets unsupported open", string(cSwift), "opensIntent: self", "OpenURLIntent(")
 	resolvedRaw := mustVal(iosintentbind.Resolve(string(mustVal(json.Marshal(manifest.Shortcuts[0]))(t)), `{"title":"Ship","flag":"true","count":"3","item":"t1"}`, "Starter"))(t)
 	assertContainsAll(t, "iosintentbind.Resolve", resolvedRaw, `"mode":"background"`, `"action":"create"`, `"dialog":"Added Ship in Starter."`)
 }

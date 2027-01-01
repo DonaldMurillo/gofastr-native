@@ -79,12 +79,10 @@ struct GofastrControl_{{id .ID}}: ControlWidget {
 struct GofastrControlOpenIntent_{{id .ID}}: AppIntent {
     static var title: LocalizedStringResource = {{swift .Title}}
     static var openAppWhenRun: Bool = true
+    static var isDiscoverable: Bool = false
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        guard let url = GofastrWidgetConfiguration.destination(route: {{swift (controlRoute .)}}) else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        return .result(opensIntent: OpenURLIntent(url))
+    func perform() async throws -> some IntentResult {
+        .result()
     }
 }
 

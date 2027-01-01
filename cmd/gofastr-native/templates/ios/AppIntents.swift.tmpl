@@ -88,7 +88,23 @@ struct GofastrIntent_{{id .ID}}: AppIntent {
         return .result()
 {{end}}{{end}}    }
 }
-{{end}}{{if .Shortcuts}}
+{{end}}{{range .Controls}}{{if eq .Kind "button"}}
+@available(iOS 18.0, *)
+struct GofastrControlOpenIntent_{{id .ID}}: AppIntent {
+    static var title: LocalizedStringResource = {{swift .Title}}
+    static var openAppWhenRun: Bool = true
+    static var isDiscoverable: Bool = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard let app = UIApplication.shared.delegate as? AppDelegate,
+              app.renderer.openAppIntentRoute({{swift (controlRoute .)}}) else {
+            throw CocoaError(.userCancelled)
+        }
+        return .result()
+    }
+}
+{{end}}{{end}}{{if .Shortcuts}}
 @available(iOS 16.0, *)
 struct GofastrAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {

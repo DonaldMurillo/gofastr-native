@@ -37,13 +37,22 @@ func loadIOSAppIntents(r *runner, a *app) (appintents.Manifest, error) {
 	}
 	a.IOSControls = len(manifest.Controls) > 0
 	a.iosNoShortcuts = len(manifest.Shortcuts) == 0
-	a.iosControlsOnly = len(manifest.Shortcuts) == 0 && len(manifest.Enums) == 0 && len(manifest.Entities) == 0
+	a.iosHasButtonControls = hasButtonControl(manifest)
+	a.iosControlsOnly = !hasMainAppIntents(manifest)
+	return manifest, nil
+}
+
+func hasButtonControl(manifest appintents.Manifest) bool {
 	for _, c := range manifest.Controls {
-		if c.Kind == appintents.ControlButton && a.URLScheme == "" {
-			return appintents.Manifest{}, fmt.Errorf("--ios-app-intents %s: button control %q requires --url-scheme for navigation", a.IOSAppIntents, c.ID)
+		if c.Kind == appintents.ControlButton {
+			return true
 		}
 	}
-	return manifest, nil
+	return false
+}
+
+func hasMainAppIntents(manifest appintents.Manifest) bool {
+	return len(manifest.Shortcuts) > 0 || len(manifest.Enums) > 0 || len(manifest.Entities) > 0 || hasButtonControl(manifest)
 }
 
 func generateIOSAppIntents(r *runner, pkg, directory string) (string, error) {
@@ -67,7 +76,7 @@ func generateIOSAppIntentsForApp(r *runner, a app, directory string) (string, er
 		if err != nil {
 			return fmt.Errorf("--ios-app-intents %s: %w", a.IOSAppIntents, err)
 		}
-		emitMain = len(manifest.Shortcuts) > 0 || len(manifest.Enums) > 0 || len(manifest.Entities) > 0
+		emitMain = hasMainAppIntents(manifest)
 		if emitMain {
 			source, err := renderIOSAppIntents(data)
 			if err != nil {
@@ -198,6 +207,10 @@ func renderIOSAppIntents(data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	intentsByID := make(map[string]appintents.Intent, len(manifest.Shortcuts))
+	for _, s := range manifest.Shortcuts {
+		intentsByID[s.ID] = s
+	}
 	t, err := template.New("AppIntents.swift.tmpl").Funcs(template.FuncMap{
 		"swift":        swiftString,
 		"id":           intentID.Replace,
@@ -208,6 +221,9 @@ func renderIOSAppIntents(data []byte) ([]byte, error) {
 		"paramEncode":  swiftParamEncode,
 		"isBackground": func(i appintents.Intent) bool { return i.Mode == appintents.ModeBackground },
 		"hasDialog":    func(i appintents.Intent) bool { return i.Dialog != "" },
+		"controlRoute": func(c appintents.Control) (string, error) {
+			return resolveControlRoute(c, intentsByID)
+		},
 		"target": func(i appintents.Intent) (string, error) {
 			// Only routing, action, dialog, and parameter schema cross the gomobile boundary.
 			data, err := json.Marshal(struct {
@@ -228,6 +244,17 @@ func renderIOSAppIntents(data []byte) ([]byte, error) {
 	return source.Bytes(), err
 }
 
+func resolveControlRoute(c appintents.Control, intentsByID map[string]appintents.Intent) (string, error) {
+	if c.TargetRoute != "" {
+		return c.TargetRoute, nil
+	}
+	intent, ok := intentsByID[c.IntentID]
+	if !ok {
+		return "", fmt.Errorf("control %q references unknown intent %q", c.ID, c.IntentID)
+	}
+	return intent.Route(nil)
+}
+
 func renderIOSControlWidgets(data []byte) ([]byte, bool, error) {
 	manifest, err := appintents.Parse(data)
 	if err != nil {
@@ -236,23 +263,9 @@ func renderIOSControlWidgets(data []byte) ([]byte, bool, error) {
 	if len(manifest.Controls) == 0 {
 		return nil, false, nil
 	}
-	intentsByID := make(map[string]appintents.Intent, len(manifest.Shortcuts))
-	for _, s := range manifest.Shortcuts {
-		intentsByID[s.ID] = s
-	}
 	t, err := template.New("ControlWidgets.swift.tmpl").Funcs(template.FuncMap{
 		"swift": swiftString,
 		"id":    intentID.Replace,
-		"controlRoute": func(c appintents.Control) (string, error) {
-			if c.TargetRoute != "" {
-				return c.TargetRoute, nil
-			}
-			intent, ok := intentsByID[c.IntentID]
-			if !ok {
-				return "", fmt.Errorf("control %q references unknown intent %q", c.ID, c.IntentID)
-			}
-			return intent.Route(nil)
-		},
 	}).ParseFS(templates, "templates/ios/ControlWidgets.swift.tmpl")
 	if err != nil {
 		return nil, false, err
@@ -283,7 +296,7 @@ func extractIntentMetadata(r *runner, a app, work, bundle, sdk string, t iosTarg
 	}
 	return extractTargetIntentMetadata(r, a, work, bundle, "GofastrHost", a.ID, a.Exe,
 		[]string{filepath.Join(work, "renderer", intentSource)},
-		filepath.Join(work, "GofastrHost.swiftconstvalues"), sdk, t, prefix, false)
+		filepath.Join(work, "GofastrHost.swiftconstvalues"), sdk, t, prefix, a.iosHasButtonControls)
 }
 
 func extractWidgetIntentMetadata(r *runner, a app, work, bundle, bundleID, exeName string, sourceFiles []string, sdk string, t iosTarget, hasControls bool) error {
@@ -353,20 +366,17 @@ func verifyTargetIntentMetadata(bundle, requiredPrefix string, requireControl bo
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return fmt.Errorf("invalid App Intents metadata: %w", err)
 	}
-	if requiredPrefix == "" {
-		if len(metadata.Actions) > 0 || len(metadata.Entities) > 0 || len(metadata.Enums) > 0 {
-			return nil
-		}
-		return errors.New("Xcode did not extract any declared App Intents metadata")
-	}
-	foundRequired, foundControl := false, !requireControl
+	foundRequired, foundControl := requiredPrefix == "", !requireControl
 	for name := range metadata.Actions {
-		if strings.Contains(name, requiredPrefix) {
+		if requiredPrefix != "" && strings.Contains(name, requiredPrefix) {
 			foundRequired = true
 		}
 		if strings.Contains(name, "GofastrControl") {
 			foundControl = true
 		}
+	}
+	if requiredPrefix == "" && len(metadata.Actions) == 0 && len(metadata.Entities) == 0 && len(metadata.Enums) == 0 {
+		return errors.New("Xcode did not extract any declared App Intents metadata")
 	}
 	if !foundRequired {
 		return errors.New("Xcode did not extract any declared App Intents")
