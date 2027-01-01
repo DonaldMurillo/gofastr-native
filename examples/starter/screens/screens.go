@@ -193,7 +193,7 @@ func list(store *Store) nativeui.Render {
 func editor(store *Store) nativeui.Render {
 	return func(ctx context.Context, request nativeui.Request) (nativeui.Screen, error) {
 		id := request.Params["id"]
-		item := Item{}
+		item := Item{Title: request.Values["title"]}
 		title, status, key := "New item", "Not saved yet. Tap Save to keep it.", draftPrefix+"new"
 		actions := []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}}
 		if id != "" {

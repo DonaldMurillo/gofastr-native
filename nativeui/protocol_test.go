@@ -2,6 +2,7 @@ package nativeui
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -190,5 +191,48 @@ func TestNegotiateAcceptsTUI(t *testing.T) {
 	}})
 	if err != nil || contract.Renderer != "tui" || !traceRenderer("tui") {
 		t.Fatalf("contract %+v, err %v", contract, err)
+	}
+}
+
+func TestCapabilityMatrixCoversEveryBuiltinCapability(t *testing.T) {
+	matrix := CapabilityMatrix()
+	builtins := BuiltinCapabilities()
+	if len(matrix) != len(builtins) {
+		t.Fatalf("matrix has %d entries, want %d built-ins", len(matrix), len(builtins))
+	}
+	for i, spec := range matrix {
+		if spec.Capability != builtins[i] {
+			t.Fatalf("matrix[%d] = %q, want %q", i, spec.Capability, builtins[i])
+		}
+		if len(spec.Renderers) == 0 {
+			t.Errorf("%s lists no renderers", spec.Capability)
+		}
+		if !slices.IsSorted(spec.Renderers) || len(slices.Compact(slices.Clone(spec.Renderers))) != len(spec.Renderers) {
+			t.Errorf("%s renderers not sorted/unique: %v", spec.Capability, spec.Renderers)
+		}
+		for _, r := range spec.Renderers {
+			if !knownRenderer(r) {
+				t.Errorf("%s lists unknown renderer %q", spec.Capability, r)
+			}
+		}
+		switch spec.Verification {
+		case VerifyUnit, VerifyEmulator:
+			if spec.RealDeviceReason != "" {
+				t.Errorf("%s has non-empty RealDeviceReason for tier %q", spec.Capability, spec.Verification)
+			}
+		case VerifyRealDevice:
+			if spec.RealDeviceReason == "" {
+				t.Errorf("%s requires real device without RealDeviceReason", spec.Capability)
+			}
+		default:
+			t.Errorf("%s has invalid verification tier %q", spec.Capability, spec.Verification)
+		}
+	}
+	keepAwake, ok := CapabilityInfo(CapabilityKeepAwake)
+	if !ok || keepAwake.Verification != VerifyRealDevice || slices.Contains(keepAwake.Renderers, "uikit") {
+		t.Fatalf("keep-awake spec mismatch: %+v ok=%v", keepAwake, ok)
+	}
+	if len(RealDeviceCapabilities()) == 0 {
+		t.Fatal("expected real-device capabilities")
 	}
 }

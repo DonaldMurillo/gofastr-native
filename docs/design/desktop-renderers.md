@@ -85,7 +85,7 @@ selected item beside the list rather than pushed over it.
 | Screen part | AppKit |
 |---|---|
 | Window and navigation | `NSSplitViewController` with three columns: sidebar, list, detail. Selecting a row shows its destination in the detail column; a push from the detail goes deeper there, with Back in the toolbar and Cmd-[. A screen without a list takes the whole width. |
-| `Title`, `Actions` | Window title and subtitle (`Prompt`) for the list; a large heading for the detail. Unified toolbar whose sections follow the columns. An action with an icon is an SF Symbol button (the label is its tooltip and accessibility name), and so is the primary action; the rest go in a More menu. |
+| `Title`, `Actions` | Window title and subtitle (`Prompt`) for the list; a large heading for the detail. Unified toolbar whose sections follow the columns. An action with an icon is an SF Symbol button (the label is its tooltip and accessibility name), and so is the primary action; the rest go in a More menu. With `ScreenTheme.FullBleed`, the title bar becomes transparent with hidden title text and no separator, the pane background extends edge-to-edge behind the traffic lights and toolbar while structured pane content starts flush at `safeAreaLayoutGuide.topAnchor` (clearing overlaid controls), and the toolbar switches to `.unifiedCompact` when actions are present or hides when empty. |
 | `AppMenu`, `Shortcut` | Synchronizes the top main-window screen's `Screen.AppMenu` groups into `NSApp.mainMenu` alongside the standard App, Edit, Go and Window menus, displaying declared Command / Command+Shift key equivalents. Standard Edit shortcuts (`Cmd+C`, `Cmd+V`, `Cmd+X`, `Cmd+A`, `Cmd+Z`, `Cmd+Shift+Z`) and App/Window shortcuts (`Cmd+Q`, `Cmd+W`, `Cmd+H`, `Cmd+M`) remain preserved. Menu entries and screen shortcuts invoke the same action handler, live editor values, selection, and pending-action guards as clicking the action control, and are blocked while busy, under a sheet or modal alert, during IME marked-text composition, or after window close. |
 | `Tabs` | Sidebar: a source list with SF Symbols, the active tab selected |
 | `List` | `NSTableView`: row title and detail, row actions in a context menu. Search is a toolbar `NSSearchToolbarItem`; select and switch filters are sections of a Filter menu; Load More under the list reads the next page. A content table allows several rows up to its selection maximum and submits their IDs. Ordinary detail and sheet lists highlight one row for navigation and submit the selection supplied by Go. With `List.Grid` (`grid/v1`), up to 128 equal-width tiles lay out in row-major order, clamping columns to the pane width on resize, with single/multi selection, arrow-key and Home/End focus movement, Return/click activation, and stable-ID focus preservation. Sectioned lists (`sectioned-list/v1`) draw non-selectable `NSTableView` group headers in declared order, omit empty sections, and preserve selection and focus by stable row ID across section reorders and cross-section moves. Reorderable lists (`list-reorder/v1`) show accessible Move Up and Move Down row buttons, context-menu items, and Option+Up / Option+Down shortcuts that disable at boundaries and beside disabled rows and restore focus to the moved row after refresh. |
@@ -275,7 +275,7 @@ draws its frames; the GPU renderer draws the same frames.
 | Leaving a dirty form | A task dialog with the form's Keep Draft, Discard and Keep Editing words |
 | List queries | A search box above the list, a Filter button whose menu holds the select and toggle filters, and a Load More button below the list |
 | Multiple selection | The list view without `LVS_SINGLESEL`, held to the selection's maximum; the detail pane shows the count |
-| List reordering | On an opted-in list, Open, Move up and Move down buttons below the list. Windows GPU supports the same controls. |
+| List reordering | On an opted-in list, Open, Move up and Move down buttons below the list. All three GPU hosts support the same controls. |
 | Sheets | An owned modal window over the disabled main window, with a bottom row of Back, the actions, the primary action (the default) and Cancel or Close; Escape cancels |
 | Presentations | A task dialog: the choices as buttons and a single choice as radio buttons; a destructive choice is never the default. A multiple choice is a small dialog of check boxes, since a task dialog has none |
 
@@ -428,7 +428,7 @@ action regardless of pane focus.
 
 ### Opt-in collection grids
 
-AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `grid/v1`. Set
+AppKit, Win32, desktop GPU, Linux GTK 4, and WebView advertise `grid/v1`. Set
 `List.Grid = &nativeui.GridLayout{Columns: 4}` to draw the list as tiles.
 Columns is a maximum of 1 to 6. Tiles follow row order and reflow into fewer
 columns in narrow panes. Each response can contain up to 128 tiles. Every tile
@@ -718,14 +718,29 @@ manager is there so `wmctrl -c` can ask the window to close; xdotool's
 
 ## Web and GPU
 
+The macOS, Windows and Linux GPU hosts use the same Go controls for numeric
+and secure fields, sliders, progress bars, rich text, sortable tables, grids,
+sectioned lists and row reordering. The `gpu` inspection profile includes
+all nine. Choose `macos-gpu`, `windows-gpu` or `linux-gpu-portal` to include
+host services. Only Windows GPU offers secondary windows.
+
 - Web: `render/webview` in the system web view (WKWebView, WebView2,
   WebKitGTK), the same pages the phone WebView host shows. The Windows
   host is `render/webview2` and the Linux host `render/webkitgtk`, both
   in Go with no cgo. What they share (link classification, headers, form
   answers, the `EventSource` replacement) is in `render/internal/webhost`.
+  On macOS, `ScreenTheme.FullBleed` enables `.fullSizeContentView` with a
+  transparent hidden title bar, publishes `--gfw-titlebar-height` and
+  `--gfw-titlebar-leading` into CSS and `Viewport.Titlebar`, and supports
+  window dragging and double-click zoom on non-interactive title-bar space.
 - GPU: `render/desktop` nodes drawn from `render/nativeframe` frames, so
   the Ebitengine renderer draws the same app with the same navigation,
-  drafts, sheets and presentations as the Win32 window. On macOS, the GPU
+  drafts, sheets and presentations as the Win32 window. On macOS,
+  `ScreenTheme.FullBleed` (or `desktop.View.FullBleed`) extends the Metal
+  canvas into a transparent hidden title bar, reports live traffic-light
+  insets through `Viewport.Titlebar`, offsets `View.SafeArea()` and full-bleed
+  pane headers/tabs, and handles window drag and double-click zoom on empty
+  title-bar space. On macOS, the GPU
   window also advertises `clipboard/v1` (`read`, `write`) and `open-url/v1`
   (`open`) for explicit screen actions in the foreground. A worker reads and
   writes the pasteboard's UTF-8 plain-text representation and runs URL handoffs

@@ -584,3 +584,32 @@ func TestStopWaitsForFileSender(t *testing.T) {
 		t.Fatal("Stop returned before the file sender finished leaving")
 	}
 }
+
+func TestSystemSurfacesRoute(t *testing.T) {
+	t.Cleanup(func() {
+		surfacesMu.Lock()
+		surfacesLiveActive = false
+		surfacesLastAdded = ""
+		surfacesMu.Unlock()
+	})
+	app, err := newApp(new(deviceObservations))
+	mustErr(t, err)
+	ctx := context.Background()
+	scr, err := app.Render(ctx, surfacesPath, nil)
+	mustErr(t, err)
+	mustErrIf(t, scr.Title != "System surfaces" || scr.LiveActivity != nil, "initial screen = %+v", scr)
+	for _, action := range []string{"publish-widget", "publish-feed", "publish-quick-actions", "publish-spotlight"} {
+		resp, err := app.Dispatch(ctx, surfacesPath, action, nil)
+		mustErr(t, err)
+		mustErrIf(t, resp.Service == nil, "%s returned no service", action)
+	}
+	if _, err := app.Dispatch(ctx, surfacesPath, "toggle-live", nil); err != nil {
+		t.Fatal(err)
+	}
+	liveScr, err := app.Render(ctx, surfacesPath, nil)
+	mustErr(t, err)
+	mustErrIf(t, liveScr.LiveActivity == nil || len(liveScr.LiveActivity.Actions) != 2, "live activity = %+v", liveScr.LiveActivity)
+	added, err := app.Dispatch(ctx, surfacesPath, "quick_add", map[string]string{"title": "Ship widgets", "priority": "high"})
+	mustErr(t, err)
+	mustErrIf(t, !strings.Contains(added.Announcement, "Ship widgets (high)"), "quick_add = %+v", added)
+}

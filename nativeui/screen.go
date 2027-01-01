@@ -52,6 +52,94 @@ type Screen struct {
 	// NotificationAreaMenu adds entries to the opt-in Windows notification
 	// icon's context menu while this screen is active in the main window.
 	NotificationAreaMenu []MenuEntry `json:"notificationAreaMenu,omitempty"`
+	// LiveActivity describes an optional ongoing activity shown in the iOS
+	// Dynamic Island and Lock Screen when the app is built with --live-activities.
+	// Nil ends any active Live Activity. Other renderers ignore this field.
+	LiveActivity *LiveActivity `json:"liveActivity,omitempty"`
+	// Localization configures the screen's BCP 47 locale, layout direction, and
+	// optional overrides for renderer-owned chrome strings (such as "Back",
+	// "Cancel", "Done", "Clear", " (required)", and native date picker locale).
+	// Any omitted string falls back to the renderer's default copy.
+	Localization *ScreenLocalization `json:"localization,omitempty"`
+}
+
+// ScreenLocalization carries per-screen locale, text direction, and optional
+// overrides for renderer-owned UI chrome so apps can switch languages without
+// depending on hardcoded renderer copy.
+type ScreenLocalization struct {
+	Locale    string            `json:"locale,omitempty"`
+	Direction string            `json:"direction,omitempty"`
+	Strings   map[string]string `json:"strings,omitempty"`
+}
+
+// Well-known ScreenLocalization.Strings keys consumed by native renderers.
+const (
+	ChromeStringBack                 = "back"
+	ChromeStringCancel               = "cancel"
+	ChromeStringDone                 = "done"
+	ChromeStringOK                   = "ok"
+	ChromeStringClear                = "clear"
+	ChromeStringNone                 = "none"
+	ChromeStringChoose               = "choose"
+	ChromeStringNotSet               = "not_set"
+	ChromeStringRequiredSuffix       = "required_suffix"
+	ChromeStringMoreActions          = "more_actions"
+	ChromeStringSelect               = "select"
+	ChromeStringReorder              = "reorder"
+	ChromeStringRetry                = "retry"
+	ChromeStringLoadMore             = "load_more"
+	ChromeStringPause                = "pause"
+	ChromeStringCancelLoading        = "cancel_loading"
+	ChromeStringPauseLiveUpdates     = "pause_live_updates"
+	ChromeStringShow                 = "show"
+	ChromeStringHide                 = "hide"
+	ChromeStringDismiss              = "dismiss"
+	ChromeStringSearch               = "search"
+	ChromeStringNoMatchingOptions    = "no_matching_options"
+	ChromeStringNoRows               = "no_rows"
+	ChromeStringLoading              = "loading"
+	ChromeStringWorking              = "working"
+	ChromeStringShowDetails          = "show_details"
+	ChromeStringHideDetails          = "hide_details"
+	ChromeStringSetPrefix            = "set_prefix"
+	ChromeStringClearPrefix          = "clear_prefix"
+	ChromeStringSearchPrefix         = "search_prefix"
+	ChromeStringUnsavedCheckpointing = "unsaved_checkpointing"
+	ChromeStringSavedEditsRemain     = "saved_edits_remain"
+	ChromeStringLatestEditsRemain    = "latest_edits_remain"
+	ChromeStringSavedUnsentRemain    = "saved_unsent_remain"
+	ChromeStringUnsentRemain         = "unsent_remain"
+	ChromeStringSavedGoBack          = "saved_go_back"
+	ChromeStringSavedCouldNotOpen    = "saved_could_not_open"
+	ChromeStringCouldNotFinish       = "could_not_finish"
+)
+
+// LiveActivity describes one bounded public activity rendered in the iOS
+// Dynamic Island and Lock Screen. Never include secrets in it.
+type LiveActivity struct {
+	ID             string               `json:"id"`
+	Title          string               `json:"title"`
+	Subtitle       string               `json:"subtitle,omitempty"`
+	Body           string               `json:"body,omitempty"`
+	Badge          string               `json:"badge,omitempty"`
+	LeadingIcon    string               `json:"leadingIcon,omitempty"`
+	LeadingText    string               `json:"leadingText,omitempty"`
+	LeadingTintHex string               `json:"leadingTintHex,omitempty"`
+	TrailingIcon   string               `json:"trailingIcon,omitempty"`
+	AccentHex      string               `json:"accentHex,omitempty"`
+	Route          string               `json:"route,omitempty"`
+	AlertRevision  string               `json:"alertRevision,omitempty"`
+	Actions        []LiveActivityAction `json:"actions,omitempty"`
+}
+
+// LiveActivityAction is one interactive button rendered on a Live Activity
+// Lock Screen banner and expanded Dynamic Island region.
+type LiveActivityAction struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Icon  string `json:"icon,omitempty"`
+	Route string `json:"route"`
+	Style string `json:"style,omitempty"`
 }
 
 // Progress is a read-only, determinate indicator. Label names the task.
@@ -69,6 +157,15 @@ type Progress struct {
 type ComposerDictation struct {
 	Policy   speech.Policy `json:"policy,omitempty"`
 	Language string        `json:"language,omitempty"`
+}
+
+// ComposerImagePaste handles an image from the system Paste command in a
+// multiline UIKit composer. Action is a non-committing route action that
+// returns a clipboard read-files service with ID "composer_paste_image".
+// Values travel with the action, just as they do for a ComposerMenuItem.
+type ComposerImagePaste struct {
+	Action string            `json:"action"`
+	Values map[string]string `json:"values,omitempty"`
 }
 
 // ComposerMenuItem describes one item inside a ComposerAction popup menu.
@@ -137,6 +234,16 @@ type Composer struct {
 	// ValueKey is the submitted value key. It defaults to "body" and cannot
 	// be "row", "_csrf", "_gfw_selection" or ComposerEditValueKey.
 	ValueKey string `json:"valueKey,omitempty"`
+	// DraftKey binds transient input to a logical destination across refreshes.
+	// Use an opaque, non-secret token when one route can change recipients.
+	// Set PersistDraft separately to save text.
+	DraftKey string `json:"draftKey,omitempty"`
+	// InitialText seeds a UIKit multiline composer once on mount. A stored
+	// draft takes precedence. Refreshes never replace the live buffer.
+	InitialText string `json:"initialText,omitempty"`
+	// PersistDraft checkpoints unsent multiline text in RuntimeOptions.Drafts
+	// on UIKit. Use a distinct DraftKey for each account and destination.
+	PersistDraft bool `json:"persistDraft,omitempty"`
 	// Placeholder is plain text of at most 256 bytes. Renderers also use it
 	// as the input's accessibility label ("Message" when empty).
 	Placeholder string `json:"placeholder,omitempty"`
@@ -158,6 +265,9 @@ type Composer struct {
 	// keyboards while Cmd/Ctrl+Enter or the Send button submits. When false,
 	// the composer retains single-line Return-to-send behavior.
 	Multiline bool `json:"multiline,omitempty"`
+	// ImagePaste enables image attachments through Paste without adding a
+	// button. It requires UIKit clipboard/v1 read-files and an enabled new draft.
+	ImagePaste *ComposerImagePaste `json:"imagePaste,omitempty"`
 	// LeadingActions places up to MaxComposerActions icon buttons on the
 	// bottom-left of the composer card's accessory rail.
 	LeadingActions []ComposerAction `json:"leadingActions,omitempty"`
@@ -193,6 +303,10 @@ type ComposerEdit struct {
 // when the reader pressed Send. It is empty for a new message. Authorize the
 // requested edit in the handler before saving it.
 const ComposerEditValueKey = "_gfw_composer_edit"
+
+// ComposerDraftValueKey carries the rendered Composer.DraftKey on stateless
+// legacy dispatch so Go can reject submissions after the destination changes.
+const ComposerDraftValueKey = "_gfw_composer_draft"
 
 // Text returns the text that sending the unchanged Content would submit,
 // before trimming.
@@ -240,6 +354,9 @@ type Tab struct {
 	Label string `json:"label"`
 	Route string `json:"route"`
 	Icon  Icon   `json:"icon,omitempty"`
+	// HideBarOnPush keeps the UIKit tab bar at this tab's root and hides
+	// it on deeper screens, including those restored at launch.
+	HideBarOnPush bool `json:"hideBarOnPush,omitempty"`
 }
 
 // Action names a Go handler or a secondary-window destination.
@@ -367,11 +484,12 @@ type RowAction struct {
 
 // Form binds mobile controls to named string values supplied to Go actions.
 type Form struct {
-	Fields       []Field `json:"fields"`
-	Status       string  `json:"status,omitempty"`
-	Draft        *Draft  `json:"draft,omitempty"`
-	Style        string  `json:"style,omitempty"`
-	DetailsTitle string  `json:"detailsTitle,omitempty"`
+	Fields          []Field `json:"fields"`
+	Status          string  `json:"status,omitempty"`
+	Draft           *Draft  `json:"draft,omitempty"`
+	Style           string  `json:"style,omitempty"`
+	DetailsTitle    string  `json:"detailsTitle,omitempty"`
+	ComponentsFirst bool    `json:"componentsFirst,omitempty"`
 }
 
 // FieldSecureText is a single-line, masked form input. Its initial Value must
@@ -436,6 +554,8 @@ type Request struct {
 	// Baseline is the immutable form baseline admitted by the runtime. Clients
 	// cannot replace it by submitting values with the same names.
 	Baseline map[string]string
+	// ComposerDraftKey comes from the admitted composer, never submitted values.
+	ComposerDraftKey string
 	// Service and ServiceValues are immutable admitted inputs, populated only
 	// for a device-service continuation. Values may contain newer editor text.
 	Service       *ServiceRequest
@@ -445,14 +565,32 @@ type Request struct {
 	// tablet or landscape layout. A "viewport" command renders the screen
 	// again when the window changes.
 	Viewport Viewport
+	// Instance identifies the open runtime screen instance, or is empty for
+	// stateless App.Render and App.Dispatch calls. Clients cannot spoof it.
+	Instance string
+	// ForAction reports that the screen render was invoked internally while
+	// validating an action or continuation rather than opening or refreshing
+	// a screen.
+	ForAction bool
+	// Refresh reports that the screen render is refreshing an already-open
+	// runtime instance (such as render-media, render-screen, refresh-view,
+	// viewport, or live watch) rather than performing the initial open.
+	Refresh bool
 }
 
-// Navigation requests one native stack operation. Push and sheet destinations
-// are rendered in Go before the renderer receives the result.
+// Navigation requests push, sheet, replace, pop, dismiss or ResetTabs. Replace opens a
+// destination in place of the current screen. Runtime hosts without the replace
+// operation receive push. Hosts advertising deferred-open load the destination
+// after the action settles. Other hosts receive it with the action response.
 type Navigation struct {
 	Kind  string `json:"kind"`
 	Route string `json:"route,omitempty"`
 }
+
+// ResetTabs asks UIKit to discard all tab stacks and reopen the app root
+// after a workspace change. Check the navigation/v1 reset-tabs operation
+// before switching. The old stacks cannot be recovered after this effect.
+func ResetTabs() *Navigation { return &Navigation{Kind: "reset-tabs"} }
 
 // ComposerInsert inserts plain text or a styled inline token directly into
 // the active screen's Composer input when an action or continuation completes.

@@ -456,9 +456,14 @@ func (r *Room) State() State {
 		}
 		return 1
 	})
-	s.Transfers = make([]Transfer, len(r.order))
-	for i, t := range r.order {
-		s.Transfers[i] = t.view()
+	s.Transfers = make([]Transfer, 0, len(r.order))
+	for _, t := range r.order {
+		// A message can arrive before the local OnOpen callback. Wait for
+		// opened to notify observers so they can accept the offer immediately.
+		if t.incoming && t.status == Waiting && (t.link == nil || !t.link.open) {
+			continue
+		}
+		s.Transfers = append(s.Transfers, t.view())
 	}
 	return s
 }

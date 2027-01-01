@@ -91,6 +91,7 @@ type runtimeSession struct {
 	draft           *behavior.DraftRevision
 	restored        bool
 	draftStored     bool
+	composerDraft   *composerDraft
 	draftFailed     bool
 	nextDraftKey    string
 	used            time.Time
@@ -352,6 +353,27 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	return runtime.handleSession(ctx, connection.contract, command, reply)
 }
 
+type instanceKey struct{}
+type refreshRenderKey struct{}
+
+func withInstance(ctx context.Context, instance string) context.Context {
+	return context.WithValue(ctx, instanceKey{}, instance)
+}
+
+func instanceFrom(ctx context.Context) string {
+	id, _ := ctx.Value(instanceKey{}).(string)
+	return id
+}
+
+func withRefreshRender(ctx context.Context) context.Context {
+	return context.WithValue(ctx, refreshRenderKey{}, true)
+}
+
+func refreshFrom(ctx context.Context) bool {
+	ok, _ := ctx.Value(refreshRenderKey{}).(bool)
+	return ok
+}
+
 func (runtime *Runtime) handleSession(ctx context.Context, contract Contract, command Command, reply Reply) Reply {
 	runtime.mu.Lock()
 	session := runtime.sessions[command.Instance]
@@ -365,6 +387,7 @@ func (runtime *Runtime) handleSession(ctx context.Context, contract Contract, co
 		reply.Error = commandFailure("expired", "This screen instance is no longer active.")
 		return reply
 	}
+	ctx = withInstance(ctx, session.instance)
 	scratch := traceFrom(runtime, ctx)
 	if scratch != nil {
 		action := ""
@@ -394,6 +417,10 @@ func (runtime *Runtime) handleSession(ctx context.Context, contract Contract, co
 			runtime.releaseService(session)
 		}
 		reply.Error = commandFailure("superseded", "This draft was opened in a newer screen. Reopen this editor before making further changes.")
+		return reply
+	}
+	if command.Kind == "composer-draft" {
+		reply.Error = runtime.checkpointComposer(ctx, session, command)
 		return reply
 	}
 	if command.Kind == "viewport" && session.screen.Form != nil {
@@ -561,14 +588,41 @@ func (runtime *Runtime) updateSession(ctx context.Context, session *runtimeSessi
 	return reply
 }
 
-func (runtime *Runtime) open(ctx context.Context, command Command, contract Contract, reply Reply) Reply {
-	collectionOnly := command.Kind == "open-collection"
+func (runtime *Runtime) renderOpen(ctx context.Context, command Command) (Screen, uint64, *ActionError) {
+	if command.Retaining != "" && (command.Instance != "" || command.Kind != "open") {
+		return Screen{}, 0, commandFailure("invalid_request", "An open cannot keep and replace the same screen.")
+	}
 	runtime.mu.Lock()
 	privacyGeneration := runtime.privacyGeneration
 	runtime.mu.Unlock()
 	screen, err := runtime.app.Render(ctx, command.Route, command.Values)
 	if err != nil {
-		reply.Error = runtime.fail(ctx, err)
+		return Screen{}, 0, runtime.fail(ctx, err)
+	}
+	return screen, privacyGeneration, nil
+}
+
+// Check under runtime.mu after rendering, since the source may have closed.
+func (runtime *Runtime) checkOpenSource(command Command) *ActionError {
+	if _, exists := runtime.connections[command.Connection]; !exists {
+		return commandFailure("expired", "This renderer connection is no longer active.")
+	}
+	if command.Retaining != "" {
+		source := runtime.sessions[command.Retaining]
+		if source == nil || source.connection != command.Connection {
+			return commandFailure("expired", "The previous screen is no longer open.")
+		}
+	}
+	return nil
+}
+
+func (runtime *Runtime) open(ctx context.Context, command Command, contract Contract, reply Reply) Reply {
+	reply.Instance = ""
+	collectionOnly := command.Kind == "open-collection"
+	instance := runtimeID()
+	screen, privacyGeneration, failure := runtime.renderOpen(withInstance(ctx, instance), command)
+	if failure != nil {
+		reply.Error = failure
 		return reply
 	}
 	if err := contract.Check(screen.Requires); err != nil {
@@ -592,10 +646,11 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		}
 		return reply
 	}
-	reply.Instance = runtimeID()
+	reply.Instance = instance
 	session := &runtimeSession{instance: reply.Instance, connection: command.Connection, contract: contract, screen: screen, used: runtime.options.Now(), actions: make(map[string]*runtimeAction), effects: make(map[string]EffectReceipt)}
 	if screen.Form != nil {
 		baseline := editorValues(screen, nil)
+		var err error
 		session.editor, err = behavior.NewEditor(reply.Instance, screen.Route, baseline)
 		if err != nil {
 			reply.Error = commandFailure("internal", "The editor could not be initialized safely.")
@@ -613,9 +668,8 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		return reply
 	}
 	runtime.expire()
-	if _, exists := runtime.connections[command.Connection]; !exists {
-		reply.Instance = ""
-		reply.Error = commandFailure("expired", "This renderer connection is no longer active.")
+	if failure := runtime.checkOpenSource(command); failure != nil {
+		reply.Instance, reply.Error = "", failure
 		return reply
 	}
 	if len(runtime.sessions) >= runtime.options.MaxSessions {
@@ -623,13 +677,10 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		reply.Error = commandFailure("busy", "Too many active screens. Close an unused screen before continuing.")
 		return reply
 	}
-	previousOwner := ""
-	if runtime.options.Drafts != nil && session.draftKey != "" {
-		var failure *ActionError
-		if previousOwner, failure = runtime.restoreDraft(ctx, session, reply.Instance); failure != nil {
-			reply.Instance, reply.Error = "", failure
-			return reply
-		}
+	previousOwner, failure := runtime.restoreInputs(ctx, session, command)
+	if failure != nil {
+		reply.Instance, reply.Error = "", failure
+		return reply
 	}
 	runtime.sessions[reply.Instance] = session
 	reply.Screen, reply.Editor = &screen, runtime.editorState(session)

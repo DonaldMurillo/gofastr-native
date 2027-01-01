@@ -118,6 +118,34 @@ sheet block switching and deep-link departure. All tabs share the same host and
 single `MobileForegroundCoordinator`; existing Back/sheet settlement remains in
 `NativeScreenController`. A newer local edit cancels delayed route application.
 
+### Switching workspaces
+
+In a tabbed UIKit app, check the renderer contract before changing account or
+workspace state. After a successful switch return the navigation effect
+
+```go
+return nativeui.Result{Navigation: nativeui.ResetTabs()}, nil
+```
+
+The command host advertises `reset-tabs` on `navigation/v1`. The effect takes no
+route. It ends every tab stack, including the current one, and removes the
+saved tab selection and routes. UIKit immediately shows the loading screen
+without animating the old workspace, then opens the backend root and builds
+new stacks from its tabs and active selection. A failed open leaves the old
+content offscreen. A root without tabs opens in a navigation controller.
+
+Only issue this effect after resolving pending work and any unsaved edits
+that must survive. It does not delete account data or local drafts. Scope
+[composer keys](../../../docs/composer.md#saving-inline-drafts-on-uikit) to the workspace.
+
+### Tab visibility and restoration
+
+Set `nativeui.Tab.HideBarOnPush` on each tab whose child screens need the full
+height. UIKit reads this option from the initial tab definitions. It sets
+`hidesBottomBarWhenPushed` before pushing a controller or restoring a stack.
+Back and the interactive back gesture bring the bar back at the root. Popping
+between child screens leaves it hidden. Omit the option to keep the bar visible.
+
 UserDefaults stores only version, active tab ID, and local route arrays under
 `gofastr.native.navigation.v1.<backend root>`. Storage is bounded to 64KiB,
 sixteen tabs (the Go contract limit), and six routes per stack. UIKit's native
@@ -276,6 +304,36 @@ on every screen kind. Authoring rules are in
 committing action, and clears the field only when `complete` confirms the
 send; a handler validation error keeps the text.
 
+### Pasting an image into a multiline composer
+
+[`Composer.ImagePaste`](../../../docs/composer.md#pasting-an-image) opts a new
+draft into the text view's standard **Paste** command. UIKit adds no accessory
+and leaves text paste to the system. For an image, the paste delegate holds
+the supplied item provider and dispatches the declared action with its values.
+The edit menu checks only the system's image-availability flag, so Paste
+appears even when a plain text view would omit an image-only selection.
+The composer reads no pasteboard content to show the menu. The provider is consumed
+once, after Go admits the `clipboard/v1` `read-files` service with ID
+`composer_paste_image`.
+
+Inside the provider callback, UIKit reads at most 20 MiB from the verified
+regular-file descriptor. ImageIO and the shared media normalizer use that
+snapshot for every conversion attempt. The result is one metadata-stripped
+PNG or JPEG up to 2048 pixels per side and 1 MiB, named `image.png` or
+`image.jpg`. A large PNG can become a JPEG. A changed draft target, disabled
+or detached bar, or dismissed screen cancels the pending paste. Include a
+stable draft identifier in the values and check it again in the continuation.
+
+`TestUIKitComposerRuntime` checks text selection, direct image paste without a
+menu, replaced and growing provider files, large PNGs, HEIC conversion where
+available, and stale draft targets.
+`TestUIKitComposerImagePasteService` uses a Catalyst scene and Go runtime to
+check clipboard admission and dismissal while an item provider is loading.
+Cross-app permission prompts and physical-device Photos paste are **NOT RUN**
+by these checks.
+
+### Refreshing a revealed screen
+
 Screens without a list, table, form, view, rich text or file preview, but with
 component views (plain text screens with images, attachments, progress or
 components), re-read the whole screen with v1 `render-screen` instead of
@@ -285,9 +343,10 @@ on re-appear, on `resumeVisibleReads()`, and after their own inline action.
 Without a mutation they keep the old `render-media` image refresh. File
 preview screens always keep `render-media`, so their PDF preview resumes.
 
-`host.mutationRevision` moves after an inline action with no navigation (as
-before) and after a pop or dismiss returned by a committing action: an
-`Action` with `commit: true` or a composer send. A pop or dismiss from a
+`host.mutationRevision` moves after an inline action with no navigation
+and after a pop, dismiss or [replacement](../../../docs/mobile-runtime.md#leaving-a-completed-form)
+returned by a committing action (an `Action` with `commit: true` or a
+composer send). A pop, dismiss or replacement from a
 non-committing action, such as Cancel, does not move it, so revealed lists
 (including `skipRefreshOnAppear` lists), tables, rich text and view trees do
 not reload for it. `MobileRevealRefresh` holds both decisions, and

@@ -68,3 +68,36 @@ then taps Add, verifies full authorization, and reads the sample event back.
 It does not erase app data or remove calendar events; each run adds a sample.
 Xcode result bundles retain the read-result screenshot. This checks pregranted
 access, not the OS permission prompt or hardware behavior.
+
+## iOS widgets, Quick Actions, Spotlight, Live Activities, Siri, and Controls
+
+Build `featuresnative` with widgets, Live Activities, and the full
+`appintents.Manifest` (`examples/devicefeatures/cmd/intents`):
+
+```sh
+GOWORK=off go run ./cmd/gofastr-native build --platform ios-sim \
+  --renderer native --pkg ./examples/devicefeatures/featuresnative \
+  --url-scheme features-demo --app-group group.dev.gofastr.features \
+  --widgets --live-activities \
+  --ios-app-intents ./examples/devicefeatures/cmd/intents \
+  --out "$HOME/surfaces-build"
+```
+
+Open **System surfaces** (`/features/surfaces`) to try:
+
+- **Publish interactive widget**: publishes a summary with two action buttons
+  (`widget-actions/v1`) and a Lock Screen / StandBy progress accessory.
+- **Publish named feed widget**: publishes a separate `Kind: "tasks"` feed
+  selectable in the iOS 17+ configurable widget ("Edit Widget").
+- **Publish / Clear quick actions**: updates dynamic Home Screen app-icon
+  shortcuts (`quick-actions/v1`, iOS `UIApplicationShortcutItem` and Android
+  `ShortcutManager`).
+- **Publish / Clear Spotlight entities**: indexes public tasks in CoreSpotlight
+  and populates the `"task"` `AppEntity` query (`spotlight/v1`).
+- **Start / Stop Live Activity**: toggles a Lock Screen & Dynamic Island Live
+  Activity with two interactive buttons (`Open` and `Stop`).
+- **Siri & Control Center**: invoke *"Add a High task in Featuresnative"*
+  (background `quick_add` action with spoken Siri confirmation) or add the
+  **Open Surfaces** button and **Focus Mode** toggle from iOS 18+ Control
+  Center / Lock Screen / Action Button.
+

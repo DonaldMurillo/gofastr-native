@@ -85,6 +85,16 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
   dirty buffers. Back and tab departure use Go's keep/discard policy. Android 13+
   Back callbacks call the same guard. Restarts reopen the current saved-state
   route when Android supplies it; durable drafts remain independent of that route.
+- An action can [replace a completed form](mobile-runtime.md#leaving-a-completed-form).
+  Editing after submission keeps the form open, even if the edit arrives
+  during the write or its completion. This includes typing in a secure field.
+  Clearing a submitted secret does not count as an edit. Draft checkpoints
+  can finish while the destination loads and never include secure values.
+  Leaving the foreground cancels the pending navigation, even if the app
+  resumes before the screen arrives. If a confirmed save leads to a push,
+  sheet or replacement that fails or is interrupted, Android blocks the
+  same submission until the form changes. This also applies when a service
+  confirms the save. Back and tabs still work.
 - Alerts, menus, confirmations, dialogs, and task sheets use native dialogs.
   Sheets are bottom-aligned tasks. Selection bounds and continuations are
   validated in Go. A rejected result stays open for correction. Responses settle

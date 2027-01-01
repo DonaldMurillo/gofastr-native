@@ -49,6 +49,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Authentication](authentication.md): Sign in with Apple and OAuth.
 - [In-app purchases and subscriptions](iap.md)
 - [iOS web links](ios-web-links.md)
+- [iOS App Intents and Siri Shortcuts](ios-app-intents.md) open registered Go screens with optional text input.
 - [Network status](network-status.md)
 - [NFC](nfc.md): foreground NDEF reads and bounded writes on Android.
 - [Motion sensors](motion.md): accelerometer, gyroscope, compass, barometer and opt-in Android step counter.
@@ -88,6 +89,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 
 ### Optional UIKit and Android adapters
 
+- [Nearby peer discovery](nearby-peers.md) uses Bonjour on iOS and DNS-SD on Android.
 - [Camera controls](camera-controls.md) include preview, zoom, torch, focus and exposure, plus temporary still review on UIKit.
 - [Health data](health.md) covers read-only HealthKit on iOS and Health Connect reads and writes on Android.
 - [Wallet payments](wallet-payments.md) through Apple Pay with a host authorizer or Google Pay with an app provider.
@@ -99,7 +101,6 @@ own guide in [`tui/README.md`](../tui/README.md).
 ### Optional Android adapters
 
 - [USB and serial accessories](usb-accessories.md)
-- [Nearby peer discovery](nearby-peers.md): DNS-SD discovery and advertising.
 - [Geocoding](geocoding.md): forward and reverse lookups.
 - [Offline maps](offline-maps.md): tile-pack storage, not rendering.
 

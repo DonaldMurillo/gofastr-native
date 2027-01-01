@@ -5,6 +5,96 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## v0.18.0 (2026-12-31)
+
+Full-bleed macOS title-bar chrome across AppKit, Metal GPU and WKWebView,
+drag handles and anchored UIKit menu popovers, screen instance and action
+request metadata, startup loading preservation across tab restore, form
+component flushing on commit, UIKit tab bar hiding on push, image paste and
+picture viewer upgrades, terminal list reordering, Android 17 local network
+permission and launcher icon generation, and a verified capability parity
+matrix. Full-bleed macOS windows were launched and visually inspected across
+all three desktop renderers, and UIKit block-editor image paste ran on an iOS
+26.5 simulator; mounted UIKit, Android JVM and API compilation, Chromium
+WebView, Go and terminal tests ran in CI and local checks. Nothing in this
+release has run on a physical phone, and Android changes have not run on an
+Android emulator or device. [Status](docs/design/status.md#v0180) lists what
+was checked.
+
+### Added
+
+- macOS full-bleed title-bar chrome (`ScreenTheme.FullBleed`,
+  `Viewport.Titlebar`, `TitlebarInsets`, `render/desktop.View.FullBleed`):
+  extend content into a transparent, hidden macOS title bar across AppKit
+  native, Metal GPU and WKWebView, report overlaid title-bar height and
+  traffic-light leading clearance, support window dragging and double-click
+  zoom/minimize on empty title-bar space, and render `ViewDivider` inside
+  `ViewHStack` as a vertical hairline in WebView.
+- `nativeui.DragHandle` and `DragSource.HandleID`: designate a drag handle
+  inside a draggable node, with UIKit transparent-handle touch delivery and
+  scroll yield, and UIKit menu popovers anchored to their triggering views.
+- `nativeui.Request.Instance`, `Request.ForAction`, `Request.Refresh` and
+  `nativeuitest.Session.Screen`: expose the active screen instance, internal
+  action-validation render context and refresh flag to screen handlers and
+  tests.
+- `nativeui.Composer.DraftKey`, `WithRequiredComposerDraftKey`,
+  `Composer.ImagePaste` (`ComposerImagePaste`), `Command.Retaining`,
+  `CommandResult.Committed` and `Capabilities.RetainingOpen`: bind unsent
+  composer drafts to their destination, accept pasted images in multiline UIKit
+  composers, and preserve source screens or confirmed writes across completed
+  form replacement and deferred navigation.
+- `nativeui.Form.ComponentsFirst` and
+  `extension/blockeditor.Document.HideSaveButton`: place mounted form
+  components ahead of standard fields and flush component edits before form
+  commits and direct composer sends.
+- `nativeui.Tab.HideBarOnPush`: hide the UIKit bottom tab bar on screens pushed
+  below a tab root.
+- `nativeui.CapabilityMatrix`, `CapabilityInfo`, `RealDeviceCapabilities`,
+  `VerificationTier` and `CapabilitySpec`: map every built-in capability to its
+  implementing renderers and verification tier (`unit`,
+  `simulator-or-emulator`, `real-device-required`), cross-checked against
+  renderer declarations, with `Pending real-device check` reporting in
+  `gofastr-native inspect` text and JSON output.
+- `device/network.Status.LocalAccessGranted` and `--android-local-network`:
+  request Android 17 local network access from Go and `extension/nearby`.
+- Android launcher icon generation from a square PNG (`--icon`) and a drawn
+  native share symbol. See [Android icons](docs/android.md#launcher-and-screen-icons).
+- `render/tui`: list reordering in the terminal renderer.
+- `scripts/pr-review-findings.sh --gate` and upgraded `cmd/mergegate` checking
+  paginated active `CHANGES_REQUESTED` reviews across review pages.
+
+### Changed
+
+- Android builds pin the default target API independently of the compile SDK
+  and validate the target API against the compile SDK.
+- `extension/rtc`: automatic joins bind to the foreground action that requested
+  them across Android, UIKit and WebView, and Android WebViews preserve RTC
+  signaling request bodies.
+- UIKit and Android hold the startup loading screen across tab restoration and
+  flush mounted components before form commit and direct composer sends.
+- `extension/blockeditor` (UIKit): picture actions sit on the picture, and the
+  full-screen viewer keeps its zoom and stays open across ordinary refreshes.
+- Internal runtime, validation, renderer frame and CLI packages were split
+  along clearer boundaries with enforced coverage floors, complexity baselines,
+  upgrade compatibility checks and module advisory scanning in CI.
+
+### Fixed
+
+- UIKit and Android: view-tree announcement toasts, keyboard-anchored toasts,
+  horizontal swipe-motion and spacer layout, horizontal drawer auto-close,
+  tap-to-close on motion-only nodes, off-axis drag tap cancellation, clearing
+  press motion when disabled, and empty-column drop indicators.
+- UIKit: transparent `DragHandle` hit-testing and scroll yield, weak capture of
+  popover anchor buttons, wrapping long grouped labels beside switches, and
+  progress display during slow actions without overwriting the title.
+- UIKit: simulator QR fixtures fall back to Core Image decoding when Vision
+  barcode detection fails on simulator images.
+- `gofastr-native preview`: drain oversized stdout lines without stalling
+  startup and report watch setup and device probe failures.
+- `nativeui`: keep queued view inputs bound per action, preserve confirmed
+  writes through refused replacements and deferred navigation recovery, and
+  reject non-finite inputs in service receipts.
+
 ## v0.17.0 (2026-12-28)
 
 Card boards, screen sharing in calls, pictures and tables in the block editor,

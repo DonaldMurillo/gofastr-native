@@ -70,6 +70,8 @@ const (
 	CapabilityLocation        Capability = "location/v1"
 	CapabilityWidgets         Capability = "widgets/v1"
 	CapabilityWidgetActions   Capability = "widget-actions/v1"
+	CapabilityQuickActions    Capability = "quick-actions/v1"
+	CapabilitySpotlight       Capability = "spotlight/v1"
 	CapabilityContacts        Capability = "contacts/v1"
 	CapabilityScanner         Capability = "scanner/v1"
 	CapabilityOCR             Capability = "ocr/v1"
@@ -378,9 +380,9 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMediaControls: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true, CapabilityNFC: true,
 	CapabilityListReorder:   true,
 	CapabilityNotifications: true, CapabilityNotificationActions: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPasskeys: true, CapabilityPhotos: true,
-	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
+	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityQuickActions: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
 	CapabilityScreenOrientation: true, CapabilitySecondaryWindows: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
-	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityStoreReview: true, CapabilitySystemHandoff: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityVideo: true, CapabilityView: true, CapabilityViewPatch: true, CapabilityViewport: true, CapabilityWidgets: true, CapabilityWidgetActions: true,
+	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilitySpotlight: true, CapabilityStatusBar: true, CapabilityStoreReview: true, CapabilitySystemHandoff: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityVideo: true, CapabilityView: true, CapabilityViewPatch: true, CapabilityViewport: true, CapabilityWidgets: true, CapabilityWidgetActions: true,
 	CapabilityWindowBrightness: true,
 }
 

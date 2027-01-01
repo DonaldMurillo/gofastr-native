@@ -5,6 +5,13 @@ import (
 	"reflect"
 )
 
+func checkRefreshRequirements(contract Contract, screen Screen) error {
+	if err := contract.Check(screen.Requires); err != nil {
+		return err
+	}
+	return checkScreenOperations(contract, screen)
+}
+
 // refreshScreen enters and returns with session.mu held. Render outside
 // the lock, then recheck ownership before accepting the result.
 func (runtime *Runtime) refreshScreen(ctx context.Context, session *runtimeSession, contract Contract, command Command, reply Reply) Reply {
@@ -12,15 +19,15 @@ func (runtime *Runtime) refreshScreen(ctx context.Context, session *runtimeSessi
 	// checkpointing its inputs, or taking ownership of its draft.
 	route, query := session.screen.Route, authorizedQuery(session.screen)
 	session.mu.Unlock()
-	screen, err := runtime.app.Render(ctx, route, query)
+	screen, err := runtime.app.Render(withRefreshRender(ctx), route, query)
 	session.mu.Lock()
 	if session.closed || session.screen.Route != route || !runtime.ownsDraft(session) {
 		reply.Error = commandFailure("stale", "This screen changed while it was refreshed.")
 	} else if err != nil {
 		reply.Error = runtime.fail(ctx, err)
-	} else if err := contract.Check(screen.Requires); err != nil {
-		reply.Error = commandFailure("unsupported", err.Error())
-	} else if err := checkScreenOperations(contract, screen); err != nil {
+	} else if session.screen.composerDraftKey() != screen.composerDraftKey() {
+		reply.Error = changedComposer()
+	} else if err := checkRefreshRequirements(contract, screen); err != nil {
 		reply.Error = commandFailure("unsupported", err.Error())
 	} else if command.Kind == "refresh-view" || command.Kind == "viewport" {
 		// A viewport change renders the screen again for the new

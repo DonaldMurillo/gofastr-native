@@ -794,6 +794,20 @@ func TestFilesWithChromeInBothDirections(t *testing.T) {
 				eventually(t, "the page is in", func() bool { return page[bool](t, ctx, `!!self?.id`) })
 				ada = s.join(t, "ada", everywhere)
 			}
+			defer func() {
+				if t.Failed() {
+					state, err := chromedp.Run(ctx, chromedp.Evaluate[string](`JSON.stringify({
+						connection: pc?.connectionState, gathering: pc?.iceGatheringState,
+						localCandidates: pc?.localDescription?.sdp.match(/^a=candidate:/gm)?.length ?? 0,
+						channel: dc?.readyState, log
+					})`))
+					if err != nil {
+						t.Logf("Chrome diagnostics: %v", err)
+					} else {
+						t.Logf("Chrome peer: %s", state)
+					}
+				}
+			}()
 			eventually(t, "the link is ready", func() bool { return linkOf(ada, "p-web").Link == files.LinkReady })
 			sdp := page[string](t, ctx, `pc.localDescription.sdp + (pc.remoteDescription?.sdp || '')`)
 			if !strings.Contains(sdp, ".local ") {

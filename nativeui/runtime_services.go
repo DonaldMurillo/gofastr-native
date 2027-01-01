@@ -288,13 +288,8 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 			return fail("unsupported", "This window cannot schedule reminders with action buttons.")
 		}
 	}
-	if hasWidgetActions(def) {
-		if c.Capabilities[CapabilityWidgets] != SupportAvailable || c.Capabilities[CapabilityWidgetActions] != SupportAvailable {
-			return fail("unsupported", "This window cannot publish interactive widget actions.")
-		}
-		if implicit {
-			return fail("invalid_request", "Choose a screen action to publish interactive widget actions.")
-		}
+	if code, msg := checkSurfaceServiceAdmission(c, def, implicit); code != "" {
+		return fail(code, msg)
 	}
 	if def.OpenURL != nil && implicit {
 		return fail("invalid_request", "Choose a screen action to open an external URL.")
@@ -605,6 +600,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		sharebridge.Release(pending.id)
 	}
 	definition, screen := pending.definition, session.screen
+	record.recordCommit(definition.Commit, outcome.Status)
 	var draftAppend *DraftAppend
 	response := Response{Version: 1}
 	runtime.runMutation(session, definition.Commit, func() {
@@ -750,7 +746,7 @@ func (runtime *Runtime) continueService(ctx context.Context, pending *runtimeSer
 		}
 		draftAppend = &edit
 	}
-	response, err := runtime.app.result(ctx, route, result, screen.Form, false)
+	response, err := runtime.app.commandResult(ctx, route, result, screen.Form, false)
 	return response, draftAppend, err
 }
 
@@ -771,4 +767,32 @@ func validateServiceEffects(definition ServiceRequest, result Result, outcome Se
 		return errors.New("nativeui: a read-only service cannot commit an editor")
 	}
 	return nil
+}
+
+func checkSurfaceServiceAdmission(c Contract, def *ServiceRequest, implicit bool) (string, string) {
+	if hasWidgetActions(def) {
+		if c.Capabilities[CapabilityWidgets] != SupportAvailable || c.Capabilities[CapabilityWidgetActions] != SupportAvailable {
+			return "unsupported", "This window cannot publish interactive widget actions."
+		}
+		if implicit {
+			return "invalid_request", "Choose a screen action to publish interactive widget actions."
+		}
+	}
+	if def.QuickActions != nil {
+		if c.Capabilities[CapabilityQuickActions] != SupportAvailable {
+			return "unsupported", "This window cannot update home-screen quick actions."
+		}
+		if implicit {
+			return "invalid_request", "Choose a screen action to update home-screen quick actions."
+		}
+	}
+	if def.Spotlight != nil {
+		if c.Capabilities[CapabilitySpotlight] != SupportAvailable {
+			return "unsupported", "This window cannot update system search indexing."
+		}
+		if implicit {
+			return "invalid_request", "Choose a screen action to update system search indexing."
+		}
+	}
+	return "", ""
 }

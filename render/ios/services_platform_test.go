@@ -576,12 +576,31 @@ func TestMapsFoundationDecode(t *testing.T) {
 func TestWidgetSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
+	progress := 0.5
 	fixturePath := writeJSON(t, dir, "widget-wire.json", []widgets.Request{
-		{Operation: widgets.Publish, Snapshot: &widgets.Snapshot{Title: "Recent notes", Text: "Published by Go", Route: "/notes?filter=recent%20notes", Items: []widgets.Item{{ID: "1", Title: "Shopping", Subtitle: "Milk\nBread"}}}},
+		{Operation: widgets.Publish, Kind: "notes", Snapshot: &widgets.Snapshot{
+			Title: "Recent notes", Text: "Published by Go", Route: "/notes?filter=recent%20notes",
+			Items:     []widgets.Item{{ID: "1", Title: "Shopping", Subtitle: "Milk\nBread"}},
+			Actions:   []widgets.Action{{ID: "new", Label: "New", Route: "/notes/new", Icon: "add", Style: "primary"}},
+			Accessory: &widgets.Accessory{Inline: "1 note", Label: "Notes", Value: "1", Progress: &progress, Icon: "compose"},
+		}},
 		{Operation: widgets.Clear}, {Operation: widgets.Status},
 	})
 	compileRunChecks(t, dir, "widget-checks", widgetSwiftChecks, "compile Widget DTOs", "execute Widget DTOs",
-		append([]string{"-O"}, swiftSources(t, dir, Sources, "GofastrWidgets.swift")...), []string{fixturePath})
+		append([]string{"-O"}, swiftSources(t, dir, Sources, "GofastrWidgets.swift", "GofastrQuickActions.swift", "GofastrSpotlight.swift")...), []string{fixturePath})
+	nativeSrc, err := Sources.ReadFile("GofastrNative.swift")
+	if err != nil || !strings.Contains(string(nativeSrc), "self.screen.liveActivity = model.liveActivity") {
+		t.Fatalf("GofastrNative.swift missing liveActivity refresh sync (err=%v)", err)
+	}
+	_, bgBody, hasBG := strings.Cut(string(nativeSrc), "func runBackgroundAppIntent(")
+	bgBlock, _, _ := strings.Cut(bgBody, "private func openLocalRoute(")
+	if !hasBG || !strings.Contains(bgBlock, "host.queue.async") || strings.Contains(bgBlock, "DispatchQueue.global") || !strings.Contains(bgBlock, "MobileResponse.acceptsBackgroundDispatch(") {
+		t.Fatalf("runBackgroundAppIntent must serialize dispatch on host.queue and validate MobileResponse")
+	}
+	widgetExt, err := WidgetSources.ReadFile("widget-extension/GofastrWidgetExtension.swift")
+	if err != nil || !strings.Contains(string(widgetExt), "GofastrGeneratedControlsBundle().body") {
+		t.Fatalf("GofastrWidgetExtension.swift missing GofastrGeneratedControlsBundle().body (err=%v)", err)
+	}
 }
 
 func TestWKWebViewServicesMounted(t *testing.T) {
@@ -1489,7 +1508,46 @@ final class CheckpointEvents: @unchecked Sendable {
 }
 @main struct ReliabilityChecks {
     static func main() {
+        var writes: [(String, Int, (Bool) -> Void)] = []
+        let draft = MobileComposerDraft { writes.append(($0, $1, $2)) }
+        draft.changed("p")
+        draft.changed("pending")
+        precondition(writes.isEmpty)
+        draft.flush()
+        precondition(writes.count == 1 && writes[0].0 == "pending")
+        draft.changed("")
+        draft.flush()
+        var stored: Bool?
+        draft.flush { stored = $0 }
+        writes[0].2(false)
+        precondition(stored == nil && writes.count == 2 && writes[1].0 == "" && writes[1].1 > writes[0].1)
+        writes[1].2(true)
+        precondition(stored == true)
+        draft.changed("retry")
+        draft.flush { stored = $0 }
+        writes[2].2(false)
+        precondition(stored == false)
+        draft.flush()
+        precondition(writes[3].0 == "retry" && writes[3].1 > writes[2].1)
+        writes[3].2(true)
+        draft.changed("before")
+        draft.changed("after")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        precondition(writes.count == 5 && writes[4].0 == "after")
+        writes[4].2(true)
         let sequencer = MobileCommandSequencer()
+        let write = BlockOperation {}, reopen = BlockOperation {}, close = BlockOperation {}
+        sequencer.prepare(write, kind: "composer-draft", instance: "chat")
+        sequencer.prepare(close, kind: "close", instance: "chat")
+        sequencer.prepare(reopen, kind: "open", instance: nil)
+        precondition([close, reopen].allSatisfy { op in op.dependencies.contains { $0 === write } })
+        let late = BlockOperation {}, clear = BlockOperation {}
+        sequencer.prepare(late, kind: "composer-draft", instance: "source")
+        sequencer.prepare(clear, kind: "composer-draft", instance: "replacement")
+        precondition(clear.dependencies.contains { $0 === late })
+        write.start()
+        late.start()
+        clear.start()
         let events = CheckpointEvents()
         let saveStarted = DispatchSemaphore(value: 0)
         let releaseSave = DispatchSemaphore(value: 0)
@@ -1532,7 +1590,7 @@ final class CheckpointEvents: @unchecked Sendable {
         let after = BlockOperation {}
         sequencer.prepare(after, kind: "checkpoint", instance: "editor")
         precondition(after.dependencies.isEmpty, "finished operations must not accumulate a dependency history")
-        for kind in ["respond", "file-result", "service-result"] {
+        for kind in ["respond", "file-result", "service-result", "open"] {
             let checkpoint = BlockOperation {}
             sequencer.prepare(checkpoint, kind: "checkpoint", instance: kind)
             let mutation = BlockOperation {}
@@ -1540,7 +1598,7 @@ final class CheckpointEvents: @unchecked Sendable {
             precondition(mutation.dependencies.contains { $0 === checkpoint })
             let next = BlockOperation {}
             sequencer.prepare(next, kind: "checkpoint", instance: kind)
-            precondition(!next.dependencies.contains { $0 === mutation }, "foreground mutation replies must not block newer buffers")
+            precondition(!next.dependencies.contains { $0 === mutation }, "long operations must not block newer buffers")
             let close = BlockOperation {}
             sequencer.prepare(close, kind: "close", instance: kind)
             precondition(close.dependencies.contains { $0 === next }, "close must not release ownership ahead of a submitted checkpoint")
@@ -1681,6 +1739,12 @@ enum WebLinkChecks {
         }
         precondition(lookups == ["/notes/1?tag=work%20now", "/", "/notes/1", "/missing"])
         precondition(!MobileUniversalLink.open(cases[0].0, allowedHosts: []) { _ in preconditionFailure("an opt-out build attempted to route a link") })
+        precondition(MobileResponse.acceptsBackgroundDispatch(#"{"version":1,"announcement":"Added."}"#))
+        precondition(!MobileResponse.acceptsBackgroundDispatch(#"{"version":1,"service":{"id":"s1"}}"#))
+        precondition(!MobileResponse.acceptsBackgroundDispatch(#"{"version":1,"navigation":{"kind":"push","route":"/next"}}"#))
+        precondition(!MobileResponse.acceptsBackgroundDispatch(#"{"version":1,"share":"hi"}"#))
+        precondition(!MobileResponse.acceptsBackgroundDispatch(#"{"version":2}"#))
+        precondition(!MobileResponse.acceptsBackgroundDispatch("not-json"))
     }
 }
 `
@@ -1963,6 +2027,47 @@ import Foundation
         do { try invalid.validate(); fatalError("accepted duplicate widget items") } catch MobileWidgetFailure.invalid { }
         let state = try JSONEncoder().encode(MobileWidgetState(published: false))
         precondition(String(data: state, encoding: .utf8) == "{\"published\":false}")
+        precondition(requests[0].kind == "notes" && requests[0].snapshot?.actions?.first?.id == "new" && requests[0].snapshot?.accessory?.progress == 0.5)
+        precondition(MobileWidgetRequest.filename(forKind: nil) == "gofastr-widget-v1.json")
+        precondition(MobileWidgetRequest.filename(forKind: "summary") == "gofastr-widget-v1-summary.json")
+        precondition(MobileWidgetRequest.filename(forKind: MobileWidgetRequest.defaultSlotEntityID) == "gofastr-widget-v1.json")
+        let qa = MobileQuickActionsRequest(operation: "publish", items: [MobileQuickActionItem(id: "new", title: "New", icon: "add", route: "/notes/new")])
+        try qa.validate()
+        let sp = MobileSpotlightRequest(operation: "publish", domain: "notes", items: [MobileSpotlightItem(id: "n1", title: "Shopping", keywords: ["milk"], route: "/notes/1")])
+        try sp.validate()
+        let spDir = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("spotlight", isDirectory: true)
+        let store = MobileSpotlightStore(directory: spDir)
+        let runSpot: (MobileSpotlightRequest, Error?, Error?, (() -> Void)?) -> [String: Any] = { req, delErr, idxErr, onIdx in
+            var out: [String: Any]?
+            store.perform(req, deleteDomain: { _, done in done(delErr) }, indexItems: { _, _, _, done in onIdx?(); done(idxErr) }, completion: { out = $0 })
+            let end = Date().addingTimeInterval(5)
+            while out == nil && Date() < end { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01)) }
+            precondition(out != nil)
+            return out!
+        }
+        let okPub = runSpot(sp, nil, nil, nil)
+        precondition(okPub["status"] as? String == "completed" && store.readItems(domain: "notes").map(\.id) == ["n1"])
+        let sp2 = MobileSpotlightRequest(operation: "publish", domain: "notes", items: [MobileSpotlightItem(id: "n2", title: "Release", route: "/notes/2")])
+        var indexedOnDeleteErr = false
+        let delFail = runSpot(sp2, MobileSpotlightFailure.unavailable, nil, { indexedOnDeleteErr = true })
+        precondition(delFail["status"] as? String == "failed" && !indexedOnDeleteErr && store.readItems(domain: "notes").map(\.id) == ["n1"])
+        let clearFail = runSpot(MobileSpotlightRequest(operation: "clear", domain: "notes", items: nil), MobileSpotlightFailure.unavailable, nil, nil)
+        precondition(clearFail["status"] as? String == "failed" && store.readItems(domain: "notes").map(\.id) == ["n1"])
+        let idxFail = runSpot(sp2, nil, MobileSpotlightFailure.unavailable, nil)
+        precondition(idxFail["status"] as? String == "failed" && store.readItems(domain: "notes").isEmpty)
+        precondition(runSpot(sp2, nil, nil, nil)["status"] as? String == "completed")
+        let clearOk = runSpot(MobileSpotlightRequest(operation: "clear", domain: "notes", items: nil), nil, nil, nil)
+        precondition(clearOk["status"] as? String == "completed" && store.readItems(domain: "notes").isEmpty)
+        precondition(MobileSpotlightStore.filename(forDomain: nil) == "gofastr-entities-v1.json")
+        precondition(MobileSpotlightStore.filename(forDomain: "default") == "gofastr-entities-v1-default.json")
+        precondition(MobileSpotlightStore.spotlightDomainIdentifier(forDomain: nil, bundleIdentifier: "dev.app") != MobileSpotlightStore.spotlightDomainIdentifier(forDomain: "default", bundleIdentifier: "dev.app"))
+        let emptyDom = MobileSpotlightRequest(operation: "publish", domain: nil, items: [MobileSpotlightItem(id: "d1", title: "Default", route: "/empty")])
+        let namedDef = MobileSpotlightRequest(operation: "publish", domain: "default", items: [MobileSpotlightItem(id: "d1", title: "Named", route: "/named")])
+        precondition(runSpot(emptyDom, nil, nil, nil)["status"] as? String == "completed")
+        precondition(runSpot(namedDef, nil, nil, nil)["status"] as? String == "completed")
+        precondition(store.routeForIdentifier("|d1") == "/empty" && store.routeForIdentifier("default|d1") == "/named")
+        precondition(runSpot(MobileSpotlightRequest(operation: "clear", domain: "default", items: nil), nil, nil, nil)["status"] as? String == "completed")
+        precondition(store.readItems(domain: "default").isEmpty && store.routeForIdentifier("|d1") == "/empty")
     }
 }
 `

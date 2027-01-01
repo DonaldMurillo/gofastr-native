@@ -7,8 +7,8 @@ Android native adapter (`GofastrNearby.java` and `NearbyPolicy.java`) backed by
 
 Register `nearby.Definition()` with `nativeui.NewWithExtensions` and issue
 operations through `nearby.Service(...)` on `nativeui.ServiceRequest.Extension`.
-Other renderers do not advertise `gofastr.nearby/v1` and settle requests as
-`unsupported`; no UIKit or WebView adapter is supplied.
+UIKit uses the bundled Bonjour adapter. WebView and desktop renderers
+return `unsupported`.
 
 ## Application API
 
@@ -63,6 +63,24 @@ if res.Status == nativeui.EffectCompleted {
 - **Per-operation field isolation**: unknown JSON fields, trailing content,
   cross-operation fields, duplicate peer IDs, and results exceeding the
   requested `MaxPeers` or mismatched `ServiceType` are rejected by Go validation.
+
+## UIKit adapter and lifecycle
+
+Include the Nearby extension in the native build and declare a local network
+purpose and the Bonjour service types your app uses. For example, add these
+flags to the iOS build command.
+
+```sh
+--ios-local-network-usage "Find other devices running this app." \
+--ios-bonjour-services _gofastr._tcp
+```
+
+The CLI writes `NSLocalNetworkUsageDescription` and `NSBonjourServices`.
+Both are required for the adapter to advertise support. Use `_gofastr._tcp.`
+with the trailing dot in Go requests. Discovery and advertising reject
+undeclared service types. Start each operation from a foreground action.
+The adapter permits one discovery scan at a time. A new advertisement
+replaces a published one. Stop it with the returned registration ID.
 
 ## Android adapter and lifecycle
 

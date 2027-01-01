@@ -155,7 +155,7 @@ func TestStatusBarRequiresAnExplicitNonCommittingAction(t *testing.T) {
 			} else if err == nil || err.Error() != test.want {
 				t.Fatalf("Dispatch error = %v, want %q", err, test.want)
 			}
-			if _, err := app.result(t.Context(), route, Result{Service: request}, nil, false); err == nil ||
+			if _, err := app.commandResult(t.Context(), route, Result{Service: request}, nil, false); err == nil ||
 				err.Error() != "nativeui: status-bar appearance requires an explicit action that preserves the editor" {
 				t.Fatalf("a continuation's status-bar request was not refused: %v", err)
 			}

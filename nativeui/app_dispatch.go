@@ -12,6 +12,23 @@ import (
 )
 
 type actionRequestKey struct{}
+type actionRenderKey struct{}
+type requireComposerDraftKey struct{}
+
+func withActionRender(ctx context.Context) context.Context {
+	return context.WithValue(ctx, actionRenderKey{}, true)
+}
+
+func forActionFrom(ctx context.Context) bool {
+	ok, _ := ctx.Value(actionRenderKey{}).(bool)
+	return ok
+}
+
+// WithRequiredComposerDraftKey marks a stateless Dispatch context so Go
+// refuses submissions for a keyed composer unless ComposerDraftValueKey matches.
+func WithRequiredComposerDraftKey(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requireComposerDraftKey{}, true)
+}
 
 // A render or a continuation must never inherit permission to open media.
 func invokeAction(ctx context.Context, handle Handle, request Request) (Result, error) {
@@ -109,11 +126,8 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: passkey requests require a non-committing action")
 		}
 	}
-	if hasWidgetActions(result.Service) {
-		definition, err := availableAction(screen, action, request.Values)
-		if err != nil || definition.Commit {
-			return Response{}, errors.New("nativeui: widget actions require a non-committing action")
-		}
+	if err := checkNonCommittingSurfaces(screen, action, request.Values, result.Service); err != nil {
+		return Response{}, err
 	}
 	if result.Service != nil && result.Service.BluetoothLE != nil {
 		definition, err := availableAction(screen, action, request.Values)
@@ -145,25 +159,37 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: media pick requires a non-committing action")
 		}
 	}
-	form := screen.Form
 	if previous != nil {
-		form = previous.Form
+		return app.commandResult(ctx, route, result, previous.Form, true)
 	}
-	return app.result(ctx, route, result, form, true)
+	// Direct dispatch has no subsequent open, even inside a command handler.
+	return app.result(ctx, route, result, screen.Form, true, false)
 }
 
 func (app *App) actionRequest(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure bool) (Screen, Request, error) {
+	requireDraftKey, _ := ctx.Value(requireComposerDraftKey{}).(bool)
 	_, request, err := app.resolve(destination, values)
 	if err != nil {
 		return Screen{}, Request{}, err
 	}
+	expectedDraftKey, hasDraftKey := request.Values[ComposerDraftValueKey]
+	delete(request.Values, ComposerDraftValueKey)
 	var query map[string]string
 	if previous != nil {
 		query = authorizedQuery(*previous)
 	}
-	screen, err := app.Render(ctx, destination, query)
+	screen, err := app.Render(withActionRender(ctx), destination, query)
 	if err != nil {
 		return Screen{}, Request{}, err
+	}
+	if previous != nil && previous.composerDraftKey() != screen.composerDraftKey() {
+		return Screen{}, Request{}, changedComposer()
+	}
+	if previous == nil {
+		currentDraftKey := screen.composerDraftKey()
+		if (hasDraftKey && expectedDraftKey != currentDraftKey) || (requireDraftKey && currentDraftKey != "" && !hasDraftKey) {
+			return Screen{}, Request{}, changedComposer()
+		}
 	}
 	if previous != nil && previous.isReorderAction(action) != screen.isReorderAction(action) {
 		return Screen{}, Request{}, unavailableAction(action)
@@ -188,6 +214,8 @@ func (app *App) actionRequest(ctx context.Context, destination, action string, v
 		}
 	}
 	request.Viewport = viewportFrom(ctx)
+	request.Instance = instanceFrom(ctx)
+	request.ComposerDraftKey = screen.composerDraftKey()
 	return screen, request, err
 }
 
@@ -195,7 +223,13 @@ func unavailableAction(action string) *ActionError {
 	return &ActionError{Code: "forbidden", Message: "This action is no longer available.", Fields: map[string]string{"action": "Choose an action on the current screen."}, Err: fmt.Errorf("%w %q", ErrUnknownAction, action)}
 }
 
-func (app *App) result(ctx context.Context, route Route, result Result, form *Form, explicitAction bool) (Response, error) {
+func (app *App) commandResult(ctx context.Context, route Route, result Result, form *Form, explicitAction bool) (Response, error) {
+	contract, _ := RendererContract(ctx)
+	deferred := contract.OperationSupport(CapabilityNavigation, "deferred-open") == SupportAvailable
+	return app.result(ctx, route, result, form, explicitAction, deferred)
+}
+
+func (app *App) result(ctx context.Context, route Route, result Result, form *Form, explicitAction, deferred bool) (Response, error) {
 	if result.DraftAppend != nil {
 		return Response{}, errors.New("nativeui: a draft append requires a completed contact picker")
 	}
@@ -243,18 +277,8 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		if result.Service.BluetoothLE != nil && requiresExplicit {
 			return Response{}, errors.New("nativeui: Bluetooth LE requires an explicit action that preserves the screen and editor")
 		}
-		if hasWidgetActions(result.Service) && (result.Saved != nil || result.ClearDraft) {
-			return Response{}, errors.New("nativeui: widget actions require an action that preserves the editor")
-		}
-		if result.Service.Widget != nil && result.Service.Widget.Snapshot != nil {
-			if _, err := app.Resolve(result.Service.Widget.Snapshot.Route); err != nil {
-				return Response{}, err
-			}
-			for _, action := range result.Service.Widget.Snapshot.Actions {
-				if _, err := app.Resolve(action.Route); err != nil {
-					return Response{}, err
-				}
-			}
+		if err := app.validateSurfaceService(result); err != nil {
+			return Response{}, err
 		}
 		if result.Service.NFC != nil && requiresExplicit {
 			return Response{}, errors.New("nativeui: NFC requires an explicit action that preserves the screen and editor")
@@ -393,24 +417,46 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		}
 	}
 	if result.Navigation != nil {
-		switch result.Navigation.Kind {
-		case "push", "sheet":
-			screen, err := app.Render(ctx, result.Navigation.Route, nil)
-			if err != nil {
-				return Response{}, err
-			}
-			response.Screen = &screen
-		case "pop", "dismiss":
-			if result.Navigation.Route != "" {
-				if _, err := app.Resolve(result.Navigation.Route); err != nil {
-					return Response{}, err
-				}
-			}
-		default:
-			return Response{}, errors.New("nativeui: unsupported navigation")
+		screen, err := app.resolveNavigation(ctx, result, deferred)
+		if err != nil {
+			return Response{}, err
 		}
+		response.Screen = screen
 	}
 	return response, nil
+}
+
+func (app *App) resolveNavigation(ctx context.Context, result Result, deferred bool) (*Screen, error) {
+	nav := result.Navigation
+	switch nav.Kind {
+	case "push", "sheet", "replace":
+		return app.navigationScreen(ctx, nav.Route, deferred)
+	case "pop", "dismiss":
+		if nav.Route != "" {
+			_, err := app.Resolve(nav.Route)
+			return nil, err
+		}
+	case "reset-tabs":
+		if nav.Route != "" || result.Share != "" || result.ComposerInsert != nil {
+			return nil, errors.New("nativeui: reset-tabs reopens the app root without a route, share or composer insertion")
+		}
+		contract, _ := RendererContract(ctx)
+		if contract.OperationSupport(CapabilityNavigation, nav.Kind) != SupportAvailable {
+			return nil, &ActionError{Code: "unsupported", Message: "This renderer cannot reset tabs."}
+		}
+	default:
+		return nil, errors.New("nativeui: unsupported navigation")
+	}
+	return nil, nil
+}
+
+func (app *App) navigationScreen(ctx context.Context, route string, deferred bool) (*Screen, error) {
+	if deferred {
+		_, err := app.Resolve(route)
+		return nil, err
+	}
+	screen, err := app.Render(withInstance(ctx, ""), route, nil)
+	return &screen, err
 }
 
 func snapshotService(service *ServiceRequest) (*ServiceRequest, error) {
@@ -428,4 +474,67 @@ func snapshotService(service *ServiceRequest) (*ServiceRequest, error) {
 		snapshot.Share.StreamFiles = slices.Clone(source.StreamFiles)
 	}
 	return snapshot, nil
+}
+
+func checkNonCommittingSurfaces(screen Screen, action string, values map[string]string, service *ServiceRequest) error {
+	if service == nil {
+		return nil
+	}
+	if hasWidgetActions(service) {
+		if def, err := availableAction(screen, action, values); err != nil || def.Commit {
+			return errors.New("nativeui: widget actions require a non-committing action")
+		}
+	}
+	if service.QuickActions != nil {
+		if def, err := availableAction(screen, action, values); err != nil || def.Commit {
+			return errors.New("nativeui: quick actions require a non-committing action")
+		}
+	}
+	if service.Spotlight != nil {
+		if def, err := availableAction(screen, action, values); err != nil || def.Commit {
+			return errors.New("nativeui: spotlight indexing requires a non-committing action")
+		}
+	}
+	return nil
+}
+
+func (app *App) validateSurfaceService(result Result) error {
+	preservesEditor := result.Saved == nil && !result.ClearDraft
+	if hasWidgetActions(result.Service) && !preservesEditor {
+		return errors.New("nativeui: widget actions require an action that preserves the editor")
+	}
+	if w := result.Service.Widget; w != nil && w.Snapshot != nil {
+		if _, err := app.Resolve(w.Snapshot.Route); err != nil {
+			return err
+		}
+		for _, a := range w.Snapshot.Actions {
+			if _, err := app.Resolve(a.Route); err != nil {
+				return err
+			}
+		}
+	}
+	if qa := result.Service.QuickActions; qa != nil {
+		if !preservesEditor {
+			return errors.New("nativeui: quick actions require an action that preserves the editor")
+		}
+		if err := app.resolveRoutes(len(qa.Items), func(i int) string { return qa.Items[i].Route }); err != nil {
+			return err
+		}
+	}
+	if sp := result.Service.Spotlight; sp != nil {
+		if !preservesEditor {
+			return errors.New("nativeui: spotlight indexing requires an action that preserves the editor")
+		}
+		return app.resolveRoutes(len(sp.Items), func(i int) string { return sp.Items[i].Route })
+	}
+	return nil
+}
+
+func (app *App) resolveRoutes(n int, routeAt func(int) string) error {
+	for i := range n {
+		if _, err := app.Resolve(routeAt(i)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

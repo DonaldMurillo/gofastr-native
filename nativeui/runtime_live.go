@@ -58,6 +58,7 @@ func (runtime *Runtime) watch(ctx context.Context, session *runtimeSession, comm
 		return reply
 	}
 	request.Viewport = viewportFrom(ctx)
+	request.Instance = instanceFrom(ctx)
 	runtime.cancelWatch(session)
 	if session.watchWorker {
 		reply.Error = commandFailure("pending", "The preceding live read is stopping.")
@@ -89,7 +90,7 @@ func (runtime *Runtime) watch(ctx context.Context, session *runtimeSession, comm
 			session.mu.Unlock()
 			finished <- outcome
 		}()
-		current, failure := runtime.app.Render(wait, screen.Route, query)
+		current, failure := runtime.app.Render(withRefreshRender(wait), screen.Route, query)
 		if failure == nil && current.Live == nil {
 			failure = unavailableAction("watch")
 		}
@@ -99,7 +100,7 @@ func (runtime *Runtime) watch(ctx context.Context, session *runtimeSession, comm
 		}
 		version, failure := invokeWatch(route.Watch, wait, request, command.DataVersion)
 		if failure == nil {
-			current, failure = runtime.app.Render(wait, screen.Route, query)
+			current, failure = runtime.app.Render(withRefreshRender(wait), screen.Route, query)
 			if failure == nil && (current.Live == nil || !maps.Equal(authorizedQuery(current), query)) {
 				failure = unavailableAction("watch")
 			}

@@ -68,10 +68,10 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 	if !r.dryRun && runtime.GOOS != "darwin" {
 		return "", errors.New("--platform ios-device needs macOS with Xcode; use --dry-run to print the plan here")
 	}
-	if err := removeStale(r, out, a.Exe+".ipa"); err != nil {
+	s := o.ios
+	if err := prepareIOSDeviceBuild(r, &a, out, s); err != nil {
 		return "", err
 	}
-	s := o.ios
 	signer := &deviceSigner{identity: s.identity, keychain: s.keychain, work: filepath.Join(out, "work"), bundles: map[string]*deviceBundle{}}
 	add := func(label, id, profile string, keychain bool) {
 		signer.bundles[id] = &deviceBundle{label: label, id: id, profilePath: profile, keychain: keychain}
@@ -80,7 +80,7 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 	if a.ReceiveShares {
 		add("Share extension", a.ID+".Share", s.shareProfile, false)
 	}
-	if a.Widgets {
+	if a.hasIOSWidgetExtension() {
 		add("Widget extension", a.ID+".Widget", s.widgetProfile, false)
 	}
 	add("app", a.ID, s.appProfile, a.SecureStorage)
@@ -195,8 +195,8 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 	} else {
 		rep.NotRun("install and launch on a registered iPhone", "run --platform ios-device --device <id>, then check the app by hand")
 	}
-	if a.ReceiveShares || a.Widgets {
-		rep.NotRun("share extension and widget on device through the app-group container", "manual device gate")
+	if a.ReceiveShares || a.hasIOSWidgetExtension() {
+		rep.NotRun("share extension, widget, and Live Activity on device", "manual device gate")
 	}
 	if a.SecureStorage {
 		rep.NotRun("Keychain isolation on device (extension cannot read the app's item)", "manual device gate")
@@ -214,6 +214,31 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 		fmt.Fprintf(r.out, "\nApp Store IPA ready. Validate or upload with Apple Transporter or xcrun altool:\n  xcrun altool --validate-app -f %s -t ios --apiKey <KEY_ID> --apiIssuer <ISSUER_ID>\n  xcrun altool --upload-app -f %s -t ios --apiKey <KEY_ID> --apiIssuer <ISSUER_ID>\n", shellQuote(ipa), shellQuote(ipa))
 	}
 	return ipa, nil
+}
+
+func prepareIOSDeviceBuild(r *runner, a *app, out string, s iosSigning) error {
+	if err := removeStale(r, out, a.Exe+".ipa"); err != nil {
+		return err
+	}
+	if a.IOSAppIntents == "" {
+		return nil
+	}
+	if r.dryRun {
+		if !a.hasIOSWidgetExtension() && s.widgetProfile != "" {
+			a.IOSControls = true
+		}
+		return nil
+	}
+	if _, err := loadIOSAppIntents(r, a); err != nil {
+		return err
+	}
+	if a.IOSControls && s.widgetProfile == "" {
+		return fmt.Errorf("--ios-app-intents declares controls for %s.Widget and requires --widget-provisioning-profile", a.ID)
+	}
+	if !a.hasIOSWidgetExtension() && s.widgetProfile != "" {
+		return errors.New("--widget-provisioning-profile requires --widgets, --live-activities, or --ios-app-intents with controls")
+	}
+	return nil
 }
 
 func resolveSigningIdentity(r *runner, s iosSigning) (string, error) {

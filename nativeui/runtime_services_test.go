@@ -330,6 +330,9 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 				}
 				command.Kind = "complete"
 				settled := serviceCommand(t, context.Background(), runtime, command)
+				if settled.Committed != (definition.Commit && status == EffectCompleted) {
+					t.Fatalf("service completion lost its commit status: %+v", settled)
+				}
 				if settled.Error != nil || calls.Load() != 1 || settled.Editor.Values["body"] != "newer draft" || !settled.Editor.Dirty {
 					t.Fatalf("one-shot settlement or draft preservation failed: %+v, calls %d", settled, calls.Load())
 				}

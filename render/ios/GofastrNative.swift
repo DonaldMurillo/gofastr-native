@@ -1,3 +1,4 @@
+import CryptoKit
 import UIKit
 
 public struct GofastrNativeBackend {
@@ -49,11 +50,17 @@ struct MobileForm: Decodable {
     var draft: MobileDraft?
     let style: String?
     let detailsTitle: String?
+    let componentsFirst: Bool?
 }
 
 struct MobileComposerDictation: Decodable, Equatable {
     let policy: String?
     let language: String?
+}
+
+struct MobileComposerImagePasteAction: Decodable, Equatable {
+    let action: String
+    let values: [String: String]?
 }
 
 struct MobileComposerMenuItem: Decodable, Equatable {
@@ -117,6 +124,9 @@ struct MobileComposerTrigger: Decodable, Equatable {
 
 struct MobileComposer: Decodable {
     let action: String
+    let draftKey: String?
+    let initialText: String?
+    let persistDraft: Bool?
     let valueKey: String?
     let placeholder: String?
     let sendLabel: String?
@@ -124,12 +134,19 @@ struct MobileComposer: Decodable {
     let autoScroll: Bool?
     let maxLength: Int?
     let multiline: Bool?
+    let imagePaste: MobileComposerImagePasteAction?
     let leadingActions: [MobileComposerAction]?
     let trailingActions: [MobileComposerAction]?
     let header: MobileViewNode?
     let triggers: [MobileComposerTrigger]?
     let edit: MobileComposerEdit?
     let allowEmpty: Bool?
+
+    var enabledImagePaste: MobileComposerImagePasteAction? {
+        guard multiline == true, disabled != true, edit == nil, let imagePaste,
+              !imagePaste.action.isEmpty, imagePaste.action != action else { return nil }
+        return imagePaste
+    }
 
     /// Go defaults MaxLength to 2000 and caps it at 8192 code points.
     var resolvedMaxLength: Int {
@@ -360,12 +377,12 @@ enum MobileComposerScrollPolicy {
 
 /// Decides which revealed screens re-read after navigation. Only committing
 /// actions (declared `commit` actions and composer sends) mark other screens
-/// stale when they pop or dismiss; a Cancel or other non-committing dismissal
+/// stale when they pop, dismiss or replace a screen. A non-committing dismissal
 /// leaves revealed screens as they are. Inline actions without navigation
 /// keep marking screens stale as before.
 enum MobileRevealRefresh {
     static func navigationMarksMutation(_ kind: String, committing: Bool) -> Bool {
-        committing && (kind == "pop" || kind == "dismiss")
+        committing && (kind == "pop" || kind == "dismiss" || kind == "replace")
     }
 
     /// Plain text/component screens re-read their whole screen with
@@ -404,6 +421,8 @@ struct MobileScreen: Decodable {
     let protection: MobileScreenProtection?
     var scrollTo: MobileScrollTo?
     var loadEarlier: MobileLoadEarlier?
+    var liveActivity: MobileLiveActivity?
+    var localization: MobileScreenLocalization?
 }
 
 struct MobileScreenProtection: Decodable {
@@ -476,6 +495,7 @@ struct MobileReply: Decodable {
     let response: MobileResponse?
     let editor: MobileEditor?
     let error: MobileFailure?
+    var committed: Bool? = nil
     let effectIds: [String: String]?
     let presentationId: String?
     let fileId: String?
@@ -488,10 +508,11 @@ struct MobileReply: Decodable {
     var componentsUpdated: Bool? = nil
     let appEvents: Bool?
     let draftNumbers: Bool?
+    var retainingOpen: Bool? = nil
 
     var acceptsSecureSubmission: Bool {
         // A response confirms admission even when the commit outcome is unknown.
-        response != nil && (error == nil || error?.code == "unknown")
+        committed == true || (response != nil && (error == nil || error?.code == "unknown"))
     }
 
     func acceptedCapabilities(_ negotiation: MobileHelloNegotiation) -> [String: String]? {
@@ -506,6 +527,15 @@ extension MobileResponse {
               response.presentation == nil, response.files == nil, response.service == nil, response.share == nil else { return nil }
         if let capabilities, !(screen.requires ?? []).allSatisfy({ $0.isSupported(by: capabilities) }) { return nil }
         return screen
+    }
+
+    /// Reports whether `encoded` is a valid version-1 response whose work
+    /// completed headlessly without requesting unhandled UI or device effects.
+    static func acceptsBackgroundDispatch(_ encoded: String) -> Bool {
+        guard let response = try? JSONDecoder().decode(Self.self, from: Data(encoded.utf8)),
+              response.version == 1 else { return false }
+        return response.service == nil && response.presentation == nil && response.files == nil
+            && response.share == nil && response.navigation == nil && response.composerInsert == nil
     }
 
     /// The failure reported when a versioned-only foreground task reaches a
@@ -560,6 +590,7 @@ final class MobileHost {
     let foreground: MobileForegroundCoordinator
     let bookmarkStore: MobileBookmarkStore
     var navigationChanged: (() -> Void)?
+    var resetTabs: (() -> Bool)?
     var openServiceRoute: ((String) -> Bool)?
     var mutationRevision = 0
     private(set) var filePresentationGeneration = 0
@@ -569,7 +600,9 @@ final class MobileHost {
         }
     }
     var foregroundGeneration = 0
+    var interruptedServiceID: String?
     var privacyShielded = false
+
     private let commandSequencer = MobileCommandSequencer()
     private let workers: OperationQueue = {
         let workers = OperationQueue()
@@ -588,6 +621,7 @@ final class MobileHost {
     private(set) var folderImportEnabled = false
     private(set) var mediaPickEnabled = false
     private(set) var supportsDraftNumbers = false
+    private var supportsRetainingOpen = false
     private var appEvents = false
     private var acceptsNotificationReplies = false
     private var extensionEventSink: UUID?
@@ -614,9 +648,19 @@ final class MobileHost {
         error ?? NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn’t finish. Please try again."])
     }
 
+    // A system authentication prompt may briefly deactivate the scene. Only
+    // its successful result can restore navigation after that interruption.
+    func authenticatedReturn(_ identifier: String, service: MobileServiceRequest, result: MobileServiceResult, origin: Int) -> Bool {
+        guard interruptedServiceID == identifier, foregroundGeneration == origin + 1, result.status == "completed" else { return false }
+        if service.authentication != nil { return result.authentication != nil }
+        if service.passkey != nil { return result.passkey != nil }
+        guard let storage = service.secureStorage, storage.protection == "biometric", let outcome = result.secureStorage else { return false }
+        return storage.operation == "authenticate" || storage.operation == "put" || (storage.operation == "get" && outcome.found)
+    }
+
     /// Closes a screen instance that a failed or abandoned navigation opened.
-    func closeStale(_ result: Result<MobileReply, Error>) {
-        if case .success(let reply) = result, let instance = reply.instance {
+    func closeStale(_ result: Result<MobileReply, Error>, keeping source: String? = nil) {
+        if case .success(let reply) = result, let instance = reply.instance, instance != source {
             command(["kind": "close", "instance": instance]) { _ in }
         }
     }
@@ -716,6 +760,8 @@ final class MobileHost {
         if #available(iOS 15.0, *) { Task { @MainActor in GofastrStoreKit.shared.start() } }
         let capabilities = advertisedCapabilities
         var operations = MobileComponentExtensions.operations()
+        operations["navigation/v1"] = ["deferred-open", "replace", "reset-tabs"]
+        operations["drafts/v1"] = ["composer"]
         operations["clipboard/v1"] = ["write", "read-image", "write-image", "read-files", "write-files"]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import", "bookmarks", "folder-import"] }
         if backend.fileStreams != nil { operations["photos/v1"] = ["pick-media"] }
@@ -777,6 +823,7 @@ final class MobileHost {
                 )
                 self.routeCapabilities = capabilities
                 self.supportsDraftNumbers = reply.draftNumbers == true
+                self.supportsRetainingOpen = reply.retainingOpen == true
             }
             completion(result)
         }
@@ -812,6 +859,7 @@ final class MobileHost {
         appEvents = false
         acceptsNotificationReplies = false
         supportsAudioRouteSelection = false
+        supportsRetainingOpen = false
     }
 
     private func sendAppEvent(_ event: [String: Any]) {
@@ -823,8 +871,99 @@ final class MobileHost {
         }
     }
 
-    func open(_ route: String, values: [String: String] = [:], completion: @escaping (Result<MobileReply, Error>) -> Void) {
-        command(["kind": "open", "route": route, "values": values], completion: completion)
+    func open(_ route: String, values: [String: String] = [:], from source: String? = nil, replacing: Bool = false,
+              composerSource: String? = nil, completion: @escaping (Result<MobileReply, Error>) -> Void) {
+        var fields: [String: Any] = ["kind": "open", "route": route, "values": values]
+        if let composerSource { fields["composerSource"] = composerSource }
+        if let source, replacing || supportsRetainingOpen {
+            fields[replacing ? "instance" : "retaining"] = source
+        }
+        command(fields, completion: completion)
+    }
+}
+
+private struct MobileLaunchTheme: Codable {
+    let appearance: String?
+    let backgroundHex: String?
+    let accentHex: String?
+
+    init?(theme: MobileScreenTheme?) {
+        guard let theme else { return nil }
+        appearance = theme.appearance
+        backgroundHex = theme.background?.solidHex
+        accentHex = theme.accentHex
+        if (appearance ?? "").isEmpty && (backgroundHex ?? "").isEmpty && (accentHex ?? "").isEmpty {
+            return nil
+        }
+    }
+
+    var screenTheme: MobileScreenTheme {
+        MobileScreenTheme(
+            appearance: appearance,
+            background: backgroundHex.map { MobileViewFill(solidHex: $0, gradient: nil) },
+            accentHex: accentHex,
+            fullBleed: nil,
+            sheetStyle: nil
+        )
+    }
+}
+
+private final class MobileLaunchViewController: UIViewController {
+    private let titleLabel = UILabel()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+
+    init(theme: MobileScreenTheme?) {
+        super.init(nibName: nil, bundle: nil)
+        let name = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? ""
+        titleLabel.text = name
+        titleLabel.font = UIFont.systemFont(ofSize: 22, weight: .bold)
+        titleLabel.textAlignment = .center
+        titleLabel.numberOfLines = 2
+        titleLabel.isHidden = name.isEmpty
+        titleLabel.accessibilityTraits = .header
+
+        spinner.hidesWhenStopped = true
+        spinner.accessibilityLabel = "Loading"
+
+        let stack = UIStackView(arrangedSubviews: [titleLabel, spinner])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        view.accessibilityIdentifier = "native.launch"
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24)
+        ])
+        apply(theme: theme)
+        spinner.startAnimating()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func apply(theme: MobileScreenTheme?, window: UIWindow? = nil) {
+        let chrome = MobileFormChrome(theme: theme)
+        view.backgroundColor = chrome.canvas ?? .systemBackground
+        titleLabel.textColor = chrome.textColor
+        spinner.color = chrome.accentColor ?? chrome.secondaryTextColor
+        MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: self)
+        MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: navigationController)
+        if let window {
+            MobileFormChrome.applyWindowInterfaceStyle(chrome.interfaceStyle, to: window)
+            if let accent = chrome.accentColor {
+                window.tintColor = accent
+            }
+        }
+    }
+
+    func stopLoading() {
+        spinner.stopAnimating()
     }
 }
 
@@ -833,9 +972,10 @@ public final class GofastrNativeRenderer {
     // Strong: the window outlives a scene that iOS disconnects and later
     // reconnects, so the Go backend starts once per process.
     private var window: UIWindow?
+    private var restoringTabs: MobileTabController?
     private var startQueued = false
     // Written and read only on host.queue, after the queued start.
-    private final class StartOutcome { var error: Error? }
+    private final class StartOutcome { var error: Error?; var stopped = false }
     private let startOutcome = StartOutcome()
     private var starting = true
     private var stopped = false
@@ -852,6 +992,7 @@ public final class GofastrNativeRenderer {
 
     init(host: MobileHost) {
         self.host = host
+        host.resetTabs = { [weak self] in self?.resetTabs() ?? false }
         host.openServiceRoute = { [weak self] route in
             guard let self, let url = URL(string: route) else { return false }
             return self.openURL(url)
@@ -879,55 +1020,151 @@ public final class GofastrNativeRenderer {
         makeWindow(MobileNativeWindow(frame: UIScreen.main.bounds))
     }
 
+    private func launchThemeKey() -> String {
+        "gofastr.native.launch-theme.v1." + host.backend.root()
+    }
+
+    private func loadLaunchTheme() -> MobileScreenTheme? {
+        guard let data = UserDefaults.standard.data(forKey: launchThemeKey()), data.count <= 4096,
+              let cached = try? JSONDecoder().decode(MobileLaunchTheme.self, from: data) else { return nil }
+        return cached.screenTheme
+    }
+
+    private func saveLaunchTheme(_ theme: MobileScreenTheme?) {
+        guard let cached = MobileLaunchTheme(theme: theme),
+              let data = try? JSONEncoder().encode(cached), data.count <= 4096 else {
+            UserDefaults.standard.removeObject(forKey: launchThemeKey())
+            return
+        }
+        UserDefaults.standard.set(data, forKey: launchThemeKey())
+    }
+
+    private func installRootController(_ controller: UIViewController, in window: UIWindow) {
+        if !UIAccessibility.isReduceMotionEnabled && window.windowScene != nil {
+            UIView.transition(with: window, duration: 0.16, options: [.transitionCrossDissolve, .allowAnimatedContent]) {
+                window.rootViewController = controller
+            }
+        } else {
+            window.rootViewController = controller
+        }
+    }
+
+    private func resetTabs() -> Bool {
+        guard !stopped, !starting, let window, let tabs = window.rootViewController as? MobileTabController else { return false }
+        starting = true
+        pendingStartupRoute = nil
+        let launch = MobileLaunchViewController(theme: nil)
+        let navigation = UINavigationController(rootViewController: launch)
+        navigation.setNavigationBarHidden(true, animated: false)
+        // No cross-dissolve here: it would snapshot the previous account.
+        UIView.performWithoutAnimation {
+            var presented = tabs.presentedViewController
+            while let controller = presented {
+                (controller as? UINavigationController)?.viewControllers.forEach { ($0 as? NativeScreenController)?.closeSession() }
+                presented = controller.presentedViewController
+            }
+            tabs.dismiss(animated: false)
+            tabs.purge()
+            window.rootViewController = navigation
+        }
+        openRoot(in: window, navigation: navigation, launch: launch, restoreHistory: false) { [weak self] error in
+            self?.starting = false
+            self?.pendingStartupRoute = nil
+            launch.stopLoading()
+            launch.showFailure(error)
+        }
+        return true
+    }
+
+    private func openRoot(in window: UIWindow, navigation: UINavigationController, launch: MobileLaunchViewController,
+                          restoreHistory: Bool, failStartup: @escaping (Error) -> Void) {
+        let host = self.host
+        host.open(host.backend.root()) { result in
+            guard !self.stopped, window.rootViewController === navigation else {
+                host.closeStale(result)
+                launch.stopLoading()
+                return
+            }
+            guard case .success(let reply) = result, reply.error == nil, let model = reply.screen else { failStartup(MobileHost.failure(nil)); return }
+            self.saveLaunchTheme(model.theme)
+            launch.apply(theme: model.theme, window: window)
+            if model.tabs?.isEmpty == false {
+                let tabs = MobileTabController(screen: model, host: host, reply: reply, restoreHistory: restoreHistory)
+                self.restoringTabs = tabs
+                tabs.ready = { [weak self = self, weak window = window, weak tabs = tabs] in
+                    guard let self, let window, let tabs else { return }
+                    guard !self.stopped, self.restoringTabs === tabs else {
+                        tabs.cancel()
+                        return
+                    }
+                    self.restoringTabs = nil
+                    if self.host.privacyShielded || self.privacyLockPending || UIApplication.shared.applicationState == .background {
+                        tabs.retireProtectedScreens()
+                    }
+                    if !self.host.active {
+                        tabs.allRetainedScreens.forEach { $0.suspendReads() }
+                    }
+                    launch.stopLoading()
+                    self.installRootController(tabs, in: window)
+                    self.finishStartup()
+                }
+                tabs.restore()
+            } else {
+                launch.stopLoading()
+                navigation.setNavigationBarHidden(false, animated: false)
+                let controller = NativeScreenController(model, host: host, reply: reply)
+                if !self.host.active { controller.suspendReads() }
+                navigation.setViewControllers([controller], animated: false)
+                self.finishStartup()
+            }
+        }
+    }
+
     private func makeWindow(_ window: UIWindow) -> UIWindow {
         window.tintColor = MobileAppearance.accent
         self.window = window
-        let launch = UIViewController()
-        launch.view.backgroundColor = .systemBackground
-        let spinner = UIActivityIndicatorView(style: .large)
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-        launch.view.addSubview(spinner)
-        NSLayoutConstraint.activate([spinner.centerXAnchor.constraint(equalTo: launch.view.centerXAnchor), spinner.centerYAnchor.constraint(equalTo: launch.view.centerYAnchor)])
-        spinner.startAnimating()
+        let launch = MobileLaunchViewController(theme: loadLaunchTheme())
         let navigation = UINavigationController(rootViewController: launch)
         navigation.navigationBar.prefersLargeTitles = true
+        navigation.setNavigationBarHidden(true, animated: false)
+        launch.apply(theme: loadLaunchTheme(), window: window)
         window.rootViewController = navigation
         window.makeKeyAndVisible()
         MobileNotificationRouter.shared.flush()
         start()
         let host = self.host
         let outcome = startOutcome
+        let failStartup: (Error) -> Void = { [weak self] error in
+            self?.starting = false
+            self?.pendingStartupRoute = nil
+            launch.stopLoading()
+            launch.showFailure(error)
+        }
         host.call({
             if let error = outcome.error { throw error }
             return try host.backend.render(host.backend.root(), "{}")
         }) { result in
-            spinner.stopAnimating()
+            guard !self.stopped else { launch.stopLoading(); return }
             switch result {
             case .success(let response):
-                guard let screen = response.screen else { launch.showFailure(MobileHost.failure(nil)); return }
+                guard let screen = response.screen else { failStartup(MobileHost.failure(nil)); return }
+                self.saveLaunchTheme(screen.theme)
+                launch.apply(theme: screen.theme, window: window)
                 if host.backend.command == nil {
+                    launch.stopLoading()
+                    navigation.setNavigationBarHidden(false, animated: false)
                     navigation.setViewControllers([NativeScreenController(screen, host: host)], animated: false)
                 } else {
                     host.connect { result in
-                        guard !self.stopped else { host.closeAppEvents(); return }
-                        guard case .success(let hello) = result, hello.error == nil else { launch.showFailure(MobileHost.failure(nil)); return }
+                        guard !self.stopped else { launch.stopLoading(); host.closeAppEvents(); return }
+                        guard case .success(let hello) = result, hello.error == nil else { failStartup(MobileHost.failure(nil)); return }
                         MobileNotificationRouter.shared.flushReplies()
                         host.publishVisibility(UIApplication.shared.applicationState != .background)
-                        host.open(host.backend.root()) { result in
-                            guard case .success(let reply) = result, reply.error == nil, let model = reply.screen else { launch.showFailure(MobileHost.failure(nil)); return }
-                            if model.tabs?.isEmpty == false {
-                                let tabs = MobileTabController(screen: model, host: host, reply: reply)
-                                window.rootViewController = tabs
-                                tabs.ready = { [weak self = self] in self?.finishStartup() }
-                                tabs.restore()
-                            } else {
-                                navigation.setViewControllers([NativeScreenController(model, host: host, reply: reply)], animated: false)
-                                self.finishStartup()
-                            }
-                        }
+                        self.openRoot(in: window, navigation: navigation, launch: launch, restoreHistory: true, failStartup: failStartup)
                     }
                 }
-            case .failure(let error): launch.showFailure(error)
+            case .failure(let error):
+                failStartup(error)
             }
         }
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -958,10 +1195,105 @@ public final class GofastrNativeRenderer {
         MobileUniversalLink.open(activity, allowedHosts: allowedHosts, route: openLocalRoute)
     }
 
+    // An AppIntent can run after application launch but before scene connection
+    // or activation. Reuse the cold-link slot and its negotiated capability check.
+    func openAppIntentRoute(_ route: String) -> Bool {
+        guard Thread.isMainThread, let route = MobileLocalRoute.validate(route), !stopped, startQueued,
+              host.backend.command != nil, pendingStartupRoute == nil else { return false }
+        if !starting && host.active && !privacyLockPending && UIApplication.shared.applicationState == .active {
+            return openLocalRoute(route)
+        }
+        guard let target = host.routeScreen(route, duringStartup: starting) else { return false }
+        pendingStartupRoute = MobilePendingRoute(route: route, screen: target)
+        return true
+    }
+
+    @discardableResult
+    public func openQuickAction(_ shortcutItem: UIApplicationShortcutItem) -> Bool {
+        guard let route = MobileQuickActionsStore.route(for: shortcutItem) else { return false }
+        return openAppIntentRoute(route)
+    }
+
+    @discardableResult
+    public func openSpotlightActivity(_ userActivity: NSUserActivity) -> Bool {
+        #if canImport(CoreSpotlight) && os(iOS)
+        let group = Bundle.main.object(forInfoDictionaryKey: "GofastrAppGroup") as? String ?? ""
+        guard let route = MobileSpotlightStore.route(for: userActivity, appGroup: group) else { return false }
+        return openAppIntentRoute(route)
+        #else
+        return false
+        #endif
+    }
+
+    private struct MobileIntentResolution: Decodable {
+        let mode: String
+        let route: String
+        let action: String?
+        let values: [String: String]?
+        let dialog: String?
+    }
+
+    func openResolvedAppIntent(_ resolvedJSON: String) -> String? {
+        guard let resolved = try? JSONDecoder().decode(MobileIntentResolution.self, from: Data(resolvedJSON.utf8)),
+              openAppIntentRoute(resolved.route) else { return nil }
+        return resolved.dialog ?? ""
+    }
+
+    @MainActor
+    func performResolvedBackgroundAppIntent(_ resolvedJSON: String) async -> String? {
+        guard let resolved = try? JSONDecoder().decode(MobileIntentResolution.self, from: Data(resolvedJSON.utf8)),
+              let action = resolved.action, !action.isEmpty else { return nil }
+        let ok = await withCheckedContinuation { continuation in
+            runBackgroundAppIntent(route: resolved.route, action: action, values: resolved.values ?? [:]) { succeeded in
+                continuation.resume(returning: succeeded)
+            }
+        }
+        return ok ? (resolved.dialog ?? "") : nil
+    }
+
+    /// Runs a declared background App Intent action headlessly against the Go
+    /// backend once started, serialized on the host's startup/legacy queue.
+    func runBackgroundAppIntent(route: String, action: String, values: [String: String], completion: @escaping (Bool) -> Void) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.runBackgroundAppIntent(route: route, action: action, values: values, completion: completion) }
+            return
+        }
+        guard let route = MobileLocalRoute.validate(route), !action.isEmpty, !stopped else {
+            completion(false)
+            return
+        }
+        let encodedValues: String
+        do {
+            let data = try JSONEncoder().encode(values)
+            encodedValues = String(decoding: data, as: UTF8.self)
+        } catch {
+            completion(false)
+            return
+        }
+        start()
+        let host = self.host
+        let outcome = startOutcome
+        host.queue.async { [weak self] in
+            let ok: Bool
+            if self == nil || outcome.error != nil || outcome.stopped {
+                ok = false
+            } else {
+                do {
+                    let encoded = try host.backend.dispatch(route, action, encodedValues)
+                    ok = MobileResponse.acceptsBackgroundDispatch(encoded)
+                } catch {
+                    ok = false
+                }
+            }
+            DispatchQueue.main.async { completion(ok) }
+        }
+    }
+
     private func openLocalRoute(_ route: String) -> Bool {
         guard Thread.isMainThread else { return DispatchQueue.main.sync { self.openLocalRoute(route) } }
         guard !stopped, window != nil, host.backend.command != nil, pendingStartupRoute == nil else { return false }
-        if !starting {
+        let inactive = !host.active || privacyLockPending || UIApplication.shared.applicationState != .active
+        if !starting && !inactive {
             if let tabs = window?.rootViewController as? MobileTabController {
                 guard tabs.canOpenRoute else { return false }
             } else if let navigation = window?.rootViewController as? UINavigationController {
@@ -970,7 +1302,7 @@ public final class GofastrNativeRenderer {
             } else { return false }
         }
         guard let target = host.routeScreen(route, duringStartup: starting) else { return false }
-        if starting { pendingStartupRoute = MobilePendingRoute(route: route, screen: target) }
+        if starting || inactive { pendingStartupRoute = MobilePendingRoute(route: route, screen: target) }
         else { openRoute(route, draftKey: target.form?.draft?.key) }
         return true
     }
@@ -1019,6 +1351,7 @@ public final class GofastrNativeRenderer {
             privacyCover = cover
             host.privacyShielded = true
         }
+        host.interruptedServiceID = preservePermissionPrompts ? host.foreground.activeServiceID : nil
         host.active = false
         host.foregroundGeneration += 1
         host.foreground.suspendAR(preservePermissionPrompt: preservePermissionPrompts)
@@ -1040,6 +1373,7 @@ public final class GofastrNativeRenderer {
         host.privacyShielded = false
         host.active = true
         retainedScreens.forEach { $0.resumeVisibleReads() }
+        if !starting { deliverPendingStartupRoute() }
         MobileNotificationRouter.shared.flush()
     }
 
@@ -1047,7 +1381,7 @@ public final class GofastrNativeRenderer {
         guard !privacyLockPending, retainedScreens.contains(where: { $0.protectionReturnRoute != nil }) else { return }
         privacyLockPending = true
         host.privacyShielded = true
-        if let tabs = window?.rootViewController as? MobileTabController {
+        if let tabs = (window?.rootViewController as? MobileTabController) ?? restoringTabs {
             tabs.retireProtectedScreens()
         } else if let navigation = window?.rootViewController as? UINavigationController {
             let retained = navigation.viewControllers.filter { controller in
@@ -1077,6 +1411,7 @@ public final class GofastrNativeRenderer {
 
     private var retainedScreens: [NativeScreenController] {
         if let tabs = window?.rootViewController as? MobileTabController { return tabs.retainedScreens }
+        if let tabs = restoringTabs { return tabs.allRetainedScreens }
         return (window?.rootViewController as? UINavigationController)?.viewControllers.compactMap { $0 as? NativeScreenController } ?? []
     }
 
@@ -1095,6 +1430,13 @@ public final class GofastrNativeRenderer {
 
     private func finishStartup() {
         starting = false
+        deliverPendingStartupRoute()
+    }
+
+    private func deliverPendingStartupRoute() {
+        guard !stopped, !starting, host.active, !privacyLockPending,
+              UIApplication.shared.applicationState == .active,
+              pendingStartupRoute != nil else { return }
         let pending = pendingStartupRoute
         pendingStartupRoute = nil
         if let route = pending?.routeIfSupported(by: host.routeCapabilities) {
@@ -1166,6 +1508,10 @@ public final class GofastrNativeRenderer {
         host.active = false
         host.foregroundGeneration += 1
         retainedScreens.forEach { $0.suspendReads() }
+        if let tabs = restoringTabs {
+            restoringTabs = nil
+            tabs.cancel()
+        }
         expireCheckpoints()
         host.foreground.cancel()
         pendingStartupRoute = nil
@@ -1173,6 +1519,7 @@ public final class GofastrNativeRenderer {
         lifecycleObservers.removeAll()
         host.closeAppEvents()
         host.queue.async {
+            self.startOutcome.stopped = true
             try? self.host.backend.stop()
         }
     }
@@ -1205,6 +1552,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var revision = 0
     private var appeared = false
     private var busy = false
+    private var busyIndicator: UIActivityIndicatorView?
+    private var busyGeneration = 0
     private lazy var leaveButton = UIBarButtonItem(title: nil, style: .plain, target: self, action: #selector(close))
     private var inputs: [String: UIView] = [:]
     private var baseline: [String: String] = [:]
@@ -1221,6 +1570,23 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private let status = UILabel()
     private var contentScroll: UIScrollView?
     private var composerBar: MobileComposerBar?
+    private lazy var composerDraft = MobileComposerDraft { [weak self] text, revision, done in
+        guard let self, !self.ownerClosed, !self.privacyRevoked, let instance = self.instance else { done(false); return }
+        self.host.command(["kind": "composer-draft", "revision": revision, "instance": instance,
+                           "values": ["text": text]]) { [weak self] result in
+            guard case .success(let reply) = result, reply.error == nil, reply.revision == revision else {
+                done(false)
+                if let self, self.liveVisible, !self.ownerClosed {
+                    let message = "The composer draft could not be stored or cleared."
+                    self.showAnnouncementToast(message)
+                    self.announceFailure(message)
+                }
+                return
+            }
+            done(true)
+        }
+    }
+    private var composerRefreshRefused = false
     private var composerTriggerTray: MobileComposerTriggerTray?
     private weak var activeTriggerSheet: MobileComposerTriggerSheetController?
     private var keyboardObservers: [NSObjectProtocol] = []
@@ -1271,6 +1637,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var mediaRefreshGeneration = MobileReadGeneration()
     private var componentViews: MobileComponentViews?
     private var viewTreeHost: MobileViewTreeHost?
+    private var announcementToast: UIView?
+    private var announcementToastLabel: UILabel?
+    private var announcementToastBottom: NSLayoutConstraint?
+    private var announcementToastHideWork: DispatchWorkItem?
     private var fieldErrors: [String: UILabel] = [:]
     /// The topmost view of each field, for scrolling to it with its error.
     private var fieldTops: [String: UIView] = [:]
@@ -1282,6 +1652,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var renderedChromeActions: [MobileAction]?
     private var renderedChromeSelectionMode: Bool?
     private var renderedChromeReorderMode: Bool?
+    private var renderedChromeLocalization: MobileScreenLocalization?
+    var loc: MobileScreenLocalization { screen.localization ?? MobileScreenLocalization() }
+    private var currentFormChrome: MobileFormChrome { MobileFormChrome(theme: screen.theme, localization: screen.localization) }
     private var listQuery: [String: String] = [:]
     private var selection: MobileListSelectionState
     private var selectionMode = false
@@ -1321,11 +1694,44 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private struct QueuedViewAction {
         let action: String
         let extraValues: [String: String]
+        var sentInput: MobileViewTreeHost.DispatchedTextInput? = nil
+        var popoverAnchor: MobilePopoverAnchor = .none
     }
     private static let maxQueuedViewActions = 128
     private var queuedViewActions: [QueuedViewAction] = []
     private var actionValues: [String: String] = [:]
-    private var actionCommits = false
+    // Parameters can include a password or message. Keep only keyed fingerprints
+    // for comparing targets, including row IDs and the composer edit marker.
+    private lazy var parameterKey = SymmetricKey(size: .bits256)
+    private struct SubmissionTarget: Hashable {
+        let action: String
+        let parameters: [String: Data]
+    }
+    private struct InputRevision: Equatable {
+        let fields: Int
+        let secure: Int
+        let composer: Int
+
+        func matches(_ other: Self, for target: SubmissionTarget) -> Bool {
+            fields == other.fields && secure == other.secure &&
+                (target.parameters["_gfw_composer_edit"] == nil || composer == other.composer)
+        }
+    }
+    private var inputRevision: InputRevision {
+        InputRevision(fields: bufferRevision, secure: secureStore.editRevision, composer: composerBar?.editRevision ?? 0)
+    }
+    private struct Submission {
+        let target: SubmissionTarget
+        let revision: InputRevision
+        let source: String?
+        var foregroundGeneration: Int
+        let committing: Bool
+        let imagePasteToken: Int?
+        let popoverAnchor: MobilePopoverAnchor
+        var confirmed = false
+    }
+    private var submission: Submission?
+    private var savedActions: [SubmissionTarget: InputRevision] = [:]
     private var operationUnconfirmed = false
     private var renderedMutationRevision: Int
     private var navigationPermit = -1
@@ -1375,6 +1781,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     deinit {
+        announcementToastHideWork?.cancel()
         for observer in keyboardObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -1399,14 +1806,18 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     override func viewWillAppear(_ animated: Bool) {
+        if host.active, screen.view != nil {
+            viewTreeHost?.holdsOverlays = appeared && viewNeedsRefresh
+            viewTreeHost?.activate(screen.view, components: screen.components ?? [])
+            syncContentScrollView()
+        }
         super.viewWillAppear(animated)
         applyTheme(allowSharedChrome: true)
+        applyBackButtonTitle()
         liveReadRecovery.reset()
         progressView?.update(screen.progress, animated: false)
         if host.active {
             componentViews?.activate(screen.components ?? [])
-            viewTreeHost?.holdsOverlays = appeared && viewNeedsRefresh
-            viewTreeHost?.activate(screen.view, components: screen.components ?? [])
             returnComposerToBottomIfNeeded()
             if appeared && screen.view != nil && (readFailed || viewNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
             else if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
@@ -1428,6 +1839,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewDidAppear(animated)
         applyTheme(allowSharedChrome: true)
         liveVisible = true
+        syncLiveActivity()
         yieldAutoScrollToScrollTarget()
         if !didInitialAutoScroll, screen.composer?.autoScroll == true {
             didInitialAutoScroll = true
@@ -1581,13 +1993,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        composerDraft.flush()
+        hideAnnouncementToast(animated: false)
         discardQueuedViewActions()
         if busy, let navigation = navigationController, navigation.topViewController !== self {
             navigation.navigationBar.isUserInteractionEnabled = true
         }
         liveVisible = false
         remaskSecureFields()
-        if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
+        if isBeingRemovedFromHierarchy {
             clearSecureFields()
         }
         cancelWatch()
@@ -1606,7 +2020,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if screen.theme?.fullBleed == true {
             navigationController?.setNavigationBarHidden(false, animated: animated)
         }
-        if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
+        if isBeingRemovedFromHierarchy {
             host.foreground.cancelPrint(for: self)
             host.foreground.cancelPasskeys(for: self)
             host.foreground.cancelAudioRoute(for: self)
@@ -1623,28 +2037,74 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         collectionGrid?.endRefreshing()
     }
 
+    private var isBeingRemovedFromHierarchy: Bool {
+        let removedFromParent = navigationController.map { !$0.viewControllers.contains(self) } ?? isMovingFromParent
+        return removedFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
+        if isBeingRemovedFromHierarchy {
             closeSession()
         }
     }
 
+    private func syncLiveActivity() {
+        #if canImport(ActivityKit) && os(iOS) && !targetEnvironment(macCatalyst)
+        guard #available(iOS 16.2, *), liveVisible, viewIfLoaded?.window != nil,
+              navigationController == nil || navigationController?.topViewController === self else { return }
+        let model = screen.liveActivity
+        Task { await MobileLiveActivityCoordinator.shared.sync(model) }
+        #endif
+    }
+
+    private func applyBackButtonTitle() {
+        let ownBack = screen.localization?.strings?["back"]
+        if navigationItem.backButtonTitle != ownBack {
+            navigationItem.backButtonTitle = ownBack
+        }
+        guard let stack = navigationController?.viewControllers,
+              let idx = stack.firstIndex(of: self), idx > 0 else { return }
+        let previous = stack[idx - 1]
+        let desired = ownBack ?? (previous as? NativeScreenController)?.screen.localization?.strings?["back"]
+        if previous.navigationItem.backButtonTitle != desired {
+            previous.navigationItem.backButtonTitle = desired
+        }
+    }
+
     private func applyChrome() {
+        syncLiveActivity()
         if title != screen.title { title = screen.title }
         if navigationItem.prompt != screen.prompt { navigationItem.prompt = screen.prompt }
+        applyBackButtonTitle()
+        let semantic: UISemanticContentAttribute
+        switch screen.localization?.resolvedDirection {
+        case "rtl": semantic = .forceRightToLeft
+        case "ltr": semantic = .forceLeftToRight
+        default: semantic = .unspecified
+        }
+        if view.semanticContentAttribute != semantic { view.semanticContentAttribute = semantic }
         let titleMode: UINavigationItem.LargeTitleDisplayMode = screen.largeTitle == true ? .always : .never
         if navigationItem.largeTitleDisplayMode != titleMode { navigationItem.largeTitleDisplayMode = titleMode }
         let selectionState: Bool? = screen.list?.selection != nil ? selectionMode : nil
         let reorderState: Bool? = offersReorder ? reorderMode : nil
         let actions = screen.actions ?? []
+        let localizationChanged = renderedChromeLocalization != screen.localization
         if renderedChromeActions == actions && renderedChromeSelectionMode == selectionState
-            && renderedChromeReorderMode == reorderState {
+            && renderedChromeReorderMode == reorderState && !localizationChanged {
             return
         }
         renderedChromeActions = actions
         renderedChromeSelectionMode = selectionState
         renderedChromeReorderMode = reorderState
+        renderedChromeLocalization = screen.localization
+        if localizationChanged {
+            if !inputs.isEmpty { applyFormChromeToInputs() }
+            detailsGroup?.applyLocalization(loc)
+            sortableTable?.applyLocalization(loc)
+            viewTreeHost?.applyTheme(screen.theme, localization: screen.localization)
+            activeTriggerSheet?.applyTheme(screen.theme, localization: screen.localization)
+        }
         let plan = MobileToolbarPlan(actions)
         func symbol(_ action: MobileAction) -> UIImage? {
             let symbols = [
@@ -1657,29 +2117,38 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         func item(_ action: MobileAction) -> UIBarButtonItem {
             let image = symbol(action)
-            let button = UIBarButtonItem(title: image == nil ? action.label : nil,
+            weak var button: UIBarButtonItem?
+            let item = UIBarButtonItem(title: image == nil ? action.label : nil,
                 image: image,
-                primaryAction: UIAction { [weak self] _ in self?.perform(action.id) })
-            button.style = action.primary == true ? .done : .plain
-            button.accessibilityLabel = action.label
-            button.accessibilityIdentifier = "native.action.\(action.id)"
-            return button
+                primaryAction: UIAction { [weak self] _ in
+                    self?.perform(action.id, popoverAnchor: .barButtonItem(button))
+                })
+            button = item
+            item.style = action.primary == true ? .done : .plain
+            item.accessibilityLabel = action.label
+            item.accessibilityIdentifier = "native.action.\(action.id)"
+            return item
         }
         var trailing: [UIBarButtonItem] = []
         if let primary = plan.primary { trailing.append(item(primary)) }
         if !plan.overflow.isEmpty {
+            weak var moreItem: UIBarButtonItem?
             let actions = plan.overflow.map { action in
-                UIAction(title: action.label, image: symbol(action), identifier: UIAction.Identifier("native.action.\(action.id)")) { [weak self] _ in self?.perform(action.id) }
+                UIAction(title: action.label, image: symbol(action), identifier: UIAction.Identifier("native.action.\(action.id)")) { [weak self] _ in
+                    self?.perform(action.id, popoverAnchor: .barButtonItem(moreItem))
+                }
             }
             let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: actions))
-            more.accessibilityLabel = "More actions"
+            moreItem = more
+            more.accessibilityLabel = loc.text("more_actions", fallback: "More actions")
             more.accessibilityIdentifier = "native.action.more"
             trailing.append(more)
         }
         navigationItem.leftItemsSupplementBackButton = selectionState != nil || reorderState != nil
         var leading = plan.leading.map(item)
+        let doneLabel = loc.text("done", fallback: "Done")
         if screen.list?.selection != nil {
-            let select = UIBarButtonItem(title: selectionMode ? "Done" : "Select", primaryAction: UIAction { [weak self] _ in
+            let select = UIBarButtonItem(title: selectionMode ? doneLabel : loc.text("select", fallback: "Select"), primaryAction: UIAction { [weak self] _ in
                 guard let self, !self.navigationBlocked else { return }
                 self.selectionMode.toggle()
                 self.applyChrome()
@@ -1689,7 +2158,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             leading.append(select)
         }
         if reorderState != nil {
-            let reorder = UIBarButtonItem(title: reorderMode ? "Done" : "Reorder", primaryAction: UIAction { [weak self] _ in
+            let reorder = UIBarButtonItem(title: reorderMode ? doneLabel : loc.text("reorder", fallback: "Reorder"), primaryAction: UIAction { [weak self] _ in
                 guard let self, !self.navigationBlocked, !self.listLoading else { return }
                 self.setReorderMode(!self.reorderMode, animated: true)
             })
@@ -1839,6 +2308,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         footer.isLayoutMarginsRelativeArrangement = true
         footer.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 20, bottom: 16, trailing: 20)
         let tableView = MobileSortableTableView(table: tableModel, state: tableState, footerView: footer)
+        tableView.applyLocalization(loc)
         tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.onSort = { [weak self] columnID in
             guard let self, !self.navigationBlocked, !self.listLoading, let current = self.screen.table else { return }
@@ -1884,13 +2354,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                                 completion: @escaping (Result<MobileReply, Error>) -> Void) -> Bool {
         guard let source = instance else { return false }
         let current = revision
-        host.open(screen.route, values: values) { [weak self, host] result in
+        host.open(screen.route, values: values, composerSource: screen.composer?.persistDraft == true ? source : nil) { [weak self, host] result in
             guard let self, current == self.revision, self.instance == source else {
-                host.closeStale(result)
+                host.closeStale(result, keeping: source)
                 return
             }
-            if case .success(let reply) = result, reply.error != nil || reply.screen?[keyPath: content] == nil {
-                host.closeStale(result)
+            if case .success(let reply) = result {
+                if reply.error != nil || reply.screen?[keyPath: content] == nil {
+                    host.closeStale(result, keeping: source)
+                } else if !self.acceptsComposer(reply.screen?.composer) {
+                    host.closeStale(result, keeping: source)
+                    self.listLoading = false
+                    self.viewLoading = false
+                    self.loadMore?.isUserInteractionEnabled = !self.busy
+                    return
+                }
             }
             completion(result)
         }
@@ -1941,6 +2419,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     self.sortableTable?.sizeFooter()
                     return
                 }
+                guard self.acceptsComposer(model.composer) else { return }
                 let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 self.screen = model
                 self.tableNeedsRefresh = false
@@ -1964,7 +2443,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         applyFormChromeToInputs()
         composerBar?.applyTheme(screen.theme)
         composerTriggerTray?.applyTheme(screen.theme)
-        activeTriggerSheet?.applyTheme(screen.theme)
+        activeTriggerSheet?.applyTheme(screen.theme, localization: screen.localization)
     }
 
     private var isModalPresentation: Bool {
@@ -1985,7 +2464,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func applyTheme(allowSharedChrome: Bool = true) {
         let theme = screen.theme
-        let chrome = MobileFormChrome(theme: theme)
+        let chrome = currentFormChrome
         overrideUserInterfaceStyle = chrome.interfaceStyle
 
         let accent = chrome.accentColor ?? MobileAppearance.accent
@@ -2014,15 +2493,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         } else {
             view.backgroundColor = (screen.list == nil && screen.table == nil) ? .systemBackground : .systemGroupedBackground
         }
-        viewTreeHost?.applyTheme(theme)
+        viewTreeHost?.applyTheme(theme, localization: screen.localization)
         applyFormChromeToInputs()
+        detailsGroup?.applyLocalization(loc)
+        sortableTable?.applyLocalization(loc)
         composerBar?.applyTheme(theme)
         composerTriggerTray?.applyTheme(theme)
-        activeTriggerSheet?.applyTheme(theme)
+        activeTriggerSheet?.applyTheme(theme, localization: screen.localization)
     }
 
     private func applyFormChromeToInputs() {
-        let chrome = MobileFormChrome(theme: screen.theme)
+        let chrome = currentFormChrome
         for card in groupedCards {
             card.applyChrome(chrome)
         }
@@ -2092,10 +2573,125 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 hostView.bottomAnchor.constraint(equalTo: bottomAnchor),
             ])
         }
-        hostView.applyTheme(screen.theme)
+        hostView.applyTheme(screen.theme, localization: screen.localization)
         hostView.reconcile(rootNode, components: screen.components ?? [])
         viewTreeHost = hostView
+        syncContentScrollView()
         attachComposerScrollObserverIfNeeded()
+    }
+
+    private func syncContentScrollView() {
+        guard screen.theme?.fullBleed != true else {
+            setContentScrollView(nil, for: .top)
+            return
+        }
+        setContentScrollView(viewTreeHost?.primaryVerticalScrollView, for: .top)
+    }
+
+    private func showAnnouncementToast(_ raw: String) {
+        let message = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty, isViewLoaded else { return }
+        let toast: UIView
+        let label: UILabel
+        if let existing = announcementToast, let existingLabel = announcementToastLabel {
+            toast = existing
+            label = existingLabel
+        } else {
+            let box = UIView()
+            box.translatesAutoresizingMaskIntoConstraints = false
+            box.isUserInteractionEnabled = false
+            box.isAccessibilityElement = false
+            box.accessibilityElementsHidden = true
+            box.accessibilityIdentifier = "native.announcement-toast"
+            box.layer.cornerRadius = 18
+            box.layer.cornerCurve = .continuous
+            box.layer.borderWidth = 1
+            box.layer.shadowColor = UIColor.black.cgColor
+            box.layer.shadowOpacity = 0.24
+            box.layer.shadowRadius = 12
+            box.layer.shadowOffset = CGSize(width: 0, height: 4)
+            box.alpha = 0
+
+            let lbl = UILabel()
+            lbl.translatesAutoresizingMaskIntoConstraints = false
+            lbl.font = .preferredFont(forTextStyle: .subheadline)
+            lbl.adjustsFontForContentSizeCategory = true
+            lbl.numberOfLines = 0
+            lbl.textAlignment = .center
+            box.addSubview(lbl)
+            NSLayoutConstraint.activate([
+                lbl.topAnchor.constraint(equalTo: box.topAnchor, constant: 10),
+                lbl.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -10),
+                lbl.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 16),
+                lbl.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -16),
+            ])
+            view.addSubview(box)
+            NSLayoutConstraint.activate([
+                box.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+                box.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+                box.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+                box.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            ])
+            announcementToast = box
+            announcementToastLabel = lbl
+            toast = box
+            label = lbl
+        }
+        let forcedDark = screen.theme?.appearance == "dark"
+        toast.backgroundColor = UIColor { traits in
+            (forcedDark || traits.userInterfaceStyle == .dark)
+                ? UIColor(red: 0.14, green: 0.15, blue: 0.22, alpha: 0.96)
+                : UIColor(red: 0.10, green: 0.11, blue: 0.16, alpha: 0.94)
+        }
+        toast.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        label.textColor = .white
+        label.text = message
+
+        let anchor: NSLayoutYAxisAnchor
+        if let tray = composerTriggerTray, !tray.isHidden, tray.superview != nil {
+            anchor = tray.topAnchor
+        } else if let bar = composerBar, !bar.isHidden, bar.superview != nil {
+            anchor = bar.topAnchor
+        } else {
+            anchor = view.keyboardLayoutGuide.topAnchor
+        }
+        announcementToastBottom?.isActive = false
+        let bottom = toast.bottomAnchor.constraint(equalTo: anchor, constant: -14)
+        bottom.isActive = true
+        announcementToastBottom = bottom
+
+        view.bringSubviewToFront(toast)
+        announcementToastHideWork?.cancel()
+        if UIAccessibility.isReduceMotionEnabled {
+            toast.transform = .identity
+            toast.alpha = 1
+        } else {
+            if toast.alpha < 0.05 { toast.transform = CGAffineTransform(translationX: 0, y: 10) }
+            UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                toast.transform = .identity
+                toast.alpha = 1
+            }
+        }
+        let work = DispatchWorkItem { [weak self] in
+            self?.hideAnnouncementToast(animated: true)
+        }
+        announcementToastHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
+    private func hideAnnouncementToast(animated: Bool) {
+        announcementToastHideWork?.cancel()
+        announcementToastHideWork = nil
+        guard let toast = announcementToast else { return }
+        if !animated || UIAccessibility.isReduceMotionEnabled {
+            toast.alpha = 0
+            toast.transform = .identity
+            return
+        }
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+            toast.alpha = 0
+            toast.transform = CGAffineTransform(translationX: 0, y: 6)
+        }
     }
 
     @discardableResult
@@ -2151,6 +2747,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                             self.viewLoading = false
                             if let dv = reply.dataVersion { self.liveVersion = dv }
                             self.renderedMutationRevision = self.host.mutationRevision
+                            self.syncContentScrollView()
                             self.attachComposerScrollObserverIfNeeded()
                             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
                             self.startWatch()
@@ -2160,6 +2757,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.didInitialAutoScroll = hadInitial
                     }
                     if let model = reply.screen, let rootNode = model.view {
+                        guard self.acceptsComposer(model.composer) else { self.viewLoading = false; return }
                         let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                         self.viewRevision = reply.viewRevision ?? 0
                         self.viewLoading = false
@@ -2170,6 +2768,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.applyChrome()
                         self.syncComposer(model.composer)
                         self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+                        self.syncContentScrollView()
                         self.attachComposerScrollObserverIfNeeded()
                         if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
                         self.startWatch()
@@ -2178,6 +2777,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 case .success(let reply) where reply.error?.code == "pending":
                     self.viewLoading = false
                     self.startWatch()
+                    return
+                case .success(let reply) where reply.error?.code == "conflict" && self.composerBar != nil:
+                    self.viewLoading = false
+                    self.refuseComposerRefresh(reply.error?.message)
                     return
                 default:
                     break
@@ -2215,6 +2818,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.applyChrome()
             self.syncComposer(model.composer)
             self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+            self.syncContentScrollView()
             self.attachComposerScrollObserverIfNeeded()
             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
             self.startWatch()
@@ -2223,6 +2827,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard let self, current == self.revision else { return }
             self.viewLoading = false
             if case .success(let response) = result, let model = response.screen, let rootNode = model.view {
+                guard self.acceptsComposer(model.composer) else { return }
                 let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 self.viewRevision = 0
                 self.screen = model
@@ -2231,6 +2836,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.applyChrome()
                 self.syncComposer(model.composer)
                 self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+                self.syncContentScrollView()
                 self.attachComposerScrollObserverIfNeeded()
                 if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
             }
@@ -2269,6 +2875,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.render(screen.route, values: [:]) { [weak self] result in
             guard let self, current == self.revision else { return }
             if case .success(let response) = result, let model = response.screen, let spans = model.richText {
+                guard self.acceptsComposer(model.composer) else { return }
                 let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 self.screen = model
                 self.renderedMutationRevision = self.host.mutationRevision
@@ -2318,7 +2925,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         activity.axis = readFailed || traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
         activity.alignment = .center
         activity.spacing = 12
-        if let message = showsLoading ? "Loading…" : readMessage {
+        if let message = showsLoading ? loc.text("loading", fallback: "Loading…") : readMessage {
             let label = UILabel()
             label.text = message
             label.numberOfLines = 0
@@ -2330,8 +2937,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         if showsLoading || (screen.live != nil && !watchPaused && !readFailed) {
             let cancel = UIButton(type: .system)
-            cancel.setTitle(showsLoading ? "Cancel loading" : "Pause", for: .normal)
-            cancel.accessibilityLabel = showsLoading ? "Cancel loading" : "Pause live updates"
+            cancel.setTitle(showsLoading ? loc.text("cancel_loading", fallback: "Cancel loading") : loc.text("pause", fallback: "Pause"), for: .normal)
+            cancel.accessibilityLabel = showsLoading ? loc.text("cancel_loading", fallback: "Cancel loading") : loc.text("pause_live_updates", fallback: "Pause live updates")
             cancel.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
             cancel.titleLabel?.adjustsFontForContentSizeCategory = true
             cancel.setContentHuggingPriority(.required, for: .horizontal)
@@ -2349,7 +2956,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             activity.addArrangedSubview(cancel)
         } else if readFailed || watchPaused {
             let retry = UIButton(type: .system)
-            retry.setTitle("Retry", for: .normal)
+            retry.setTitle(loc.text("retry", fallback: "Retry"), for: .normal)
             retry.accessibilityIdentifier = "native.list.retry"
             retry.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             retry.addAction(UIAction { [weak self] _ in self?.refresh() }, for: .touchUpInside)
@@ -2358,7 +2965,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if !activity.arrangedSubviews.isEmpty { footer.addArrangedSubview(activity) }
         if let paging = screen.list?.paging, let next = paging.next, !next.isEmpty {
             let button = loadMore ?? UIButton(type: .system)
-            button.setTitle(paging.label?.isEmpty == false ? paging.label : "Load more", for: .normal)
+            button.setTitle(paging.label?.isEmpty == false ? paging.label : loc.text("load_more", fallback: "Load more"), for: .normal)
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
@@ -2492,6 +3099,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             switch result {
             case .success(let response):
                 guard let model = response.screen, let list = model.list else { self.listReadFailed("The list could not be loaded."); return }
+                guard self.acceptsComposer(model.composer) else { return }
                 let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 self.liveVersion = model.live?.version
                 self.applyRefreshedList(model, list: list, values: queryValues)
@@ -2504,11 +3112,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func applyRefreshedList(_ model: MobileScreen, list: MobileList, values: [String: String], message: String? = nil) {
+        guard acceptsComposer(model.composer) else { return }
         let layoutChanged = (collectionGrid != nil) != (list.grid != nil)
         let selectionBindingChanged = screen.list?.selection?.key != list.selection?.key
         let filtersChanged = screen.list?.filters != list.filters
         let contentChanged = screen.list != list || screen.components != model.components || screen.progress != model.progress || pendingFocusRowID != nil
-        let footerChanged = loadingFooterRevision != nil || (screen.live != nil) != (model.live != nil) || readMessage != message
+        let localizationChanged = screen.localization != model.localization
+        let footerChanged = loadingFooterRevision != nil || (screen.live != nil) != (model.live != nil) || readMessage != message || localizationChanged
         readMessage = message
         screen = model
         listNeedsRefresh = false
@@ -2969,7 +3579,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let moves = canReorderList ? list.availableMoves(forRowID: row.id) : []
         guard !row.actions.isEmpty || !moves.isEmpty else { return }
         let actions = MobileRowActionsController(row: row, moves: moves)
-        actions.invoke = { [weak self] action in self?.performRowAction(identifier, action: action) }
+        actions.invoke = { [weak self, weak anchor] action in self?.performRowAction(identifier, action: action, anchor: anchor) }
         actions.invokeMove = { [weak self] move in _ = self?.performReorder(move) }
         let menu = UINavigationController(rootViewController: actions)
         menu.modalPresentationStyle = .popover
@@ -2978,10 +3588,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         present(menu, animated: true)
     }
 
-    private func performRowAction(_ identifier: String, action: String) {
+    private func performRowAction(_ identifier: String, action: String, anchor: UIView? = nil) {
         guard !navigationBlocked, !listLoading, let row = screen.list?.row(id: identifier), row.disabled != true,
               row.actions.contains(where: { $0.id == action }) else { return }
-        perform(action, extraValues: ["row": identifier])
+        perform(action, extraValues: ["row": identifier], popoverAnchor: .view(anchor))
     }
 
     private func swipeActions(_ indexPath: IndexPath, leading: Bool) -> UISwipeActionsConfiguration? {
@@ -2993,8 +3603,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 guard let self, !self.navigationBlocked, !self.listLoading,
                       let current = self.screen.list?.row(id: row.id), current.disabled != true,
                       current.actions.contains(where: { $0.id == action.id && $0.role == action.role && $0.fullSwipe == action.fullSwipe }) else { finish(false); return }
+                let anchor = self.table?.cellForRow(at: indexPath)
                 finish(true)
-                self.performRowAction(row.id, action: action.id)
+                self.performRowAction(row.id, action: action.id, anchor: anchor)
             }
         }
         let configuration = UISwipeActionsConfiguration(actions: actions)
@@ -3063,6 +3674,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func closeSession() {
         guard !privacyRevoked, !ownerClosed else { return }
+        composerDraft.flush()
         ownerClosed = true
         host.foreground.cancelFileStream(ownedBy: self)
         clearSecureFields()
@@ -3100,6 +3712,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         editor = nil
         baseline.removeAll()
         actionValues.removeAll()
+        savedActions.removeAll()
         listQuery.removeAll()
         reorderMode = false
         pendingFocusRowID = nil
@@ -3168,12 +3781,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func suspendReads(preservePermissionPrompts: Bool = false) {
         discardQueuedViewActions()
         guard isViewLoaded else { return }
+        composerDraft.flush()
         remaskSecureFields()
         cancelWatch()
         componentRefreshGeneration.cancel()
         composerAutoScrollPending = false
         if !preservePermissionPrompts {
             composerBar?.stopDictationIfActive()
+            composerBar?.cancelImagePaste()
         }
         attachmentList?.stop()
         mediaRefreshGeneration.cancel()
@@ -3217,8 +3832,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func checkpointForBackground(completion: @escaping (Bool) -> Void) {
-        guard isViewLoaded, screen.form != nil else { completion(true); return }
-        checkpointEditor(completion: completion)
+        guard isViewLoaded else { completion(true); return }
+        composerDraft.flush { [weak self] stored in
+            guard let self, self.screen.form != nil else { completion(stored); return }
+            self.checkpointEditor { completion(stored && $0) }
+        }
     }
 
     private func checkpointEditor(completion: @escaping (Bool) -> Void) {
@@ -3293,7 +3911,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         secureStore.register(fields: form.fields)
         groupedCards.removeAll()
         let document = form.style == "document"
-        let chrome = MobileFormChrome(theme: screen.theme)
+        let componentsFirst = form.componentsFirst == true
+        let chrome = currentFormChrome
+        if componentsFirst {
+            addComponents(to: stack)
+        }
         let primaryFields = form.fields.filter { !document || $0.style != "detail" }
         var index = 0
         while index < primaryFields.count {
@@ -3315,10 +3937,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 index += 1
             }
         }
-        addImages(to: stack)
+        addImages(to: stack, includeComponents: !componentsFirst)
         let details = form.fields.filter { $0.style == "detail" }
         if document && !details.isEmpty {
             let group = MobileDisclosureGroup(form.detailsTitle ?? "Details", identifier: "native.document.details")
+            group.applyLocalization(loc)
             for field in details {
                 if !field.isSecureText { baseline[field.key] = field.value }
                 addField(field, to: group.content)
@@ -3360,12 +3983,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             rowView = typed
         } else {
             let label = UILabel()
-            label.text = field.label + (field.required == true ? " (required)" : "")
+            let reqSuffix = chrome.localization.text("required_suffix", fallback: " (required)")
+            label.text = field.label + (field.required == true ? reqSuffix : "")
             label.font = .preferredFont(forTextStyle: .subheadline)
             label.adjustsFontForContentSizeCategory = true
             label.textColor = chrome.textColor
             label.numberOfLines = 0
-            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.setContentCompressionResistancePriority(.required, for: .vertical)
             label.setContentHuggingPriority(.defaultLow, for: .horizontal)
             typed.setContentHuggingPriority(.required, for: .horizontal)
 
@@ -3394,8 +4019,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func addField(_ field: MobileField, to stack: UIStackView, filter: Bool = false) {
         let documentField = screen.form?.style == "document" && field.style != "detail"
         let compact = filter || field.style == "detail"
-        let chrome = MobileFormChrome(theme: screen.theme)
-        let accessibilityTitle = field.label + (field.required == true ? " (required)" : "")
+        let chrome = currentFormChrome
+        let reqSuffix = chrome.localization.text("required_suffix", fallback: " (required)")
+        let accessibilityTitle = field.label + (field.required == true ? reqSuffix : "")
         let label = UILabel()
         label.text = compact ? accessibilityTitle : accessibilityTitle.localizedUppercase
         label.accessibilityLabel = accessibilityTitle
@@ -3652,17 +4278,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard !listLoading else { return }
             listLoading = true
             cancelWatch()
-            host.open(screen.route, values: [:]) { [weak self, host] result in
+            host.open(screen.route, composerSource: screen.composer?.persistDraft == true ? currentInstance : nil) { [weak self, host] result in
                 guard let self, current == self.revision, self.instance == currentInstance else {
-                    host.closeStale(result)
+                    host.closeStale(result, keeping: currentInstance)
                     return
                 }
                 self.listLoading = false
                 guard case .success(let reply) = result, reply.error == nil, let model = reply.screen,
                       let replacement = reply.instance else {
-                    host.closeStale(result)
+                    host.closeStale(result, keeping: currentInstance)
                     self.readFailed = true
                     self.status.text = "Progress could not be refreshed."
+                    return
+                }
+                guard self.acceptsComposer(model.composer) else {
+                    host.closeStale(result, keeping: currentInstance)
                     return
                 }
                 let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
@@ -3692,6 +4322,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.render(screen.route, values: [:]) { [weak self] result in
             guard let self, current == self.revision else { return }
             guard case .success(let response) = result, let model = response.screen else { return }
+            guard self.acceptsComposer(model.composer) else { return }
             let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
             self.screen.progress = model.progress
             self.progressView?.update(model.progress, animated: true)
@@ -3701,6 +4332,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.attachmentList?.update(model.attachments ?? [])
             self.screen.components = model.components
             self.componentViews?.reconcile(model.components ?? [])
+            self.screen.liveActivity = model.liveActivity
+            self.syncLiveActivity()
             self.syncComposer(model.composer)
             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
         }
@@ -3822,7 +4455,42 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         return !userScrolling && isScrollNearBottom(scroll)
     }
 
+    // A refresh may open a new runtime instance. Check the retained bar even
+    // when hidden, before adopting the new model or closing its predecessor.
+    private func acceptsComposer(_ composer: MobileComposer?) -> Bool {
+        let original = composerBar?.draftKey ?? screen.composer?.draftKey ?? ""
+        let persisted = screen.composer?.persistDraft == true
+        guard original == (composer?.draftKey ?? ""), persisted == (composer?.persistDraft == true) else {
+            refuseComposerRefresh()
+            return false
+        }
+        return true
+    }
+
+    private func refuseComposerRefresh(_ reason: String? = nil) {
+        let message = reason ?? "The message destination changed. Reopen this screen before sending."
+        composerRefreshRefused = true
+        composerBar?.setBusy(true)
+        composerBar?.cancelImagePaste()
+        composerBar?.stopDictationIfActive()
+        composerBar?.dismissActiveTrigger()
+        hideComposerTriggerUI()
+        readFailed = true
+        status.text = message
+        sortableTable?.sizeFooter()
+        if screen.list != nil { listReadFailed(message); return }
+        if screen.view != nil {
+            navigationItem.prompt = message
+            if screen.theme?.fullBleed == true, host.active, viewIfLoaded?.window != nil, presentedViewController == nil {
+                showFailure(MobileFailure(code: "conflict", message: message, fields: nil))
+                return
+            }
+        }
+        announceFailure(message)
+    }
+
     private func syncComposer(_ composer: MobileComposer?) {
+        composerRefreshRefused = false
         screen.composer = composer
         guard let bar = composerBar else { return }
         if let composer {
@@ -4092,18 +4760,30 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let bar = MobileComposerBar(composer, protected: protectionReturnRoute != nil)
         bar.applyTheme(screen.theme)
         bar.translatesAutoresizingMaskIntoConstraints = false
-        bar.onSend = { [weak self] text in
-            self?.sendComposerText(text)
+        bar.onSend = { [weak self, weak bar] text in
+            guard let self, self.composerBar === bar else { return }
+            self.sendComposerText(text)
         }
-        bar.onAction = { [weak self] actionID in
-            self?.perform(actionID)
+        bar.onAction = { [weak self, weak bar] actionID in
+            self?.perform(actionID, popoverAnchor: .view(bar?.takeActionAnchorView() ?? bar))
         }
-        bar.onMenuAction = { [weak self] actionID, values in
-            self?.performViewAction(actionID, extraValues: values)
+        bar.onMenuAction = { [weak self, weak bar] actionID, values in
+            self?.performViewAction(actionID, extraValues: values, popoverAnchor: .view(bar?.takeActionAnchorView() ?? bar))
+        }
+        bar.onImagePaste = { [weak self, weak bar] action, values in
+            guard let self, let bar, self.composerBar === bar, self.canAcceptComposerImagePaste,
+                  let pasteToken = bar.pendingPasteToken else {
+                bar?.cancelImagePaste()
+                return
+            }
+            self.perform(action, extraValues: values, composerImagePasteToken: pasteToken) { [weak bar] accepted in
+                if !accepted { bar?.cancelImagePaste(token: pasteToken) }
+            }
         }
         bar.onDictationStatus = { [weak self] message in
             guard let self, !message.isEmpty else { return }
             if self.screen.form == nil { self.status.text = message }
+            if self.status.superview == nil { self.showAnnouncementToast(message) }
             UIAccessibility.post(notification: .announcement, argument: message)
         }
         bar.onHeaderAction = { [weak self] actionID, values in
@@ -4132,6 +4812,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             sheet.update(trigger: trigger, items: trigger.items ?? [])
         }
+        if composer.persistDraft == true {
+            bar.onDraftChange = { [weak self] text in self?.composerDraft.changed(text) }
+            bar.onDraftLeave = { [weak self] in self?.composerDraft.flush() }
+        }
         bar.onHeightChange = { [weak self] in
             self?.handleComposerHeightChange()
         }
@@ -4146,6 +4830,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         return bar.topAnchor
     }
 
+    var canAcceptComposerImagePaste: Bool {
+        host.active && !host.privacyShielded && !ownerClosed && !privacyRevoked && !hasUncertainEditor && !composerRefreshRefused
+            && liveVisible && composerBar?.window != nil && instance != nil
+            && (navigationController == nil || navigationController?.topViewController === self)
+    }
+
+    func takeComposerImagePaste(token: Int? = nil) -> MobileComposerImagePaste? {
+        guard let token, canAcceptComposerImagePaste else { return nil }
+        return composerBar?.takeImagePaste(token: token)
+    }
+
     private func hideComposerTriggerUI() {
         composerTriggerTray?.isHidden = true
         if let sheet = activeTriggerSheet {
@@ -4155,7 +4850,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func performComposerTriggerQuery(_ action: String, extraValues: [String: String]) {
-        guard !navigationBlocked, !listLoading else { return }
+        guard !navigationBlocked, !listLoading, !composerRefreshRefused else { return }
         if let presented = presentedViewController, presented !== activeTriggerSheet { return }
         perform(action, extraValues: extraValues, allowDuringTriggerSheet: true)
     }
@@ -4198,7 +4893,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let sheet = MobileComposerTriggerSheetController(
             trigger: match.trigger,
             initialQuery: match.query,
-            theme: screen.theme
+            theme: screen.theme,
+            localization: screen.localization
         )
         sheet.onQueryChange = { [weak self] query in
             self?.composerBar?.dispatchTriggerQuery(trigger: match.trigger, query: query)
@@ -4231,17 +4927,24 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func sendComposerText(_ text: String) {
-        guard !navigationBlocked, !busy, let composer = screen.composer, composer.disabled != true else { return }
+        guard !navigationBlocked, !busy, !composerRefreshRefused, let composer = screen.composer, composer.disabled != true,
+              let bar = composerBar, !bar.isHidden, bar.draftKey == (composer.draftKey ?? "") else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || composer.allowEmpty == true else { return }
-        let sentEdit = composerBar?.editID
+        let sentEdit = bar.editID
+        let sentRevision = bar.editRevision
         let valueKey = composer.valueKey?.isEmpty == false ? composer.valueKey! : "body"
-        composerBar?.setSending(true)
-        perform(composer.action, extraValues: [valueKey: trimmed, "_gfw_composer_edit": sentEdit ?? ""]) { [weak self] succeeded in
-            guard let self else { return }
-            self.composerBar?.setSending(false)
-            if succeeded {
-                self.composerBar?.finishSend(of: sentEdit)
+        composerDraft.flush()
+        bar.setSending(true)
+        perform(composer.action, extraValues: [valueKey: trimmed, "_gfw_composer_edit": sentEdit ?? ""]) { [weak self, weak bar] succeeded in
+            guard let self, let bar, self.composerBar === bar else { return }
+            bar.setSending(false)
+            if succeeded, bar.editRevision == sentRevision {
+                bar.finishSend(of: sentEdit)
+                if sentEdit == nil, composer.persistDraft == true {
+                    self.composerDraft.changed("")
+                    self.composerDraft.flush()
+                }
                 if sentEdit == nil, self.screen.composer?.autoScroll == true {
                     self.composerAutoScrollPending = true
                 }
@@ -4296,8 +4999,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         return scroll.contentSize.height - last.contentHeight > scroll.bounds.height / 2
     }
 
-    private func addImages(to stack: UIStackView) {
-        addComponents(to: stack)
+    private func addImages(to stack: UIStackView, includeComponents: Bool = true) {
+        if includeComponents {
+            addComponents(to: stack)
+        }
         let gallery = MobileImageGallery()
         gallery.compact = screen.form?.style == "document"
         gallery.open = { [weak self] destination in self?.openDestination(destination) }
@@ -4336,9 +5041,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let origin = instance
         let route = screen.route
         let targetRevision = host.mutationRevision
-        let applyModel: (MobileScreen?) -> Void = { [weak self] model in
+        let applyModel: (MobileScreen?, String?) -> Void = { [weak self] model, version in
             guard let self, self.componentRefreshGeneration.accepts(ticket), self.instance == origin, self.screen.route == route else { return }
             guard let model, model.route == route, model.form == nil else { return }
+            guard self.acceptsComposer(model.composer) else { return }
+            if let version { self.liveVersion = version }
             let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
             self.renderedMutationRevision = targetRevision
             self.screen.title = model.title
@@ -4359,6 +5066,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.syncComposer(model.composer)
             self.screen.components = model.components
             self.componentViews?.reconcile(model.components ?? [])
+            self.screen.liveActivity = model.liveActivity
             self.applyChrome()
             if shouldAutoScroll {
                 self.scrollContentToBottom(animated: true)
@@ -4368,20 +5076,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard let self, self.componentRefreshGeneration.accepts(ticket), self.instance == origin, self.screen.route == route else { return }
             self.host.render(route, values: self.values) { result in
                 guard case .success(let response) = result else { return }
-                applyModel(response.screen)
+                applyModel(response.screen, nil)
             }
         }
         if let origin {
             host.command(["kind": "render-screen", "instance": origin, "revision": bufferRevision, "values": values]) { [weak self] result in
                 switch result {
                 case .success(let reply) where reply.error == nil:
-                    if let self, self.componentRefreshGeneration.accepts(ticket), self.instance == origin, self.screen.route == route, let dv = reply.dataVersion {
-                        self.liveVersion = dv
-                    }
-                    applyModel(reply.screen)
+                    applyModel(reply.screen, reply.dataVersion)
                 case .success(let reply) where reply.error?.code == "invalid_request" &&
                         reply.error?.message == "Unknown mobile command.":
                     renderLegacy()
+                case .success(let reply) where reply.error?.code == "conflict":
+                    guard let self, self.componentRefreshGeneration.accepts(ticket), self.instance == origin,
+                          self.screen.route == route, self.composerBar != nil else { return }
+                    self.refuseComposerRefresh(reply.error?.message)
                 default:
                     break
                 }
@@ -4428,6 +5137,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.componentViews?.reconcile(model.components ?? [])
             self.screen.filePreview = model.filePreview
             self.updateFilePreview(model.filePreview)
+            self.screen.liveActivity = model.liveActivity
+            self.syncLiveActivity()
             self.pdfPreview?.resume()
             self.sizeListHeader()
         }
@@ -4437,10 +5148,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         if let origin {
             // Older runtimes check the editor revision before rejecting unknown commands.
-            host.command(["kind": "render-media", "instance": origin, "revision": bufferRevision]) { result in
+            host.command(["kind": "render-media", "instance": origin, "revision": bufferRevision]) { [weak self] result in
                 switch result {
                 case .success(let reply) where reply.error == nil:
                     receive(reply.screen)
+                case .success(let reply) where reply.error?.code == "conflict":
+                    receive(nil)
+                    if let self, isCurrent(self), self.composerBar != nil {
+                        self.refuseComposerRefresh(reply.error?.message)
+                    }
                 case .success(let reply) where reply.error?.code == "invalid_request" &&
                         reply.error?.message == "Unknown mobile command.":
                     renderLegacy()
@@ -4547,7 +5263,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         bufferRevision += 1
         if instance != nil {
             if screen.form?.draft != nil {
-                status.text = dirty ? "Unsaved changes · checkpointing draft…" : screen.form?.status
+                status.text = dirty ? loc.text("unsaved_checkpointing", fallback: "Unsaved changes · checkpointing draft…") : screen.form?.status
             } else if !dirty {
                 status.text = screen.form?.status
             }
@@ -4637,13 +5353,46 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         present(alert, animated: true)
     }
 
+    private func updateBusyIndicator(_ value: Bool) {
+        guard value != busy else { return }
+        busyGeneration += 1
+        guard value else {
+            busyIndicator?.removeFromSuperview()
+            busyIndicator = nil
+            return
+        }
+        let generation = busyGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            guard let self, self.busy, self.busyGeneration == generation, !self.ownerClosed,
+                  !self.privacyRevoked, self.host.active, self.viewIfLoaded?.window != nil,
+                  self.presentedViewController == nil, !self.host.foreground.isActive else { return }
+            let indicator = UIActivityIndicatorView(style: .medium)
+            indicator.accessibilityIdentifier = "native.action.progress"
+            indicator.accessibilityLabel = self.loc.text("working", fallback: "Working")
+            indicator.isUserInteractionEnabled = false
+            indicator.backgroundColor = .secondarySystemBackground
+            indicator.layer.cornerRadius = 17
+            indicator.translatesAutoresizingMaskIntoConstraints = false
+            self.view.addSubview(indicator)
+            NSLayoutConstraint.activate([
+                indicator.centerXAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.centerXAnchor),
+                indicator.topAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 6),
+                indicator.widthAnchor.constraint(equalToConstant: 34),
+                indicator.heightAnchor.constraint(equalToConstant: 34)
+            ])
+            self.busyIndicator = indicator
+            indicator.startAnimating()
+        }
+    }
+
     private func setBusy(_ value: Bool) {
+        updateBusyIndicator(value)
         busy = value
         configureInputs()
         table?.isUserInteractionEnabled = !value
         collectionGrid?.setBusy(value)
         sortableTable?.setBusy(value)
-        composerBar?.setBusy(value)
+        if !composerRefreshRefused { composerBar?.setBusy(value) }
         search?.searchBar.isUserInteractionEnabled = !value
         loadMore?.isUserInteractionEnabled = !value && !listLoading
         updateBack()
@@ -4656,37 +5405,106 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func performViewAction(_ action: String, extraValues: [String: String] = [:]) {
+    private func performViewAction(_ action: String, extraValues: [String: String] = [:], popoverAnchor: MobilePopoverAnchor? = nil) {
+        let sentInput = viewTreeHost?.takeDispatchedTextInput() ?? composerBar?.takeDispatchedHeaderTextInput()
+        let anchor = popoverAnchor ?? .view(viewTreeHost?.takeActionAnchorView() ?? composerBar?.takeActionAnchorView())
         if busy && screen.view != nil && screen.form == nil && !privacyRevoked && host.active &&
            !operationUnconfirmed && !host.foreground.isActive && presentedViewController == nil &&
            !listLoading && editor?.pending != true && editor?.unknown != true {
             if queuedViewActions.count < Self.maxQueuedViewActions {
                 queuedViewActions.append(QueuedViewAction(action: action, extraValues: extraValues))
+                queuedViewActions[queuedViewActions.count - 1].sentInput = sentInput
+                queuedViewActions[queuedViewActions.count - 1].popoverAnchor = anchor
+                sentInput?.markQueued()
             } else {
+                sentInput?.reject()
                 viewTreeHost?.actionRejected()
             }
             return
         }
-        performQueued(QueuedViewAction(action: action, extraValues: extraValues))
+        let next = QueuedViewAction(action: action, extraValues: extraValues, sentInput: sentInput, popoverAnchor: anchor)
+        performQueued(next)
     }
 
     /// Runs a view action. One that cannot start or fails puts a dropped node back.
     private func performQueued(_ next: QueuedViewAction) {
-        perform(next.action, extraValues: next.extraValues) { [weak self] accepted in
+        let input = next.sentInput
+        perform(next.action, extraValues: next.extraValues, popoverAnchor: next.popoverAnchor) { [weak self] accepted in
             if !accepted { self?.viewTreeHost?.actionRejected() }
+            if accepted {
+                input?.accept()
+            } else {
+                input?.reject()
+                self?.discardQueuedViewActions()
+            }
         }
     }
 
     /// Forgets waiting view actions. Go never saw them, so a node dropped by one goes back.
     private func discardQueuedViewActions() {
         guard !queuedViewActions.isEmpty else { return }
+        let dropped = queuedViewActions
         queuedViewActions.removeAll()
+        for item in dropped { item.sentInput?.reject() }
         viewTreeHost?.actionRejected()
     }
 
-    func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, completion: ((Bool) -> Void)? = nil) {
+    private func mountedComponentGroups() -> [MobileComponentViews] {
+        var groups: [MobileComponentViews] = []
+        if let components = componentViews, components.hasMountedComponents {
+            groups.append(components)
+        }
+        if let slotted = viewTreeHost?.mountedComponentHosts {
+            groups.append(contentsOf: slotted)
+        }
+        return groups
+    }
+
+    func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, composerImagePasteToken: Int? = nil, popoverAnchor: MobilePopoverAnchor = .none, componentsFlushed: Bool = false, completion: ((Bool) -> Void)? = nil) {
         let modalBlocking = presentedViewController != nil && !(allowDuringTriggerSheet && presentedViewController === activeTriggerSheet)
         guard !navigationBlocked, !listLoading, !modalBlocking else { completion?(false); return }
+        if composerRefreshRefused, screen.composer?.action == action { completion?(false); return }
+        let commits = screen.actions?.first(where: { $0.id == action })?.commit == true || (screen.composer?.action == action && screen.composer?.disabled != true)
+        if !componentsFlushed, commits {
+            let groups = mountedComponentGroups()
+            if !groups.isEmpty {
+                let originInstance = instance
+                let originGeneration = host.foregroundGeneration
+                view.endEditing(true)
+                setBusy(true)
+                MobileComponentViews.flushAll(groups) { [weak self] ok in
+                    guard let self else { completion?(false); return }
+                    self.setBusy(false)
+                    guard ok, !self.privacyRevoked, self.instance == originInstance,
+                          self.host.foregroundGeneration == originGeneration,
+                          !self.navigationBlocked, !self.listLoading else {
+                        if !ok {
+                            self.announceFailure("Could not save changes before continuing.")
+                        }
+                        completion?(false)
+                        return
+                    }
+                    self.perform(action, extraValues: extraValues, numberLocale: numberLocale,
+                                 allowDuringTriggerSheet: allowDuringTriggerSheet,
+                                 composerImagePasteToken: composerImagePasteToken,
+                                 popoverAnchor: popoverAnchor,
+                                 componentsFlushed: true, completion: completion)
+                }
+                return
+            }
+        }
+        let target = SubmissionTarget(action: action, parameters: extraValues.mapValues {
+            Data(HMAC<SHA256>.authenticationCode(for: Data($0.utf8), using: parameterKey))
+        })
+        let current = inputRevision
+        savedActions = savedActions.filter { $0.value.matches(current, for: $0.key) }
+        if savedActions[target] != nil {
+            let message = "This action was already saved."
+            status.text = message
+            announceFailure(message)
+            completion?(false)
+            return
+        }
         MobileComponentExtensions.leftSinceAction = UIApplication.shared.applicationState == .background
         MobileComponentExtensions.lastActionID = ""
         cancelWatch()
@@ -4696,8 +5514,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         actionValues = extraValues
         pendingSearch?.cancel()
         revision += 1
-        let commits = screen.actions?.first(where: { $0.id == action })?.commit == true || (screen.composer?.action == action && screen.composer?.disabled != true)
-        actionCommits = commits
+        let actionGeneration = host.foregroundGeneration
+        submission = Submission(target: target, revision: current, source: instance,
+                                foregroundGeneration: actionGeneration, committing: commits,
+                                imagePasteToken: composerImagePasteToken,
+                                popoverAnchor: popoverAnchor)
         setBusy(true)
         let (submitted, numbers) = formSubmission(locale: numberLocale)
         let settlementNumbers = host.supportsDraftNumbers || commits ? numbers : [:]
@@ -4707,7 +5528,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             pendingCheckpoint?.cancel()
             let request = UUID().uuidString
             MobileComponentExtensions.lastActionID = request
-            let actionGeneration = host.foregroundGeneration
             let fileGeneration = host.filePresentationGeneration
             let clipboardGeneration = host.foreground.clipboardGeneration
             send("action", extra: ["requestId": request, "action": action, "values": submissionValues], numbers: numbers) { [weak self] result in
@@ -4734,7 +5554,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             return
         }
-        host.dispatch(screen.route, action: action, values: submissionValues) { [weak self] result in
+        var legacyValues = submissionValues
+        if let draftKey = screen.composer?.draftKey, !draftKey.isEmpty {
+            legacyValues["_gfw_composer_draft"] = draftKey
+        }
+        host.dispatch(screen.route, action: action, values: legacyValues) { [weak self] result in
             guard let self else { completion?(false); return }
             self.setBusy(false)
             self.actionValues = [:]
@@ -4742,7 +5566,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             case .success(let response):
                 completion?(true)
                 self.clearAcceptedSecureFields(secureSnapshot)
-                self.apply(response)
+                self.apply(response, actionGeneration: actionGeneration)
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
                     if response.share == nil, response.screen == nil,
@@ -4834,6 +5658,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func respond(_ presentationID: String, choice: String, selected: [String]) {
+        guard let actionGeneration = submission?.foregroundGeneration else { return }
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         let clipboardGeneration = host.foreground.clipboardGeneration
@@ -4847,7 +5672,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 if error.code == "validation" || error.code == "stale" {
                     self.host.foreground.reject(presentationID, message: self.failureMessage(error, editor: reply.editor))
                 } else if error.code == "unknown" || error.code == "internal" || error.code == "pending" {
-                    self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: presentationID,
+                    self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: presentationID, actionGeneration: actionGeneration,
                                   numbers: self.host.supportsDraftNumbers ? numbers : [:], fileGeneration: fileGeneration)
                 } else {
                     self.finishForeground(presentationID) {
@@ -4857,7 +5682,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 return
             }
-            self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: presentationID,
+            self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: presentationID, actionGeneration: actionGeneration,
                           numbers: self.host.supportsDraftNumbers ? numbers : [:], fileGeneration: fileGeneration)
         }
     }
@@ -4865,6 +5690,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func fileResult(_ identifier: String, result: MobileFileResult, streamed: Bool,
                             rejection: MobileFailure? = nil, exportInstance: String? = nil,
                             bookmarkRollback: MobileBookmarkRollbackGuard? = nil) {
+        guard let actionGeneration = submission?.foregroundGeneration else {
+            bookmarkRollback?.cancelBeforeSend()
+            return
+        }
         var result = result
         var activeRollback: MobileBookmarkRollbackGuard?
         if let bookmarkRollback {
@@ -4912,13 +5741,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                                 exportInstance: exportInstance)
                 return
             }
-            self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier,
+            self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier, actionGeneration: actionGeneration,
                           numbers: self.host.supportsDraftNumbers ? numbers : [:], fileRejection: rejection,
                           fileGeneration: fileGeneration, exportInstance: exportInstance)
         }
     }
 
     private func serviceResult(_ identifier: String, result: MobileServiceResult, clipboardGeneration: Int?, commits: Bool) {
+        guard let actionGeneration = submission?.foregroundGeneration else { return }
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         let serviceRevision = result.status == "completed" ? bufferRevision : nil
@@ -4927,7 +5757,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let (submitted, numbers) = formSubmission()
         send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire, "values": submitted], numbers: numbers) { [weak self] _ in
             guard let self else { return }
-            self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier,
+            self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier, actionGeneration: actionGeneration,
                           serviceRevision: serviceRevision,
                           numbers: self.host.supportsDraftNumbers || commits ? numbers : [:], fileGeneration: fileGeneration)
         }
@@ -4954,15 +5784,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         return lines.joined(separator: "\n")
     }
 
-    private func report(_ error: MobileFailure, editor: MobileEditor? = nil) {
+    private func report(_ error: MobileFailure, editor: MobileEditor? = nil, afterCommit: Bool = false) {
         discardQueuedViewActions()
         // A node dropped at a new place goes back when its action is refused or fails.
-        viewTreeHost?.actionRejected()
+        if !afterCommit { viewTreeHost?.actionRejected() }
         pendingFocusRowID = nil
         if error.outcomeUnknown { operationUnconfirmed = true }
-        let message = failureMessage(error, editor: editor)
+        let prefix = afterCommit ? "Action saved. " : ""
+        let message = prefix + failureMessage(error, editor: editor)
         showFieldErrors(editor?.fields ?? error.fields ?? [:])
-        status.text = failureMessage(error, editor: editor, besideFields: true)
+        status.text = prefix + failureMessage(error, editor: editor, besideFields: true)
         if screen.list != nil {
             let anchor = listScrollAnchor()
             showList()
@@ -4980,7 +5811,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func complete(_ request: String, clipboardGeneration: Int?, foregroundID: String? = nil, actionGeneration: Int? = nil,
+    private func complete(_ request: String, clipboardGeneration: Int?, foregroundID: String? = nil, actionGeneration: Int,
                           serviceRevision: Int? = nil, completion: ((Bool) -> Void)? = nil,
                           secureSnapshot: [String: MobileSecureFieldStore.Entry]? = nil,
                           numbers: NumberSubmission = [:], remainingReads: Int = 1,
@@ -5014,6 +5845,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 return
             }
+            if reply.committed == true { self.submission?.confirmed = true }
             if reply.error?.code == "stale" || (reply.error == nil && reply.revision != self.bufferRevision) {
                 guard remainingReads > 0 else {
                     self.finishCompletedForeground(foregroundID) {
@@ -5035,12 +5867,25 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             self.editor = reply.editor
             if reply.error == nil { self.operationUnconfirmed = reply.editor?.unknown == true || reply.editor?.pending == true }
-            let chained = reply.response?.presentation != nil || reply.response?.files != nil || reply.response?.service != nil
+            let chained = reply.error == nil && (reply.response?.presentation != nil || reply.response?.files != nil || reply.response?.service != nil)
             let restoreFocus = !chained && reply.response?.navigation == nil && reply.response?.share == nil
             self.finishCompletedForeground(foregroundID, restoreFocus: restoreFocus, preserveFocus: chained) {
                 self.setBusy(false)
                 if !chained { self.actionValues = [:] }
+                if reply.error == nil || reply.committed == true, let saved = reply.response?.saved {
+                    self.screen.route = saved.route
+                    if let key = saved.draftKey { self.screen.form?.draft?.key = key }
+                }
                 if let error = reply.error ?? fileRejection {
+                    if let submitted = self.submission, submitted.confirmed {
+                        self.submission = nil
+                        self.rememberSavedSubmission(submitted)
+                        if let editor = reply.editor { self.baseline = self.secureStore.stripSecure(from: editor.baseline) }
+                        self.host.navigationChanged?()
+                        self.report(error, editor: reply.editor, afterCommit: true)
+                        completion?(true)
+                        return
+                    }
                     self.report(error, editor: reply.editor)
                     if !numbers.isEmpty { self.checkpointEditor { _ in } }
                     completion?(false)
@@ -5048,10 +5893,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 guard let response = reply.response else { completion?(false); return }
                 completion?(true)
-                if let saved = response.saved {
-                    self.screen.route = saved.route
-                    if let key = saved.draftKey { self.screen.form?.draft?.key = key }
-                }
                 if let editor = reply.editor {
                     self.baseline = self.secureStore.stripSecure(from: editor.baseline)
                     if !chained && reply.revision == self.bufferRevision && !editor.pending && !editor.unknown
@@ -5066,7 +5907,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.host.navigationChanged?()
                 DispatchQueue.main.async { MobileNotificationRouter.shared.flush() }
                 let admittedAction = foregroundID == nil
-                    && actionGeneration != nil
                     && actionGeneration == self.host.foregroundGeneration
                     && self.host.active
                     && !self.host.privacyShielded
@@ -5122,11 +5962,19 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func receipt(_ name: String, request: String, ids: [String: String], outcome: String) {
-        guard let identifier = ids[name], observedEffects.insert(identifier).inserted else { return }
+    private func receipt(_ name: String, request: String, ids: [String: String], outcome: String, source: String? = nil) {
+        guard !privacyRevoked, let target = source ?? instance, let identifier = ids[name], observedEffects.insert(identifier).inserted else { return }
         let capabilities = ["share": "share/v1", "haptic": "haptics/v1", "navigation": "navigation/v1", "announcement": "announcement/v1"]
         guard let capability = capabilities[name] else { return }
-        send("ack", extra: ["requestId": request, "receipt": ["id": identifier, "capability": capability, "status": outcome]]) { _ in }
+        // An effect receipt neither submits the current buffer nor invalidates a pending checkpoint.
+        host.command(["kind": "ack", "instance": target, "requestId": request,
+                      "receipt": ["id": identifier, "capability": capability, "status": outcome]]) { _ in }
+    }
+
+    private func rememberSavedSubmission(_ submitted: Submission) {
+        guard instance == submitted.source, !ownerClosed, !privacyRevoked,
+              submitted.revision.matches(inputRevision, for: submitted.target) else { return }
+        savedActions[submitted.target] = submitted.revision
     }
 
     private func apply(_ response: MobileResponse, request: String = "", effectIDs: [String: String] = [:], presentationID: String? = nil,
@@ -5140,7 +5988,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             report(MobileFailure(code: "protocol", message: "Only one foreground task may be presented at a time.", fields: nil))
             return
         }
-        if instance == nil, response.clearDraft == true, let draft = screen.form?.draft {
+        if instance == nil, response.clearDraft == true, let draft = screen.form?.draft,
+           submission == nil || submission?.revision == inputRevision {
             UserDefaults.standard.removeObject(forKey: draft.key)
             baseline = fieldValues
             updateBack()
@@ -5150,19 +5999,22 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if response.haptic != nil { receipt("haptic", request: request, ids: effectIDs, outcome: "completed") }
         if let announcement = response.announcement {
             if screen.form == nil { status.text = announcement }
+            if status.superview == nil { showAnnouncementToast(announcement) }
             UIAccessibility.post(notification: .announcement, argument: announcement)
             receipt("announcement", request: request, ids: effectIDs, outcome: "completed")
         }
         if let insert = response.composerInsert {
             composerBar?.insertFromResult(insert)
         }
+        if response.saved != nil { submission?.confirmed = true }
         if let presentation = response.presentation {
             guard let presentationID, !presentationID.isEmpty else {
                 report(MobileFailure(code: "protocol", message: "The presentation instance identity is missing. No response was sent.", fields: nil))
                 return
             }
             setBusy(true)
-            if !host.foreground.show(presentation, identifier: presentationID, from: self, respond: { [weak self] choice, selected in
+            let anchor = submission?.popoverAnchor ?? .none
+            if !host.foreground.show(presentation, identifier: presentationID, from: self, anchor: anchor, respond: { [weak self] choice, selected in
                 self?.respond(presentationID, choice: choice, selected: selected)
             }) {
                 setBusy(false)
@@ -5214,13 +6066,18 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             return
         }
         if let service = response.service {
+            let pasteToken = submission?.imagePasteToken
             guard let serviceID, !serviceID.isEmpty, !host.foreground.isActive else {
+                if let pasteToken { composerBar?.cancelImagePaste(token: pasteToken) }
                 report(MobileFailure(code: "protocol", message: "This service is no longer active. It was not repeated.", fields: nil))
                 return
             }
             guard observedServices.insert(serviceID).inserted else { return }
+            let isImagePaste = service.id == MobileComposerImagePaste.id && service.clipboard?.operation == "read-files"
+            if !isImagePaste, let pasteToken { composerBar?.cancelImagePaste(token: pasteToken) }
             if service.clipboard?.requiresForegroundAdmission == true,
                (!host.active || ownerClosed || host.foreground.clipboardGeneration != clipboardGeneration) {
+                if isImagePaste { composerBar?.cancelImagePaste(token: pasteToken) }
                 serviceResult(serviceID, result: MobileServiceResult(status: "cancelled"), clipboardGeneration: clipboardGeneration, commits: service.commit == true)
                 return
             }
@@ -5238,104 +6095,278 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     && self.viewIfLoaded?.window != nil
                     && (self.navigationController == nil || self.navigationController?.topViewController === self)
                     && UIApplication.shared.applicationState == .active
-            }, allowAudioRouteSelection: host.supportsAudioRouteSelection, passkeysConfiguration: host.backend.passkeys, openRoute: { [weak host] route in
+            }, allowAudioRouteSelection: host.supportsAudioRouteSelection, passkeysConfiguration: host.backend.passkeys,
+               composerImagePasteToken: isImagePaste ? pasteToken : nil, openRoute: { [weak host] route in
                 host?.openServiceRoute?(route) ?? false
-            }, respond: { [weak self] result in self?.serviceResult(serviceID, result: result, clipboardGeneration: clipboardGeneration, commits: service.commit == true) }) {
+            }, respond: { [weak self] result in
+                guard let self else { return }
+                if let actionGeneration, self.host.authenticatedReturn(serviceID, service: service, result: result, origin: actionGeneration) {
+                    self.submission?.foregroundGeneration = self.host.foregroundGeneration
+                }
+                self.serviceResult(serviceID, result: result, clipboardGeneration: clipboardGeneration, commits: service.commit == true)
+            }) {
                 serviceResult(serviceID, result: MobileServiceResult(status: "failed", message: "Another foreground task is active."), clipboardGeneration: clipboardGeneration, commits: service.commit == true)
             }
             return
         }
+        if let pasteToken = submission?.imagePasteToken {
+            composerBar?.cancelImagePaste(token: pasteToken)
+        }
         if let share = response.share {
             let sheet = UIActivityViewController(activityItems: [share], applicationActivities: nil)
-            sheet.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItems?.last
+            if let popover = sheet.popoverPresentationController {
+                (submission?.popoverAnchor ?? .none).apply(to: popover, fallback: self)
+            }
             sheet.completionWithItemsHandler = { [weak self] _, completed, _, error in
                 self?.receipt("share", request: request, ids: effectIDs, outcome: error != nil ? "failed" : completed ? "completed" : "cancelled")
             }
             present(sheet, animated: true)
         }
         guard let navigation = response.navigation else { return }
-        let committed = actionCommits
-        actionCommits = false
+        let submitted = submission
+        let committed = submitted?.confirmed == true || submitted?.committing == true
+        submission = nil
+        if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
         if instance != nil {
             switch navigation.kind {
-            case "push", "sheet":
-                guard let route = navigation.route else { return }
-                let openingRevision = bufferRevision
-                host.open(route) { [weak self] result in
-                    guard let self else { return }
-                    guard openingRevision == self.bufferRevision, !self.hasUncertainEditor else {
-                        self.host.closeStale(result)
-                        self.receipt("navigation", request: request, ids: effectIDs, outcome: "cancelled")
+            case "reset-tabs":
+                guard !ownerClosed, !privacyRevoked, let source = instance else { return }
+                let reset = host.resetTabs?() == true
+                receipt("navigation", request: request, ids: effectIDs, outcome: reset ? "completed" : "failed", source: source)
+                if !reset { showFailure(MobileHost.failure(nil)) }
+            case "push", "sheet", "replace":
+                guard let route = navigation.route, let submitted, let source = submitted.source else { return }
+                let original = submitted.revision
+                func settle(_ controller: NativeScreenController, _ outcome: String) {
+                    controller.receipt("navigation", request: request, ids: effectIDs, outcome: outcome, source: source)
+                }
+                func interrupted(_ controller: NativeScreenController) {
+                    guard controller.instance == source, !controller.ownerClosed, !controller.privacyRevoked else { return }
+                    let edited = original != controller.inputRevision
+                    let losesInput = navigation.kind == "replace" && controller.hasRemainingLocalInput
+                    if committed { controller.rememberSavedSubmission(submitted) }
+                    if edited {
+                        controller.status.text = committed
+                            ? controller.loc.text("saved_edits_remain", fallback: "Saved. Your newer edits are still here.")
+                            : controller.loc.text("latest_edits_remain", fallback: "Your latest edits are still here.")
+                    } else if losesInput {
+                        controller.status.text = committed
+                            ? controller.loc.text("saved_unsent_remain", fallback: "Saved. Your unsent text is still here.")
+                            : controller.loc.text("unsent_remain", fallback: "Your unsent text is still here.")
+                    } else if committed {
+                        controller.status.text = controller.loc.text("saved_go_back", fallback: "Saved. Go back to see your changes.")
+                    }
+                }
+                guard source == instance, let generation = actionGeneration, generation == host.foregroundGeneration, host.active,
+                      !host.privacyShielded, original == inputRevision,
+                      !(navigation.kind == "replace" && hasRemainingLocalInput) else {
+                    interrupted(self)
+                    settle(self, "cancelled")
+                    return
+                }
+                setBusy(true)
+                host.open(route, from: source, replacing: navigation.kind == "replace") { [weak self, host] result in
+                    guard let self else { host.closeStale(result, keeping: source); return }
+                    self.discardQueuedViewActions()
+                    self.setBusy(false)
+                    guard original == self.inputRevision, !self.hasUncertainEditor,
+                          !(navigation.kind == "replace" && self.hasRemainingLocalInput),
+                          self.instance == source, !self.ownerClosed, !self.privacyRevoked, !host.privacyShielded,
+                          host.active, host.foregroundGeneration == generation,
+                          self.navigationController?.topViewController === self || (navigation.kind == "sheet" && self.navigationController == nil) else {
+                        host.closeStale(result, keeping: source)
+                        interrupted(self)
+                        settle(self, "cancelled")
+                        if self.ownerClosed { self.closeInstance() }
                         return
+                    }
+                    func failed(_ error: Error) {
+                        interrupted(self)
+                        settle(self, "failed")
+                        if committed {
+                            self.showSavedDestinationFailure(error)
+                        } else {
+                            self.showFailure(error)
+                        }
                     }
                     let reply: MobileReply
                     switch result {
-                    case .failure(let error): self.showFailure(error); return
+                    case .failure(let error): failed(error); return
                     case .success(let value): reply = value
                     }
-                    guard reply.error == nil, let model = reply.screen else {
-                        self.showFailure(NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: reply.error?.message ?? "The destination could not be opened."]))
+                    guard reply.error == nil, let model = reply.screen, let destination = reply.instance,
+                          !destination.isEmpty, destination != source else {
+                        host.closeStale(result, keeping: source)
+                        failed(NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: reply.error?.message ?? "The destination could not be opened."]))
                         return
                     }
                     let controller = NativeScreenController(model, host: self.host, reply: reply)
                     // The action may have changed this screen, such as closing the menu it came from.
                     if self.screen.view != nil { self.viewNeedsRefresh = true }
-                    if navigation.kind == "push" {
+                    if navigation.kind == "replace" {
+                        self.replaceTop(with: controller)
+                        settle(self, "completed")
+                        self.closeSession()
+                    } else if navigation.kind == "push" {
                         self.navigationController?.pushViewController(controller, animated: true)
                         self.navigationController?.transitionCoordinator?.animate(alongsideTransition: nil) { context in
-                            self.receipt("navigation", request: request, ids: effectIDs, outcome: context.isCancelled ? "cancelled" : "completed")
+                            if context.isCancelled { interrupted(self) }
+                            settle(self, context.isCancelled ? "cancelled" : "completed")
                         }
                     } else {
                         let sheet = UINavigationController(rootViewController: controller)
                         sheet.sheetPresentationController?.detents = [.medium(), .large()]
                         sheet.sheetPresentationController?.prefersGrabberVisible = true
-                        self.present(sheet, animated: true) { self.receipt("navigation", request: request, ids: effectIDs, outcome: "completed") }
+                        self.present(sheet, animated: true) { settle(self, "completed") }
                     }
                 }
             case "pop":
-                if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
                 navigationController?.popViewController(animated: true)
                 navigationController?.transitionCoordinator?.animate(alongsideTransition: nil) { context in
                     self.receipt("navigation", request: request, ids: effectIDs, outcome: context.isCancelled ? "cancelled" : "completed")
                 }
             case "dismiss":
-                if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
                 dismiss(animated: true) { self.receipt("navigation", request: request, ids: effectIDs, outcome: "completed") }
             default: showFailure(MobileHost.failure(nil))
             }
             return
         }
         switch navigation.kind {
-        case "push":
-            if let model = response.screen { navigationController?.pushViewController(NativeScreenController(model, host: host), animated: true) }
-        case "pop":
-            if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
-            navigationController?.popViewController(animated: true)
-        case "sheet":
-            if let model = response.screen {
-                let sheet = UINavigationController(rootViewController: NativeScreenController(model, host: host))
+        case "replace", "push", "sheet":
+            guard let model = response.screen else { return }
+            let edited = submitted != nil && submitted?.revision != inputRevision
+            let losesFormInput = dirty && (screen.form?.draft != nil || !committed || edited)
+            let losesInput = navigation.kind == "replace" && (losesFormInput || hasRemainingNonFormInput)
+            let isTop = navigationController == nil || navigationController?.topViewController === self
+            let canNavigate = !ownerClosed && !privacyRevoked && !hasUncertainEditor
+                && host.active && !host.privacyShielded
+                && (actionGeneration == nil || actionGeneration == host.foregroundGeneration)
+                && isTop && !edited && !losesInput
+            guard canNavigate else {
+                if let submitted, committed { rememberSavedSubmission(submitted) }
+                if edited {
+                    status.text = committed
+                        ? loc.text("saved_edits_remain", fallback: "Saved. Your newer edits are still here.")
+                        : loc.text("latest_edits_remain", fallback: "Your latest edits are still here.")
+                } else if losesInput {
+                    status.text = committed
+                        ? loc.text("saved_unsent_remain", fallback: "Saved. Your unsent text is still here.")
+                        : loc.text("unsent_remain", fallback: "Your unsent text is still here.")
+                } else if committed {
+                    status.text = loc.text("saved_go_back", fallback: "Saved. Go back to see your changes.")
+                }
+                return
+            }
+            let destination = NativeScreenController(model, host: host)
+            if navigation.kind == "replace" {
+                replaceTop(with: destination)
+                closeSession()
+            } else if navigation.kind == "push" {
+                navigationController?.pushViewController(destination, animated: true)
+            } else {
+                let sheet = UINavigationController(rootViewController: destination)
                 sheet.sheetPresentationController?.detents = [.medium(), .large()]
                 sheet.sheetPresentationController?.prefersGrabberVisible = true
                 present(sheet, animated: true)
             }
+        case "pop":
+            navigationController?.popViewController(animated: true)
         case "dismiss":
-            if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
             dismiss(animated: true)
         default: showFailure(MobileHost.failure(nil))
+        }
+    }
+
+    private var hasRemainingNonFormInput: Bool {
+        editor?.dirty == true
+            || fields.contains(where: { $0.isSecureText && !secureStore.value(for: $0.key).isEmpty })
+            || composerBar?.hasUnsentInput == true
+            || viewTreeHost?.hasUnsentInput == true
+    }
+
+    private var hasRemainingLocalInput: Bool {
+        dirty || hasRemainingNonFormInput
+    }
+
+    private func replaceTop(with controller: NativeScreenController) {
+        guard let navigation = navigationController, navigation.topViewController === self else {
+            controller.closeSession()
+            return
+        }
+        navigation.setViewControllers(Array(navigation.viewControllers.dropLast()) + [controller], animated: true)
+    }
+
+    private func showSavedDestinationFailure(_ error: Error) {
+        let alert = UIAlertController(
+            title: loc.text("saved_could_not_open", fallback: "Saved, but couldn’t open"),
+            message: error.localizedDescription,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: loc.text("ok", fallback: "OK"), style: .default) { [weak self] _ in
+            self?.leaveSavedSourceIfClean()
+        })
+        present(alert, animated: true)
+    }
+
+    func leaveSavedSourceIfClean() {
+        guard let navigation = navigationController, navigation.topViewController === self,
+              !ownerClosed, !navigationBlocked, !hasRemainingLocalInput else { return }
+        if navigation.viewControllers.count > 1 {
+            navigation.popViewController(animated: true)
+        } else if navigation.presentingViewController != nil {
+            navigation.dismiss(animated: true)
         }
     }
 }
 
 extension UIViewController {
     func showFailure(_ error: Error) {
-        let alert = UIAlertController(title: "Couldn’t finish", message: error.localizedDescription, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        let loc = (self as? NativeScreenController)?.loc ?? MobileScreenLocalization()
+        let alert = UIAlertController(
+            title: loc.text("could_not_finish", fallback: "Couldn’t finish"),
+            message: error.localizedDescription,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: loc.text("ok", fallback: "OK"), style: .default))
         present(alert, animated: true)
     }
 }
 
-final class ComposerTextView: UITextView {
+final class ComposerTextView: UITextView, UITextPasteDelegate {
     var onCommandReturn: (() -> Void)?
+    var hasPasteImage: () -> Bool = { UIPasteboard.general.hasImages }
+    var onImagePaste: ((NSItemProvider) -> Void)? {
+        didSet {
+            guard (oldValue == nil) != (onImagePaste == nil) else { return }
+            if onImagePaste == nil {
+                pasteDelegate = nil
+                pasteConfiguration = nil
+            } else {
+                let types = UIPasteConfiguration(forAccepting: NSString.self)
+                types.addAcceptableTypeIdentifiers([MobileComposerImagePaste.imageType])
+                pasteConfiguration = types
+                pasteDelegate = self
+            }
+        }
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), onImagePaste != nil, isEditable, isUserInteractionEnabled,
+           !isHidden, hasPasteImage() {
+            return true
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    func textPasteConfigurationSupporting(_ control: UITextPasteConfigurationSupporting, transform item: UITextPasteItem) {
+        let provider = item.itemProvider
+        guard let onImagePaste, provider.hasItemConformingToTypeIdentifier(MobileComposerImagePaste.imageType) else {
+            item.setDefaultResult()
+            return
+        }
+        item.setNoResult()
+        onImagePaste(provider)
+    }
 
     override var keyCommands: [UIKeyCommand]? {
         let send = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCommandReturn))
@@ -5349,10 +6380,12 @@ final class ComposerTextView: UITextView {
 }
 
 final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
+    let draftKey: String
     var onSend: ((String) -> Void)?
     var onFocus: (() -> Void)?
     var onAction: ((String) -> Void)?
     var onMenuAction: ((String, [String: String]) -> Void)?
+    var onImagePaste: ((String, [String: String]) -> Void)?
     var onDictationStatus: ((String) -> Void)?
     var dictationProviderFactory: (() -> MobileSpeechProviding)?
     var dictationIsActiveOverride: (() -> Bool)?
@@ -5363,12 +6396,15 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     var onTriggerPopoverUpdate: ((MobileComposerTriggerEngine.Match?, [MobileComposerTriggerItem]) -> Void)?
     var onTriggerSheetRequest: ((MobileComposerTriggerEngine.Match, [MobileComposerTriggerItem]) -> Void)?
     var onTriggerSheetUpdate: (([MobileComposerTrigger]) -> Void)?
+    var onDraftChange: ((String) -> Void)?
+    var onDraftLeave: (() -> Void)?
     var onHeightChange: (() -> Void)?
 
     private let hairline = UIView()
     private let pill = UIView()
     private let cardStack = UIStackView()
     private let headerHost = MobileViewTreeHost()
+    private weak var actionAnchorView: UIView?
     private let singleLineRow = UIStackView()
     private let textField = UITextField()
     private let textViewContainer = UIView()
@@ -5392,6 +6428,10 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     private var currentHeader: MobileViewNode?
     private var leadingActions: [MobileComposerAction] = []
     private var trailingActions: [MobileComposerAction] = []
+    private var imagePaste: MobileComposerImagePasteAction?
+    private var pendingPaste: MobileComposerImagePaste?
+    private weak var loadingPaste: MobileComposerImagePaste?
+    private var imagePasteGeneration = 0
     private var triggers: [MobileComposerTrigger] = []
     private var actionButtons: [(action: MobileComposerAction, button: UIButton)] = []
     private var lastReportedTextViewHeight: CGFloat = 36
@@ -5401,16 +6441,22 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     private var queryDebounceWorkItem: DispatchWorkItem?
     private var lastDispatchedQueryKey: String?
     private var updatingAttributedText = false
+    private(set) var editRevision = 0
     private var allowsEmpty = false
     private(set) var editID: String?
     private var endedEditID: String?
     private var draftAside: NSAttributedString?
+    var hasUnsentInput: Bool {
+        sending || editID != nil || currentRawNSString().length > 0 || isDictating ||
+            pendingPaste != nil || loadingPaste != nil || headerHost.hasUnsentInput
+    }
     private var inlineDictation: MobileInlineDictation?
     private var dictatingActionID: String?
     private var dictationRange: NSRange?
     private var dictationNeedsLeadingSpace = false
 
     init(_ model: MobileComposer, protected: Bool = false) {
+        draftKey = model.draftKey ?? ""
         super.init(frame: .zero)
         backgroundColor = .systemBackground
         setContentHuggingPriority(.required, for: .vertical)
@@ -5434,8 +6480,12 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         headerHost.setContentHuggingPriority(.required, for: .vertical)
         headerHost.setContentCompressionResistancePriority(.required, for: .vertical)
         headerHost.onAction = { [weak self] action, values in
-            guard let self, !self.sending, !self.isBusy, !self.isDisabled else { return }
-            self.onHeaderAction?(action, values)
+            guard let self else { return }
+            guard !self.sending, !self.isBusy, !self.isDisabled, let onHeaderAction = self.onHeaderAction else {
+                self.headerHost.takeDispatchedTextInput()?.reject()
+                return
+            }
+            onHeaderAction(action, values)
         }
         headerHost.onDestination = { [weak self] destination in
             guard let self, !self.sending, !self.isBusy, !self.isDisabled else { return }
@@ -5601,12 +6651,15 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             spinner.centerYAnchor.constraint(equalTo: sendSlot.centerYAnchor)
         ])
 
-        update(model)
+        update(model, mounting: true)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func dispose() {
+        cancelImagePaste()
+        imagePaste = nil
+        textView.onImagePaste = nil
         stopDictationIfActive()
         queryDebounceWorkItem?.cancel()
         queryDebounceWorkItem = nil
@@ -5719,7 +6772,8 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         updatingAttributedText = false
     }
 
-    func update(_ model: MobileComposer) {
+    func update(_ model: MobileComposer, mounting: Bool = false) {
+        guard draftKey == (model.draftKey ?? "") else { setUnavailable(); return }
         let previousLayout = usesCardLayout
         let previousMultiline = isMultiline
         isDisabled = model.disabled == true
@@ -5783,6 +6837,9 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         }
         updateHeaderInteractivity()
         allowsEmpty = model.allowEmpty == true
+        if mounting, isMultiline, let seed = model.initialText, !seed.isEmpty {
+            setBuffer(NSAttributedString(string: seed, attributes: defaultTypingAttributes))
+        }
         syncEdit(model.edit)
 
         // Place sendSlot in singleLineRow (classic pill) or trailingActionsStack (card layout).
@@ -5799,6 +6856,14 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             }
         }
 
+        let enabledPaste = model.enabledImagePaste
+        if imagePaste != enabledPaste {
+            cancelImagePaste()
+            imagePaste = enabledPaste
+            textView.onImagePaste = enabledPaste == nil ? nil : { [weak self] provider in
+                self?.requestImagePaste(provider)
+            }
+        }
         let newLeading = model.leadingActions ?? []
         let newTrailing = model.trailingActions ?? []
         if newLeading != leadingActions || newTrailing != trailingActions || previousLayout != usesCardLayout {
@@ -5829,10 +6894,60 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         }
     }
 
+    func takeDispatchedHeaderTextInput() -> MobileViewTreeHost.DispatchedTextInput? {
+        headerHost.takeDispatchedTextInput()
+    }
+
+    func takeActionAnchorView() -> UIView? {
+        if let view = headerHost.takeActionAnchorView() { return view }
+        defer { actionAnchorView = nil }
+        return actionAnchorView
+    }
+
     private func updateHeaderInteractivity() {
         let enabled = !isDisabled && !sending && !isBusy
         headerHost.isUserInteractionEnabled = enabled
         headerHost.alpha = isDisabled ? 0.5 : 1.0
+    }
+
+    private func requestImagePaste(_ provider: NSItemProvider) {
+        guard let imagePaste, let onImagePaste, !isHidden, !isDisabled,
+              !sending, !isBusy, editID == nil else { return }
+        stopDictationIfActive()
+        cancelImagePaste()
+        let generation = imagePasteGeneration
+        pendingPaste = MobileComposerImagePaste(provider: provider) { [weak self] in
+            guard let self else { return false }
+            return self.imagePasteGeneration == generation && self.imagePaste == imagePaste
+                && !self.isDisabled && !self.sending && !self.isHidden && self.editID == nil
+        }
+        onImagePaste(imagePaste.action, imagePaste.values ?? [:])
+    }
+
+    var pendingPasteToken: Int? {
+        pendingPaste == nil ? nil : imagePasteGeneration
+    }
+
+    func takeImagePaste(token: Int? = nil) -> MobileComposerImagePaste? {
+        if let token, imagePasteGeneration != token { return nil }
+        guard let pendingPaste else { return nil }
+        loadingPaste = pendingPaste
+        self.pendingPaste = nil
+        return pendingPaste
+    }
+
+    func cancelImagePaste(token: Int? = nil) {
+        if let token, token != imagePasteGeneration { return }
+        imagePasteGeneration += 1
+        loadingPaste?.cancel()
+        loadingPaste = nil
+        pendingPaste?.cancel()
+        pendingPaste = nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { cancelImagePaste() }
     }
 
     private func rebuildAccessoryButtons() {
@@ -5879,12 +6994,13 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
                         UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
                     }
                     let attrs: UIMenuElement.Attributes = item.disabled == true ? .disabled : []
-                    return UIAction(title: item.label, image: itemImage, attributes: attrs) { [weak self] _ in
+                    return UIAction(title: item.label, image: itemImage, attributes: attrs) { [weak self, weak button] _ in
                         guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true, item.disabled != true else { return }
                         if let prefix = item.activateTrigger, !prefix.isEmpty {
                             self.activateTrigger(prefix: prefix)
                         } else if let actionID = item.action, !actionID.isEmpty {
                             self.stopDictationIfActive()
+                            self.actionAnchorView = button
                             self.onMenuAction?(actionID, item.values ?? [:])
                         }
                     }
@@ -5902,9 +7018,10 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
                     self.toggleDictation(actionID: action.id, config: dictate)
                 }, for: .touchUpInside)
             } else {
-                button.addAction(UIAction { [weak self] _ in
+                button.addAction(UIAction { [weak self, weak button] _ in
                     guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true else { return }
                     self.stopDictationIfActive()
+                    self.actionAnchorView = button
                     self.onAction?(action.id)
                 }, for: .touchUpInside)
             }
@@ -5973,6 +7090,9 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     }
 
     func setUnavailable() {
+        cancelImagePaste()
+        imagePaste = nil
+        textView.onImagePaste = nil
         stopDictationIfActive()
         isDisabled = true
         sending = false
@@ -6379,6 +7499,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             let preview = NSMutableAttributedString(attributedString: current)
             preview.replaceCharacters(in: range, with: replacement)
             guard allowsTextChange(from: current, to: preview) else { return false }
+            editRevision += 1
             let newCursor = range.location + replacement.length
             updatingAttributedText = true
             textView.attributedText = preview
@@ -6388,6 +7509,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             placeholderLabel.isHidden = preview.length > 0
             updateSendButtonState()
             updateTextViewHeight(notify: true)
+            draftChanged()
             return true
         } else {
             let current = textField.attributedText ?? NSAttributedString(string: textField.text ?? "", attributes: defaultTypingAttributes)
@@ -6395,6 +7517,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             let preview = NSMutableAttributedString(attributedString: current)
             preview.replaceCharacters(in: range, with: replacement)
             guard allowsTextChange(from: current, to: preview) else { return false }
+            editRevision += 1
             let newCursor = range.location + replacement.length
             updatingAttributedText = true
             textField.attributedText = preview
@@ -6492,6 +7615,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
 
     @objc private func textDidChange() {
         guard !updatingAttributedText else { return }
+        editRevision += 1
         stopDictationIfActive()
         updateSendButtonState()
         evaluateTriggers(allowSideEffects: true)
@@ -6625,8 +7749,19 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         evaluateTriggers(allowSideEffects: false)
     }
 
+    private func draftChanged() {
+        guard editID == nil, textView.markedTextRange == nil else { return }
+        onDraftChange?(currentSerializedText)
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        onDraftLeave?()
+    }
+
     func textViewDidChange(_ textView: UITextView) {
         guard !updatingAttributedText else { return }
+        draftChanged()
+        editRevision += 1
         stopDictationIfActive()
         // An IME can commit text past the limit. Keep it editable and disable Send until it fits.
         textView.typingAttributes = defaultTypingAttributes
@@ -6883,17 +8018,19 @@ final class MobileComposerTriggerSheetController: UIViewController, UITableViewD
     private var allItems: [MobileComposerTriggerItem]
     private var filteredItems: [MobileComposerTriggerItem]
     private var currentTheme: MobileScreenTheme?
+    private var currentLocalization: MobileScreenLocalization?
     private let titleLabel = UILabel()
     private let cancelButton = UIButton(type: .system)
     private let searchField = UITextField()
     private let tableView = UITableView(frame: .zero, style: .plain)
 
-    init(trigger: MobileComposerTrigger, initialQuery: String, theme: MobileScreenTheme?) {
+    init(trigger: MobileComposerTrigger, initialQuery: String, theme: MobileScreenTheme?, localization: MobileScreenLocalization? = nil) {
         self.trigger = trigger
         self.triggerPrefix = trigger.prefix
         self.allItems = trigger.items ?? []
         self.filteredItems = MobileComposerTriggerEngine.filter(items: self.allItems, query: initialQuery)
         self.currentTheme = theme
+        self.currentLocalization = localization
         super.init(nibName: nil, bundle: nil)
         searchField.text = initialQuery
     }
@@ -6910,7 +8047,7 @@ final class MobileComposerTriggerSheetController: UIViewController, UITableViewD
         titleLabel.text = (trigger.label?.isEmpty == false) ? trigger.label : trigger.prefix
 
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
-        cancelButton.setTitle("Cancel", for: .normal)
+        cancelButton.setTitle((currentLocalization ?? MobileScreenLocalization()).text("cancel", fallback: "Cancel"), for: .normal)
         cancelButton.accessibilityIdentifier = "native.composer.trigger.sheet.cancel"
         cancelButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -6969,12 +8106,17 @@ final class MobileComposerTriggerSheetController: UIViewController, UITableViewD
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
-        applyTheme(currentTheme)
+        applyTheme(currentTheme, localization: currentLocalization)
     }
 
     func applyTheme(_ theme: MobileScreenTheme?) {
+        applyTheme(theme, localization: currentLocalization)
+    }
+
+    func applyTheme(_ theme: MobileScreenTheme?, localization: MobileScreenLocalization?) {
         currentTheme = theme
-        let chrome = MobileFormChrome(theme: theme)
+        currentLocalization = localization
+        let chrome = MobileFormChrome(theme: theme, localization: currentLocalization)
         overrideUserInterfaceStyle = chrome.interfaceStyle
         if let canvas = chrome.canvas {
             view.backgroundColor = canvas
@@ -6982,13 +8124,14 @@ final class MobileComposerTriggerSheetController: UIViewController, UITableViewD
             view.backgroundColor = .systemBackground
         }
         titleLabel.textColor = chrome.textColor
+        cancelButton.setTitle(chrome.localization.text("cancel", fallback: "Cancel"), for: .normal)
         cancelButton.tintColor = chrome.accentColor ?? .systemBlue
         searchField.backgroundColor = chrome.surface
         searchField.textColor = chrome.textColor
         searchField.tintColor = chrome.accentColor
         searchField.layer.borderColor = chrome.border.resolvedColor(with: traitCollection).cgColor
         searchField.keyboardAppearance = MobileFormChrome.resolvedKeyboardAppearance(chrome, traits: traitCollection)
-        MobileFormChrome.setPlaceholder(searchField, text: "Search…", color: chrome.placeholderColor)
+        MobileFormChrome.setPlaceholder(searchField, text: chrome.localization.text("search", fallback: "Search…"), color: chrome.placeholderColor)
         tableView.separatorColor = chrome.divider
         tableView.reloadData()
     }

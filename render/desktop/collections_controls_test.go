@@ -3,7 +3,6 @@ package desktop
 import (
 	"fmt"
 	"image"
-	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -227,10 +226,6 @@ func gridWindow(t *testing.T, first string, size image.Point) (*gpuWindow, *scre
 	inline := func(work func() func()) { work()() }
 	noTimers := func(time.Duration, func()) func() bool { return func() bool { return true } }
 	screens := newScreens(app, t.TempDir(), inline, noTimers, nil, nil)
-	renderer := screensRenderer
-	renderer.Capabilities = maps.Clone(renderer.Capabilities)
-	renderer.Capabilities[nativeui.CapabilityGrid] = nativeui.SupportAvailable
-	screens.controller = nativeframe.NewController(renderer, app, screens, inline)
 	t.Cleanup(func() { _ = screens.controller.Shutdown() })
 	w, err := newGPUWindow(t.Context(), screens.view)
 	mustErr(t, err)
@@ -359,10 +354,6 @@ func TestGPUSectionedList(t *testing.T) {
 	inline := func(work func() func()) { work()() }
 	noTimers := func(time.Duration, func()) func() bool { return func() bool { return true } }
 	screens := newScreens(app, t.TempDir(), inline, noTimers, nil, nil)
-	renderer := screensRenderer
-	renderer.Capabilities = maps.Clone(renderer.Capabilities)
-	renderer.Capabilities[nativeui.CapabilitySectionedList] = nativeui.SupportAvailable
-	screens.controller = nativeframe.NewController(renderer, app, screens, inline)
 	t.Cleanup(func() { _ = screens.controller.Shutdown() })
 	w, err := newGPUWindow(t.Context(), screens.view)
 	mustErr(t, err)
@@ -474,10 +465,6 @@ func TestGPUScreensListReorderKeyboardAndAccessibility(t *testing.T) {
 	inline := func(work func() func()) { work()() }
 	noTimers := func(time.Duration, func()) func() bool { return func() bool { return true } }
 	screens := newScreens(app, t.TempDir(), inline, noTimers, nil, nil)
-	renderer := screensRenderer
-	renderer.Capabilities = maps.Clone(renderer.Capabilities)
-	renderer.Capabilities[nativeui.CapabilityListReorder] = nativeui.SupportAvailable
-	screens.controller = nativeframe.NewController(renderer, app, screens, inline)
 	t.Cleanup(func() { _ = screens.controller.Shutdown() })
 	w, err := newGPUWindow(t.Context(), screens.view)
 	mustErr(t, err)

@@ -82,7 +82,7 @@ build tag.
 `
 
 const (
-	inspectProfileNames = "uikit, android, webview, android-webview, minimal, appkit, win32, gtk, gpu, windows-gpu, linux-gpu-portal or all"
+	inspectProfileNames = "uikit, android, webview, android-webview, ios-webview, minimal, appkit, win32, gtk, gpu, macos-gpu, windows-gpu, linux-gpu-portal, tui or all"
 	InspectTag          = "gofastr_inspect"
 	nativeuiImportPath  = "github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -111,11 +111,11 @@ func InspectProfiles() []InspectProfile {
 	notifOps := []string{"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"}
 
 	uikit := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
-		"photos", "browser", "open-url", "contacts", "notifications", "notification-actions", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review"}, controls, viewCaps)...)
-	setSupport(uikit, "unavailable", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "system-handoff", "widgets")
+		"photos", "browser", "open-url", "contacts", "notifications", "notification-actions", "quick-actions", "spotlight", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review"}, controls, viewCaps)...)
+	setSupport(uikit, "unavailable", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "system-handoff", "widgets", "widget-actions")
 
 	android := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live",
-		"notifications", "repeating-notifications", "notification-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings", "screen-orientation"}, controls, viewCaps)...)
+		"notifications", "repeating-notifications", "notification-actions", "quick-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings", "screen-orientation"}, controls, viewCaps)...)
 	android[string(nativeui.CapabilityStatusBar)], android[string(nativeui.CapabilityVideo)] = "available", "available"
 	uikit[string(nativeui.CapabilitySpeechPolicy)], android[string(nativeui.CapabilitySpeechPolicy)] = "available", "available"
 	setSupport(android, "unavailable", "ar", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "nfc", "media-controls", "oauth-web-login", "passkeys", "push",
@@ -125,6 +125,21 @@ func InspectProfiles() []InspectProfile {
 	setSupport(webview, "fallback", "files", "share", "sheets")
 	setSupport(webview, "unavailable", "audio", "browser", "calendar", "camera", "clipboard", "contacts", "haptics", "iap", "notifications", "photos", "sharing")
 
+	// The trusted iOS bridge exposes a subset of UIKit services. Assume
+	// the default build without location, calendar or microphone opt-ins.
+	iosWebView := maps.Clone(webview)
+	iosWebViewOps := map[string][]string{
+		string(nativeui.CapabilityNetwork):       {network.Status},
+		string(nativeui.CapabilityDeviceInfo):    {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
+		string(nativeui.CapabilityContacts):      {"single-phone", "single-email", "single-postal", "session"},
+		string(nativeui.CapabilityNotifications): {"status", "schedule", "cancel"},
+		string(nativeui.CapabilityClipboard):     {sharing.ClipboardWrite},
+		string(nativeui.CapabilitySharing):       {sharing.ShareText, sharing.ShareFiles},
+		string(nativeui.CapabilityBrowser):       {"open"},
+	}
+	for c := range iosWebViewOps {
+		iosWebView[c] = "available"
+	}
 	androidWebView := maps.Clone(webview)
 	androidWebViewOps := map[string][]string{
 		string(nativeui.CapabilityNetwork):       {network.Status},
@@ -142,6 +157,8 @@ func InspectProfiles() []InspectProfile {
 	}
 	profiles := []InspectProfile{
 		{Name: "uikit", Renderer: "uikit", Caps: uikit, Operations: map[string][]string{
+			string(nativeui.CapabilityNavigation):    {"deferred-open", "replace", "reset-tabs"},
+			string(nativeui.CapabilityDrafts):        {"composer"},
 			string(nativeui.CapabilityAR):            {string(ar.Check)},
 			string(nativeui.CapabilityAudio):         {audio.SelectRoute},
 			string(nativeui.CapabilityClipboard):     clipAll[1:],
@@ -155,6 +172,7 @@ func InspectProfiles() []InspectProfile {
 			string(nativeui.CapabilityStoreReview):   {storereview.RequestReview},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
+			string(nativeui.CapabilityNavigation):        {"deferred-open", "replace"},
 			string(nativeui.CapabilityNotifications):     notifOps,
 			string(nativeui.CapabilityAudio):             {audio.ObserveRoute, audio.ObserveInterruptions, audio.SelectRoute},
 			string(nativeui.CapabilityCalendar):          {string(calendar.Edit)},
@@ -173,14 +191,16 @@ func InspectProfiles() []InspectProfile {
 		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
 		{Name: "android-webview", Renderer: "webview", Caps: androidWebView, Operations: androidWebViewOps},
+		{Name: "ios-webview", Renderer: "webview", Caps: iosWebView, Operations: iosWebViewOps},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},
 	}
-	for _, name := range []string{"appkit", "win32", "gtk", "gpu", "windows-gpu", "linux-gpu-portal"} {
+	for _, name := range []string{"appkit", "win32", "gtk", "gpu", "macos-gpu", "windows-gpu", "linux-gpu-portal", "tui"} {
 		renderer := name
-		if name == "windows-gpu" || name == "linux-gpu-portal" {
+		if name == "windows-gpu" || name == "linux-gpu-portal" || name == "macos-gpu" {
 			renderer = "gpu"
 		}
 		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
+		setSupport(caps, "available", controls...)
 		if renderer != "appkit" {
 			setSupport(caps, "available", "live")
 		}
@@ -189,8 +209,16 @@ func InspectProfiles() []InspectProfile {
 		}
 		profile := InspectProfile{Name: name, Renderer: renderer, Caps: caps}
 		switch {
+		case renderer == "tui":
+			delete(caps, string(nativeui.CapabilityGrid))
+		case name == "macos-gpu":
+			setSupport(caps, "available", "clipboard", "open-url")
+			profile.Operations = map[string][]string{
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
+				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
+			}
 		case renderer == "appkit":
-			setSupport(caps, "available", slices.Concat([]string{"files", "pdf-preview", "clipboard", "open-url", "sharing", "print", "secondary-windows"}, controls)...)
+			setSupport(caps, "available", "files", "pdf-preview", "clipboard", "open-url", "sharing", "print", "secondary-windows")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileBookmarkOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
 				string(nativeui.CapabilityClipboard): clipAll,
@@ -199,14 +227,14 @@ func InspectProfiles() []InspectProfile {
 				string(nativeui.CapabilityPrint):     {nativeui.PrintPDFOperation},
 			}
 		case renderer == "gtk":
-			setSupport(caps, "available", slices.Concat([]string{"clipboard", "open-url", "files", "secondary-windows"}, controls)...)
+			setSupport(caps, "available", "clipboard", "open-url", "files", "secondary-windows")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation},
 			}
 		case renderer == "win32" || name == "windows-gpu":
-			setSupport(caps, "available", slices.Concat([]string{"files", "secondary-windows", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "print", "text-to-speech", "network", "media-controls", "ocr"}, controls)...)
+			setSupport(caps, "available", "files", "secondary-windows", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "print", "text-to-speech", "network", "media-controls", "ocr")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityFiles):         {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation, nativeui.FileBookmarkOperation},
 				string(nativeui.CapabilityClipboard):     clipAll,
@@ -316,15 +344,22 @@ type inspectFailure struct {
 	Cause   string `json:"cause"`
 }
 
+type RealDeviceCheck struct {
+	Capability string `json:"capability"`
+	Status     string `json:"status"`
+	Reason     string `json:"reason"`
+}
+
 type InspectReport struct {
-	Package       string           `json:"package"`
-	Synthetic     string           `json:"synthetic"`
-	Redaction     string           `json:"redaction"`
-	RoutePatterns bool             `json:"routePatterns"`
-	Profiles      []InspectProfile `json:"profiles"`
-	Results       []inspectResult  `json:"results,omitempty"`
-	Failure       *inspectFailure  `json:"failure,omitempty"`
-	DryRun        bool             `json:"dryRun,omitempty"`
+	Package                 string            `json:"package"`
+	Synthetic               string            `json:"synthetic"`
+	Redaction               string            `json:"redaction"`
+	RoutePatterns           bool              `json:"routePatterns"`
+	Profiles                []InspectProfile  `json:"profiles"`
+	Results                 []inspectResult   `json:"results,omitempty"`
+	PendingRealDeviceChecks []RealDeviceCheck `json:"pendingRealDeviceChecks,omitempty"`
+	Failure                 *inspectFailure   `json:"failure,omitempty"`
+	DryRun                  bool              `json:"dryRun,omitempty"`
 }
 
 const (
@@ -414,6 +449,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	report.Results, report.Failure = results, failure
+	report.PendingRealDeviceChecks = pendingRealDeviceChecks(results)
 	if code := inspectPrint(report, *asJSON, stdout, stderr); code != 0 {
 		return code
 	}
@@ -857,10 +893,50 @@ func inspectPrint(report InspectReport, asJSON bool, stdout, stderr io.Writer) i
 		}
 		fmt.Fprintln(stdout)
 	}
+	inspectPrintPendingRealDevice(stdout, report.PendingRealDeviceChecks)
 	if report.Failure != nil {
 		fmt.Fprintf(stdout, "\nstopped: %s\n", report.Failure.describe())
 	}
 	return 0
+}
+
+func inspectPrintPendingRealDevice(out io.Writer, checks []RealDeviceCheck) {
+	if len(checks) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "\npending real-device checks (unit/simulator runs cannot verify):")
+	for _, check := range checks {
+		fmt.Fprintf(out, "  %s: %s (%s)\n", check.Capability, check.Status, check.Reason)
+	}
+}
+
+func pendingRealDeviceChecks(results []inspectResult) []RealDeviceCheck {
+	seen := map[nativeui.Capability]bool{}
+	for _, res := range results {
+		for _, s := range res.Screens {
+			if s.Capability != "" {
+				seen[nativeui.Capability(s.Capability)] = true
+			}
+			if s.Outline != nil {
+				for _, req := range s.Outline.Requires {
+					seen[nativeui.Capability(req.Capability)] = true
+				}
+			}
+		}
+	}
+	var out []RealDeviceCheck
+	for _, capName := range slices.Sorted(maps.Keys(seen)) {
+		spec, ok := nativeui.CapabilityInfo(capName)
+		if !ok || spec.Verification != nativeui.VerifyRealDevice {
+			continue
+		}
+		out = append(out, RealDeviceCheck{
+			Capability: string(spec.Capability),
+			Status:     "Pending real-device check",
+			Reason:     spec.RealDeviceReason,
+		})
+	}
+	return out
 }
 
 func inspectPrintOperations(out io.Writer, operations map[string][]string) {

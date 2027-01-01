@@ -262,3 +262,24 @@ test('a runtime that refuses viewport/v1 downgrades hello and sends no viewport'
   assert.ok(!fixture.commands.some(command => command.kind === 'viewport'), 'no viewport command without viewport/v1');
   fixture.depart();
 });
+
+test('viewport reads titlebar insets, encodes them in the cookie, and reacts to gofastr:titlebar', () => {
+  const { module } = loadModule();
+  const win = fakeWindow(1200, 800, 2, false);
+  win.__gofastr_titlebar = { height: 28, leading: 78, trailing: 0 };
+  assert.deepEqual(JSON.parse(JSON.stringify(module.read(win))),
+    { width: 1200, height: 800, orientation: 'landscape', sizeClass: 'expanded', deviceClass: 'desktop', scale: 2, titlebar: { height: 28, leading: 78 } });
+  const doc = {};
+  const timers = fakeTimers();
+  const changes = [];
+  const watcher = module.watch({ win, doc, delay: 150, schedule: timers.schedule, cancel: timers.cancel,
+    onChange: (next, previous) => changes.push([next, previous]) });
+  assert.match(doc.cookie, /^gfw_viewport=1200x800x2xdesktopx28x78x0; path=\//);
+  win.__gofastr_titlebar = { height: 0, leading: 0, trailing: 0 };
+  win.dispatchEvent({ type: 'gofastr:titlebar' });
+  timers.run();
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0][0].titlebar, undefined);
+  assert.match(doc.cookie, /^gfw_viewport=1200x800x2xdesktop; path=\//);
+  watcher.close();
+});

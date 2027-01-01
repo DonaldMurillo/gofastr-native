@@ -202,9 +202,9 @@ func TestViewBuilderModifiersSetFields(t *testing.T) {
 	}
 	drag := Box().Draggable("p", DragPreview("P", "#FF0000"), DragMultiTouchRemove(), DragSwirl(9),
 		DragBanners("Added", "Removed"), DragExcludeTarget("self"), DragSnapshotSource(),
-		DragHoldDelay(220), DragExtractFrom("bg-img")).Gestures.Draggable
+		DragHoldDelay(220), DragHandle("grip"), DragExtractFrom("bg-img")).Gestures.Draggable
 	want := DragSource{Payload: "p", PreviewLabel: "P", PreviewTintHex: "#FF0000", MultiTouchRemove: true,
-		SwirlMultiply: true, SwirlMax: 9, DropBanner: "Added", RemoveBanner: "Removed", ExcludeTargetID: "self", SnapshotSource: true, HoldDelayMs: 220, ExtractFromID: "bg-img"}
+		SwirlMultiply: true, SwirlMax: 9, DropBanner: "Added", RemoveBanner: "Removed", ExcludeTargetID: "self", SnapshotSource: true, HoldDelayMs: 220, HandleID: "grip", ExtractFromID: "bg-img"}
 	if *drag != want {
 		t.Fatalf("drag options: %+v", *drag)
 	}

@@ -4,6 +4,7 @@ package desktop
 import (
 	"context"
 
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr/framework"
 )
 
@@ -34,14 +35,18 @@ type View struct {
 	// update. While false, the window draws only when something changes.
 	// The native-control renderer (Host.NativeControls) ignores it.
 	Animate bool
+	// FullBleed extends the GPU window canvas into the title bar behind
+	// macOS window controls (traffic lights) with a transparent hidden
+	// title bar. Ignored on platforms without integrated title-bar chrome.
+	FullBleed bool
 	// resize, when set, hears the GPU window's width in logical pixels
 	// and the key of the focused control whenever the width changes. It
 	// reports whether the view is drawn differently at the new width, and
 	// the window then builds the view again.
 	resize func(width int, focus string) bool
-	// viewport, when set, hears the GPU window's logical size and display
-	// scale whenever either changes.
-	viewport func(width, height int, scale float64)
+	// viewport, when set, hears the GPU window's logical size, display
+	// scale and overlaid title-bar insets whenever any changes.
+	viewport func(width, height int, scale float64, titlebar nativeui.TitlebarInsets)
 	// visibility, when set, hears whether the GPU window is visible and not
 	// minimized whenever that state changes. It reports whether the view
 	// should be rebuilt.

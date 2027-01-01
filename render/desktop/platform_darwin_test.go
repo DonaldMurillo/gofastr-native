@@ -26,8 +26,10 @@ func axTestScene(t *testing.T, checked bool, selectedRow int) accSnapshot {
 		PushButton("save", Button{Label: "Save", Disabled: true, Press: func() {}}),
 	),
 		TextInput("title", Field{Label: "Title", Value: "draft", Change: func(string) {}}),
+		TextInput("password", Field{Label: "Password", Value: "secret", secure: true, Change: func(string) {}}),
 		TextInput("id", Field{Label: "ID", Value: "n-1", ReadOnly: true}),
 		Checkbox("pin", Toggle{Label: "Pin", Checked: checked, Change: func(bool) {}}),
+		Slider("gain", Range{Label: "Gain", Min: -12, Max: 12, Step: 3, Value: 0, Change: func(float64) {}}),
 		Status("ready"),
 		VirtualTable("table", Table{
 			Key: "rows", Columns: []Column{{Title: "Name"}}, Count: 3,
@@ -63,6 +65,7 @@ func TestAXRolesLabelsAndValues(t *testing.T) {
 	}{
 		{key: "new", row: -1, role: "AXButton", label: "New note", pressVerb: "invoke"},
 		{key: "title", row: -1, role: "AXTextField", label: "Title", kind: axStringValue, text: "draft", editable: true},
+		{key: "password", row: -1, role: "AXTextField", sub: "AXSecureTextField", label: "Password", kind: axNoValue},
 		{key: "id", row: -1, role: "AXTextField", label: "ID", kind: axStringValue, text: "n-1"},
 		{key: "pin", row: -1, role: "AXCheckBox", label: "Pin", kind: axBoolValue, number: 1, pressVerb: "toggle"},
 		{key: "table", row: -1, role: "AXTable", label: "Name"},
@@ -73,7 +76,7 @@ func TestAXRolesLabelsAndValues(t *testing.T) {
 		if got := axRole(e.Role); got != c.role {
 			t.Errorf("%s/%d role = %s, want %s", c.key, c.row, got, c.role)
 		}
-		if got := axSubrole(e.Role); got != c.sub {
+		if got := axSubrole(e); got != c.sub {
 			t.Errorf("%s/%d subrole = %q, want %q", c.key, c.row, got, c.sub)
 		}
 		if got := axLabel(e); got != c.label {
@@ -103,6 +106,14 @@ func TestAXRolesLabelsAndValues(t *testing.T) {
 	}
 }
 
+func TestAXProgressValue(t *testing.T) {
+	e := accElement{Role: accProgressRole, Enabled: true, ReadOnly: true, RangeValue: 3, Max: 8}
+	kind, _, value := axValue(e)
+	if axRole(e.Role) != "AXProgressIndicator" || kind != axNumberValue || value != 3 || axEditable(e) {
+		t.Fatal("expected read-only progress indicator with numeric value")
+	}
+}
+
 func TestAXPreviewImageRole(t *testing.T) {
 	if role := axRole(previewImageElement(t).Role); role != "AXImage" {
 		t.Fatalf("AX preview role = %s", role)
@@ -121,6 +132,8 @@ func TestAXRefusesWhatTheSceneWouldNotKeep(t *testing.T) {
 		handled bool
 	}{
 		{editable, "setAccessibilityValue:", true, true},
+		{accElement{Role: accSliderRole, Value: "3"}, "accessibilityPerformIncrement", false, true},
+		{accElement{Role: accProgressRole, Enabled: true}, "accessibilityPerformDecrement", false, true},
 		{readOnly, "setAccessibilityValue:", false, true},
 		{readOnly, "setAccessibilityFocused:", true, true},
 		{disabled, "accessibilityPerformPress", false, true},
@@ -236,6 +249,7 @@ func TestAXElementObjects(t *testing.T) {
 		SetText:  func(key, value string) { log = append(log, "set:"+key+"="+value) },
 		Select:   func(key string, row int) { log = append(log, fmt.Sprintf("select:%s/%d", key, row)) },
 		SetFocus: func(key string) { log = append(log, "focus:"+key) },
+		SetRange: func(key string, v float64) { log = append(log, fmt.Sprintf("range:%s=%g", key, v)) },
 	})
 	mustErr(t, err)
 	defer p.Close()
@@ -298,9 +312,13 @@ func TestAXElementObjects(t *testing.T) {
 	id.Send(selAXSetValue, axString("rewritten"))
 	title.Send(selAXSetFocused, true)
 	node("table", 2).Send(selAXSetSelected, true)
+	gain := node("gain", -1)
+	for _, sel := range []objc.SEL{selAXIncrement, selAXDecrement} {
+		mustErrIf(t, !objc.Send[bool](gain, selAXSelectorAllowed, sel) || !objc.Send[bool](gain, sel), "slider action refused")
+	}
 	mustErrIf(t, len(log) != 0, "actions ran before the drain: %v", log)
 	p.Drain()
-	want := []string{"toggle:pin", "set:title=typed", "focus:title", "select:table/2"}
+	want := []string{"toggle:pin", "set:title=typed", "focus:title", "select:table/2", "range:gain=3", "range:gain=-3"}
 	mustErrIf(t, fmt.Sprint(log) != fmt.Sprint(want), "drained %v, want %v", log, want)
 	// A republish keeps objects whose element stays and retires the rest.
 	var s scene
@@ -525,5 +543,14 @@ func TestClipboardCommandsUseUTF8(t *testing.T) {
 	env := clipboardEnv()
 	if last := env[len(env)-1]; last != "LANG=en_US.UTF-8" {
 		t.Fatalf("last variable %q: pbcopy and pbpaste would not use UTF-8", last)
+	}
+}
+
+func TestDarwinTitlebarNilWindowSafe(t *testing.T) {
+	if got := applyDarwinTitlebarOnWindow(0, true); got != (nativeui.TitlebarInsets{}) {
+		t.Fatalf("nil window insets = %+v", got)
+	}
+	if got := darwinTitlebarInsetsOnWindow(0, true); got != (nativeui.TitlebarInsets{}) {
+		t.Fatalf("nil window query = %+v", got)
 	}
 }

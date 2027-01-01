@@ -1548,6 +1548,15 @@ expect((try? GofastrBlockEditorDocument.decode("{\"id\":\"doc-1\",\"pictureSessi
 
 expect(GofastrBlockPictureRules.fit(width: 4000, height: 3000, within: 2048) == (2048, 1536), "fit within")
 expect(GofastrBlockPictureRules.fit(width: 10, height: 20, within: 2048) == (10, 20), "small pictures keep their size")
+func fitted(_ width: CGFloat, _ height: CGFloat, scale: CGFloat? = nil) -> (CGFloat, CGFloat) {
+    let size = GofastrBlockPictureRules.fitted(CGSize(width: width, height: height), in: CGSize(width: 350, height: 600), displayScale: scale)
+    return (size.width, size.height)
+}
+expect(fitted(100, 2000, scale: 3) == (30, 600), "the height cap scales both edges")
+expect(fitted(60, 120, scale: 3) == (20, 40), "inline pixels need no enlargement")
+expect(fitted(60, 120) == (300, 600), "the viewer can enlarge a small picture")
+expect(fitted(2000, 1000) == (350, 175), "the width cap scales both edges")
+expect(fitted(0, 0) == (0, 0), "no fit without a picture")
 expect(GofastrBlockPictureRules.name("IMG 0042.HEIC") == "IMG 0042.jpg" && GofastrBlockPictureRules.name("../") == "picture.jpg"
     && GofastrBlockPictureRules.name("a/b:c.png") == "a b c.jpg" && GofastrBlockPictureRules.name(nil) == "picture.jpg", "picture name")
 expect(GofastrBlockPictureRules.uploaded("{\"ok\":true,\"address\":\"/f/1.jpg\",\"alt\":\"A\"}").map { $0.address + $0.alt } == "/f/1.jpgA", "upload answer")
@@ -1609,6 +1618,14 @@ func check(_ ok: Bool, _ message: String) {
 
 struct SavedText { let session, revision, title, markdown: String }
 
+final class EditorPage: UIViewController {
+    var disappearances = 0
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        disappearances += 1
+    }
+}
+
 final class EditorDriver {
     let window: UIWindow
     let views = MobileComponentViews(compact: false)
@@ -1648,7 +1665,7 @@ final class EditorDriver {
             cancel: { _ in }
         )
         MobileComponentExtensions.install([GofastrBlockEditorComponent.self])
-        let controller = UIViewController()
+        let controller = EditorPage()
         window.rootViewController = controller
         window.makeKeyAndVisible()
         views.frame = controller.view.bounds
@@ -1817,9 +1834,11 @@ func runChecks(_ e: EditorDriver) {
         }
     }
     let wide = png(400, 200)
+    let thin = png(12, 1800)
     GofastrBlockEditorComponent.bridge?.loadPicture = { _, _, address in
         locked { asked.append(address) }
         if address == "/files/a.png" { return (wide, false) }
+        if address == "/files/thin.png" { return (thin, false) }
         return (nil, address != "/files/down.png")
     }
     GofastrBlockEditorComponent.bridge?.uploadPicture = { _, _, name, data in
@@ -1850,7 +1869,11 @@ func runChecks(_ e: EditorDriver) {
     check(labels() == ["Picture: First [one]", "Picture: Down", "Picture: Elsewhere"], "alt text without a session, got \(labels())")
     check(locked { asked.isEmpty }, "nothing is loaded without a session")
     check(e.texts == ["Text"], "pictures and tables are not text blocks, got \(e.texts)")
-    check(shown("gofastr.blockeditor.picture.replace").isEmpty, "no replace without an uploader")
+    func commands() -> [UIButton] { shown("gofastr.blockeditor.picture.actions").compactMap { $0 as? UIButton } }
+    func command(_ id: String) -> UIAction? {
+        commands().first?.menu?.children.compactMap { $0 as? UIAction }.first { $0.identifier.rawValue == "gofastr.blockeditor.picture." + id }
+    }
+    check(command("alt") != nil && command("replace") == nil, "no replace without an uploader")
     // Without an uploader a picture on the clipboard is not offered for pasting.
     UIPasteboard.general.image = UIImage(data: png(3000, 1500))
     e.focus(0, cursor: 0)
@@ -1869,6 +1892,13 @@ func runChecks(_ e: EditorDriver) {
     check(locked { asked.sorted() } == ["/files/a.png", "/files/down.png", "https://other.example/x.png"], "asked Go for \(locked { asked })")
     check(pictures()[0].accessibilityTraits.contains(.button) && !pictures()[2].accessibilityTraits.contains(.button), "only a loaded picture opens")
     let first = pictures()[0]
+    if let actions = commands().first {
+        let place = actions.convert(actions.bounds, to: first)
+        check(actions.showsMenuAsPrimaryAction && actions.accessibilityLabel == "Picture actions" && actions.accessibilityValue == "First [one]", "a menu for this picture")
+        check(place.width >= 44 && place.height >= 44 && first.bounds.contains(CGPoint(x: place.midX, y: place.midY)), "menu anchored on its picture: \(place) in \(first.bounds)")
+        check(command("replace")?.title == "Replace picture" && command("alt")?.title == "Edit alt text", "the uploader enables Replace")
+        check(command("up")?.attributes.contains(.disabled) == true && command("down")?.attributes.contains(.disabled) == false && command("delete")?.attributes.contains(.destructive) == true, "menu actions respect position and deletion")
+    } else { check(false, "the picture needs a menu") }
     e.show(source + "\n\nAdded elsewhere.", revision: "v2", id: "pics", extra: extra)
     e.settle(0.3)
     check(pictures().first === first && locked { asked.count } == 3, "a refresh must not reload pictures, asked \(locked { asked })")
@@ -1878,13 +1908,14 @@ func runChecks(_ e: EditorDriver) {
 
     // A tap opens the picture large, with a way to zoom and to close.
     (first as? UIControl)?.sendActions(for: .touchUpInside)
-    let page = e.window.rootViewController!
+    let page = e.window.rootViewController as! EditorPage
     e.wait("the picture must open") { page.presentedViewController?.viewIfLoaded?.window != nil && page.transitionCoordinator == nil }
     let viewer = page.presentedViewController
+    check(page.disappearances == 0 && first.window != nil, "the host disposes the editor if the viewer makes it disappear")
     let large = viewer.map { e.all($0.view) } ?? []
     check(large.contains { $0.accessibilityIdentifier == "gofastr.blockeditor.viewer.picture" && $0.accessibilityLabel == "First [one]" }, "the large picture has the alt text")
     check(large.contains { $0.accessibilityLabel == "Zoom in" } && large.contains { $0.accessibilityLabel == "Close picture" }, "zoom and close buttons")
-    viewer?.dismiss(animated: false)
+    (large.first { $0.accessibilityLabel == "Close picture" } as? UIControl)?.sendActions(for: .touchUpInside)
     e.wait("the picture must close") { page.presentedViewController == nil }
 
     // Table cells are edited in place, and Next after the last cell adds a row.
@@ -2037,11 +2068,144 @@ func runChecks(_ e: EditorDriver) {
     check(pictures().count == 3, "the unfinished picture is gone, got \(labels())")
     // A read-only document shows pictures and tables without ways to change them.
     check(cell(1, 0)?.isUserInteractionEnabled == false && cell(1, 0)?.text == "1 | one", "read-only cells")
-    check(shown("gofastr.blockeditor.picture.alt").isEmpty && shown("gofastr.blockeditor.picture.delete").isEmpty, "read-only pictures have no edit buttons")
+    check(commands().isEmpty, "read-only pictures have no edit menu")
+
+    e.open("commands", "![Thin](/files/thin.png)\n\n![Wide](/files/a.png)", extra: extra)
+    e.wait("both pictures must load") { labels() == ["Thin", "Wide"] }
+    e.window.layoutIfNeeded()
+    if let thin = pictures().first, let menu = commands().first, let owner = thin.superview {
+        let button = menu.convert(menu.bounds, to: owner)
+        let center = CGPoint(x: thin.frame.midX, y: thin.frame.midY)
+        check(!button.intersects(thin.frame) && owner.hitTest(center, with: nil) === thin, "a narrow image must retain its own tap target")
+    } else { check(false, "a narrow picture needs its menu") }
+    func perform(_ name: String) {
+        guard let action = command(name) else { return check(false, "missing action \(name)") }
+        let sender = UIControl()
+        sender.addAction(action, for: .touchUpInside)
+        sender.sendActions(for: .touchUpInside)
+    }
+    perform("down")
+    check(labels() == ["Wide", "Thin"] && command("up")?.attributes.contains(.disabled) == true, "Move picture down must move only the selected row")
+    perform("delete")
+    check(labels() == ["Thin"] && command("down")?.attributes.contains(.disabled) == true, "Delete must apply to the new first row")
+    _ = e.title.delegate?.textView?(e.title, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementText: "\n")
+    check(command("up")?.attributes.contains(.disabled) == false, "inserting text above updates movement options")
     print("PASS: block editor pictures and tables")
 }
 `
 	runBlockEditorCatalyst(t, program, "PASS: block editor pictures and tables")
+}
+
+func TestUIKitEditorPictureViewer(t *testing.T) {
+	t.Parallel()
+	const program = `
+func runChecks(_ e: EditorDriver) {
+    let page = e.window.rootViewController as! EditorPage
+    let gate = DispatchSemaphore(value: 0)
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    let tall = UIGraphicsImageRenderer(size: CGSize(width: 256, height: 1536), format: format).pngData { context in
+        UIColor.systemOrange.setFill()
+        context.fill(CGRect(x: 0, y: 0, width: 256, height: 1536))
+    }
+    GofastrBlockEditorComponent.bridge?.loadPicture = { session, _, _ in
+        if session == "blp-new" { gate.wait() }
+        if session == "blp-denied" { return (nil, true) }
+        return (tall, false)
+    }
+    func show(_ revision: Int, _ session: String, _ markdown: String = "![Tall](a.png)", editing: Bool = false) {
+        e.show(markdown, revision: "r\(revision)", id: "tall", extra: ["pictureSession": session, "readOnly": !editing])
+    }
+    func picture() -> UIControl? {
+        e.identified("gofastr.blockeditor.picture").first { $0.accessibilityIdentifier == "gofastr.blockeditor.picture" } as? UIControl
+    }
+    func open() {
+        e.wait("the picture must load") { picture()?.accessibilityTraits.contains(.button) == true }
+        picture()?.sendActions(for: .touchUpInside)
+    }
+    func large() -> UIImageView? {
+        guard let viewer = page.presentedViewController else { return nil }
+        return e.all(viewer.view).first { $0.accessibilityIdentifier == "gofastr.blockeditor.viewer.picture" } as? UIImageView
+    }
+    show(1, "blp-first")
+    open()
+    e.wait("the viewer must appear") { large()?.window != nil && page.transitionCoordinator == nil }
+    guard let viewer = page.presentedViewController, let image = large(), let scroll = image.superview as? UIScrollView,
+          let first = picture() else { return check(false, "missing viewer or inline image") }
+    let inline = first.bounds.size
+    let fit = image.frame
+    check(inline.height <= 0.8 * e.window.bounds.height + 1 && abs(inline.width * 6 - inline.height) < 2, "tall inline picture fits: \(inline)")
+    check(abs(fit.height - scroll.bounds.height) < 1 && abs(fit.width * 6 - fit.height) < 2 && abs(fit.midX - scroll.bounds.midX) < 1, "tall viewer fits: \(fit) in \(scroll.bounds)")
+    func zoomButton(_ name: String) -> UIControl? {
+        e.all(viewer.view).first { $0.accessibilityIdentifier == "gofastr.blockeditor.viewer.zoom_" + name } as? UIControl
+    }
+    check(zoomButton("out")?.isEnabled == false, "the fitted image is the minimum zoom")
+    zoomButton("in")?.sendActions(for: .touchUpInside)
+    e.wait("the zoom button enlarges the image") { abs(scroll.zoomScale - 1.5) < 0.001 && !scroll.isZooming }
+    zoomButton("out")?.sendActions(for: .touchUpInside)
+    e.wait("zooming back restores the fit") { scroll.zoomScale == 1 && !scroll.isZooming && image.frame == fit }
+    scroll.setZoomScale(3, animated: false)
+    scroll.contentOffset.y = scroll.bounds.height / 2
+    let zoomed = image.frame
+    let offset = scroll.contentOffset
+    check(abs(zoomed.height - 3 * fit.height) < 1 && abs(zoomed.midX - scroll.bounds.midX) < 1, "zoom the image alone: \(zoomed)")
+    for revision in 2...5 {
+        let above = revision == 5 ? "![Duplicate](a.png)" : "Text \(revision)"
+        show(revision, "blp-first", above + "\n\n![Tall](a.png)", editing: revision >= 4)
+        viewer.view.setNeedsLayout()
+        viewer.view.layoutIfNeeded()
+        e.settle()
+        check(picture()?.bounds.size == inline, "inline size changed on refresh \(revision)")
+        check(page.presentedViewController === viewer && image.accessibilityLabel == "Tall" && image.frame == zoomed && scroll.contentOffset == offset, "refresh \(revision) reset the viewer")
+    }
+    show(6, "blp-new", "![New description](a.png)")
+    e.settle()
+    check(page.presentedViewController === viewer && image.image == nil && picture()?.bounds.size == inline, "renewal must clear pixels but keep the layout")
+    gate.signal()
+    e.wait("the new session must load the picture") { image.image != nil }
+    check(image.accessibilityLabel == "New description" && image.frame == zoomed && scroll.contentOffset == offset, "renewal lost the description, zoom or pan")
+    viewer.additionalSafeAreaInsets.bottom = 80
+    viewer.view.layoutIfNeeded()
+    check(scroll.bounds.height < fit.height && scroll.zoomScale == 3 && abs(image.frame.height - 3 * scroll.bounds.height) < 1, "resizing must refit at the current zoom")
+    viewer.additionalSafeAreaInsets.bottom = 0
+    viewer.view.layoutIfNeeded()
+    scroll.setZoomScale(1, animated: false)
+    check(image.frame == fit, "returning to fit changed its size to \(image.frame)")
+    show(7, "blp-denied")
+    e.wait("a denied reload closes the viewer") { page.presentedViewController == nil }
+    check(image.image == nil, "denied pixels must be gone")
+    show(8, "blp-first", "Text\n\n![Tall](a.png)", editing: true)
+    e.focus(0, cursor: 2)
+    open()
+    e.wait("the editable picture must open") { large()?.window != nil && page.transitionCoordinator == nil }
+    check(e.focused == nil, "the keyboard must leave the viewer clear")
+    show(9, "blp-first", "Removed", editing: true)
+    e.wait("a removed picture closes the viewer") { page.presentedViewController == nil }
+    show(10, "blp-first")
+    open()
+    e.wait("the picture must reopen") { large()?.window != nil && page.transitionCoordinator == nil }
+    let oldImage = large()
+    e.show("![Tall](a.png)", id: "another", extra: ["pictureSession": "blp-first"])
+    e.wait("a different document closes the viewer even with the same address") { page.presentedViewController == nil }
+    check(oldImage?.image == nil, "the previous document must release the pixels")
+    open()
+    e.wait("the next viewer must appear") { large()?.window != nil && page.transitionCoordinator == nil }
+    let withdrawn = large()
+    e.show("![Tall](a.png)", id: "another")
+    e.wait("losing the picture session must close the viewer") { page.presentedViewController == nil }
+    check(withdrawn?.image == nil, "a withdrawn session must release the pixels")
+    e.show("![Tall](a.png)", id: "another", extra: ["pictureSession": "blp-first"])
+    open()
+    let appearing = large()
+    check(appearing?.image != nil, "the viewer was presenting")
+    e.views.dispose()
+    check(appearing?.image == nil, "disposal must clear the image even during presentation")
+    e.wait("disposal must finish dismissing the viewer") { page.presentedViewController == nil }
+    check(page.disappearances == 0, "presentation must not tear down the host")
+    print("PASS: block editor picture viewer")
+}
+`
+	runBlockEditorCatalyst(t, program, "PASS: block editor picture viewer")
 }
 
 func TestUIKitEditorKeepsTypingAcrossRevisions(t *testing.T) {
@@ -2564,4 +2728,72 @@ func runChecks(_ e: EditorDriver) {
 }
 `
 	runBlockEditorCatalyst(t, program, "PASS: block editor saves by itself")
+}
+
+func TestUIKitEditorHideSaveAndFlush(t *testing.T) {
+	t.Parallel()
+	const program = `
+func runChecks(_ e: EditorDriver) {
+    let embedded: [String: Any] = ["autoSave": false, "hideSaveButton": true]
+    e.open("embedded", "", extra: embedded)
+    let saveBtn = e.identified("gofastr.blockeditor.save").first
+    check(saveBtn?.isHidden == true, "inline save button must stay hidden")
+
+    var cleanFlush: Bool?
+    e.views.flush { cleanFlush = $0 }
+    e.wait("clean flush completes") { cleanFlush != nil }
+    check(cleanFlush == true && e.saves.isEmpty, "clean flush must not trigger save")
+
+    e.title.text = "Ship loading screen"
+    e.title.delegate?.textViewDidChange?(e.title)
+    e.type("Cover tab restore", in: 0)
+    e.answer(with: "{\"ok\":true,\"revision\":\"v2\"}")
+    var dirtyFlush: Bool?
+    e.views.flush { dirtyFlush = $0 }
+    e.wait("dirty flush saves") { dirtyFlush != nil }
+    check(dirtyFlush == true && e.saves.count == 1, "dirty flush must save once, got \(e.saves.count)")
+    check(e.saves[0].title == "Ship loading screen" && e.saves[0].markdown == "Cover tab restore", "saved \(e.saves[0])")
+
+    // Typing during an in-flight save must be flushed before completion resolves.
+    let gate = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var replies = ["{\"ok\":true,\"revision\":\"v3\"}", "{\"ok\":true,\"revision\":\"v4\"}"]
+    var chainedSaves: [String] = []
+    let prevBridge = GofastrBlockEditorComponent.bridge
+    GofastrBlockEditorComponent.bridge = IOSBlockEditorBridge(
+        save: { _, rev, _, md in
+            if rev == "v2" { gate.wait() }
+            lock.lock()
+            chainedSaves.append(md)
+            let reply = replies.isEmpty ? "{\"ok\":true}" : replies.removeFirst()
+            lock.unlock()
+            return reply
+        },
+        leave: { _, _, _, _ in "{\"ok\":true}" },
+        cancel: { _ in }
+    )
+    e.type("!", in: 0)
+    var chainedFlush: Bool?
+    e.views.flush { chainedFlush = $0 }
+    e.settle(0.05)
+    e.type("?", in: 0)
+    gate.signal()
+    e.wait("chained flush finishes after latest text") { chainedFlush != nil }
+    lock.lock()
+    let latestChained = chainedSaves.last
+    lock.unlock()
+    check(chainedFlush == true && latestChained == "Cover tab restore!?", "got \(String(describing: latestChained))")
+
+    // Failed flush must return false.
+    GofastrBlockEditorComponent.bridge = prevBridge
+    e.answer(with: "{\"ok\":false}")
+    e.type("x", in: 0)
+    var failedFlush: Bool?
+    e.views.flush { failedFlush = $0 }
+    e.wait("failed flush completes") { failedFlush != nil }
+    check(failedFlush == false, "failed flush must report false")
+    print("PASS: block editor hideSaveButton and flush")
+}
+`
+	runBlockEditorCatalyst(t, program, "PASS: block editor hideSaveButton and flush")
 }

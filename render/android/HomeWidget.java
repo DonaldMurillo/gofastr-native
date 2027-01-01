@@ -68,18 +68,24 @@ public final class HomeWidget extends AppWidgetProvider {
             try {
                 if (!available(app)) result = JSON.object("status", "unsupported");
                 else {
-                    String action = operation.getString("operation");
-                    JSONObject snapshot = operation.optJSONObject(SNAPSHOT);
-                    if ("publish".equals(action)) {
-                        validate(snapshot);
-                        write(app, snapshot);
-                    } else if ("clear".equals(action) || "status".equals(action)) {
-                        if (operation.has(SNAPSHOT) && !operation.isNull(SNAPSHOT)) throw new IllegalArgumentException("Only publishing accepts widget content");
-                        if ("clear".equals(action)) write(app, null);
-                    } else throw new IllegalArgumentException("Unknown widget operation");
-                    boolean published = read(store(app).getString(SNAPSHOT, null)) != null;
-                    if (!"status".equals(action)) updateAll(app);
-                    result = JSON.object("status", "completed", "widget", JSON.object("published", published));
+                    String kind = optionalString(operation, "kind");
+                    if (!kind.isEmpty()) {
+                        if (!validToken(kind)) throw new IllegalArgumentException("Invalid widget kind");
+                        result = JSON.object("status", "unsupported");
+                    } else {
+                        String action = operation.getString("operation");
+                        JSONObject snapshot = operation.optJSONObject(SNAPSHOT);
+                        if ("publish".equals(action)) {
+                            validate(snapshot);
+                            write(app, snapshot);
+                        } else if ("clear".equals(action) || "status".equals(action)) {
+                            if (operation.has(SNAPSHOT) && !operation.isNull(SNAPSHOT)) throw new IllegalArgumentException("Only publishing accepts widget content");
+                            if ("clear".equals(action)) write(app, null);
+                        } else throw new IllegalArgumentException("Unknown widget operation");
+                        boolean published = read(store(app).getString(SNAPSHOT, null)) != null;
+                        if (!"status".equals(action)) updateAll(app);
+                        result = JSON.object("status", "completed", "widget", JSON.object("published", published));
+                    }
                 }
             } catch (Exception failure) {
                 // Do not echo widget content or storage paths into service errors.

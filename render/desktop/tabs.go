@@ -6,9 +6,10 @@ import "image"
 // Selected is the active tab; the TabStrip child renders below the strip.
 // Arrow keys, Home/End and clicks report the new index through Change.
 type Tabs struct {
-	Labels   []string
-	Selected int
-	Change   func(index int)
+	Labels       []string
+	Selected     int
+	Change       func(index int)
+	LeadingInset int
 }
 
 // TabStrip lays out a row of tabs above content. The strip is retained by
@@ -26,7 +27,11 @@ func tabsHeader(item placedNode) image.Rectangle {
 
 func tabSegment(item placedNode, i int) image.Rectangle {
 	header := tabsHeader(item)
-	count := max(1, len(item.node.value.(Tabs).Labels))
-	return image.Rect(header.Min.X+header.Dx()*i/count, header.Min.Y,
-		header.Min.X+header.Dx()*(i+1)/count, header.Max.Y)
+	tabs := item.node.value.(Tabs)
+	inset := min(max(0, tabs.LeadingInset), max(0, header.Dx()-1))
+	start := header.Min.X + inset
+	width := header.Dx() - inset
+	count := max(1, len(tabs.Labels))
+	return image.Rect(start+width*i/count, header.Min.Y,
+		start+width*(i+1)/count, header.Max.Y)
 }

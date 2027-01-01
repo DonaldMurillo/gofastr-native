@@ -217,7 +217,8 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	result := Response{Version: 1}
 	var err error
 	ownerLost := false
-	if outcome.Status == EffectCompleted && definition.acquires() || reopenGrantEnded {
+	if invokeContinuation {
+		record.recordCommit(definition.Commit, outcome.Status)
 		runtime.runMutation(session, definition.Commit, func() {
 			result, ownerLost, err = runtime.continueFile(ctx, pending, routeName, screen, values, outcome)
 		})
@@ -547,7 +548,7 @@ func (runtime *Runtime) continueFile(ctx context.Context, pending *runtimeFiles,
 	if outcome.Status != EffectCompleted && (effects.Saved != nil || effects.ClearDraft) {
 		return empty, false, errors.New("nativeui: an unsuccessful file task cannot commit editor state")
 	}
-	result, err := runtime.app.result(ctx, route, effects, screen.Form, false)
+	result, err := runtime.app.commandResult(ctx, route, effects, screen.Form, false)
 	return result, false, err
 }
 

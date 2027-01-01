@@ -160,3 +160,50 @@ func TestSnapshotActionsValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestWidgetKindAccessoryAndActionStyle(t *testing.T) {
+	p := 0.75
+	req := Request{
+		Operation: Publish,
+		Kind:      "tasks",
+		Snapshot: &Snapshot{
+			Title: "Tasks",
+			Route: "/tasks",
+			Actions: []Action{
+				{ID: "add", Label: "New", Route: "/tasks/new", Icon: "add", Style: "primary"},
+				{ID: "clear", Label: "Clear", Route: "/tasks/clear", Icon: "check", Style: "destructive"},
+			},
+			Accessory: &Accessory{Inline: "3 due", Label: "Tasks", Value: "3", Progress: &p, Icon: "check"},
+		},
+	}
+	if err := req.Validate(); err != nil {
+		t.Fatalf("valid extended widget rejected: %v", err)
+	}
+	if err := req.Accept(State{Published: true, Kind: "tasks"}); err != nil {
+		t.Fatalf("valid kind state rejected: %v", err)
+	}
+	if err := req.Accept(State{Published: true}); err == nil {
+		t.Fatal("accepted missing kind state for named widget slot")
+	}
+	if err := req.Accept(State{Published: true, Kind: "other"}); err == nil {
+		t.Fatal("accepted mismatched kind state")
+	}
+	if err := (Request{Operation: Publish, Snapshot: req.Snapshot}).Accept(State{Published: true, Kind: "tasks"}); err == nil {
+		t.Fatal("accepted named kind state for default widget slot")
+	}
+	tooHigh := 1.2
+	neg := -0.1
+	for name, bad := range map[string]Request{
+		"bad kind":        {Operation: Status, Kind: "bad/kind"},
+		"bad action icon": {Operation: Publish, Snapshot: &Snapshot{Title: "T", Route: "/", Actions: []Action{{ID: "a", Label: "A", Route: "/", Icon: "nope"}}}},
+		"bad style":       {Operation: Publish, Snapshot: &Snapshot{Title: "T", Route: "/", Actions: []Action{{ID: "a", Label: "A", Route: "/", Style: "ghost"}}}},
+		"empty accessory": {Operation: Publish, Snapshot: &Snapshot{Title: "T", Route: "/", Accessory: &Accessory{}}},
+		"bad acc icon":    {Operation: Publish, Snapshot: &Snapshot{Title: "T", Route: "/", Accessory: &Accessory{Icon: "nope"}}},
+		"high progress":   {Operation: Publish, Snapshot: &Snapshot{Title: "T", Route: "/", Accessory: &Accessory{Progress: &tooHigh}}},
+		"neg progress":    {Operation: Publish, Snapshot: &Snapshot{Title: "T", Route: "/", Accessory: &Accessory{Progress: &neg}}},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Fatalf("%s: accepted invalid request", name)
+		}
+	}
+}

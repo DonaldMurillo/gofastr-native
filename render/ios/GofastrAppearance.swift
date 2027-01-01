@@ -45,6 +45,7 @@ final class MobileDisclosureGroup: UIStackView {
     private let button = UIButton(type: .system)
     private let heading: String
     private(set) var expanded = false
+    private var localization = MobileScreenLocalization()
     var layoutChanged: (() -> Void)?
 
     init(_ title: String, identifier: String) {
@@ -73,6 +74,12 @@ final class MobileDisclosureGroup: UIStackView {
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    func applyLocalization(_ localization: MobileScreenLocalization) {
+        guard self.localization != localization else { return }
+        self.localization = localization
+        update()
+    }
+
     func setExpanded(_ expanded: Bool) {
         self.expanded = expanded
         content.isHidden = !expanded
@@ -94,6 +101,8 @@ final class MobileDisclosureGroup: UIStackView {
         button.titleLabel?.numberOfLines = 0
         button.accessibilityLabel = heading
         button.accessibilityValue = expanded ? "Expanded" : "Collapsed"
-        button.accessibilityHint = expanded ? "Hide details" : "Show details"
+        button.accessibilityHint = expanded
+            ? localization.text("hide_details", fallback: "Hide details")
+            : localization.text("show_details", fallback: "Show details")
     }
 }

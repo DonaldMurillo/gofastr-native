@@ -88,7 +88,10 @@ func assertComponentFailure(t *testing.T, err error, key string) {
 func TestComponentWireAndRenderedCollectionValues(t *testing.T) {
 	app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		screen := componentList()
-		screen.Tabs = []nativeui.Tab{{ID: "notes", Label: "Notes", Route: "/items", Icon: "notes"}, {ID: "settings", Label: "Settings", Route: "/settings", Icon: "settings"}}
+		screen.Tabs = []nativeui.Tab{
+			{ID: "notes", Label: "Notes", Route: "/items", Icon: "notes", HideBarOnPush: true},
+			{ID: "settings", Label: "Settings", Route: "/settings", Icon: "settings"},
+		}
 		screen.ActiveTab = "notes"
 		return screen, nil
 	}, func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil }, nil)
@@ -104,6 +107,9 @@ func TestComponentWireAndRenderedCollectionValues(t *testing.T) {
 	var response nativeui.Response
 	if err := json.Unmarshal([]byte(encoded), &response); err != nil {
 		t.Fatal(err)
+	}
+	if tabs := response.Screen.Tabs; len(tabs) != 2 || !tabs[0].HideBarOnPush || tabs[1].HideBarOnPush || strings.Count(encoded, `"hideBarOnPush"`) != 1 {
+		t.Fatalf("tab bar visibility must be opt-in: %s", encoded)
 	}
 	if !maps.Equal(response.Screen.Values, map[string]string{"search": "Go", "tag": "home", "page": "", "selected": `["a"]`}) {
 		t.Fatalf("incomplete render values: %v", response.Screen.Values)

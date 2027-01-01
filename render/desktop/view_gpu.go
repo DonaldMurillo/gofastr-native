@@ -261,17 +261,19 @@ func (w *gpuWindow) viewWheel(hit placedNode, point image.Point, dx, dy float64)
 	return false
 }
 
-// viewPress starts a press on a view node.
-func (w *gpuWindow) viewPress(item placedNode, point image.Point) {
+// viewPress starts a press on a view node and reports whether an
+// interactive view node took the press.
+func (w *gpuWindow) viewPress(item placedNode, point image.Point) bool {
 	host := item.state.view
 	if host == nil || !host.pointerDown(viewLocal(item.box, point), w.kb().pressed(ebiten.KeyAlt)) {
-		return
+		return false
 	}
 	w.drag, w.dragPoint = item.node.key, point
 	if host.focus != "" && item.focusable() {
 		w.scene.focus = item.node.key
 	}
 	w.viewMoved(host)
+	return true
 }
 
 // viewTick runs what is due in each view and keeps frames coming while a

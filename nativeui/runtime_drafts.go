@@ -8,9 +8,124 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 )
 
+// Composer checkpoints have their own revision stream. They must not
+// advance a form revision, cancel a live watch, or submit an action.
+type composerDraft struct {
+	key      string
+	revision uint64
+	stored   *behavior.DraftRevision
+}
+
+// A read-only refresh keeps the bar mounted. A checkpoint can arrive on
+// the source after the replacement opens, so share the revision cursor
+// (under draftWrites), never a copy. A fresh navigation has no source.
+func (runtime *Runtime) retainedComposer(session *runtimeSession, cmd Command) *composerDraft {
+	source := runtime.sessions[cmd.ComposerSource] // caller holds runtime.mu
+	if source == nil || source.connection != session.connection || cmd.Kind != "open" {
+		return nil
+	}
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	if source.closed || source.screen.Route != session.screen.Route ||
+		source.screen.composerDraftKey() != session.screen.composerDraftKey() {
+		return nil
+	}
+	return source.composerDraft
+}
+
+func (runtime *Runtime) restoreInputs(ctx context.Context, session *runtimeSession, command Command) (string, *ActionError) {
+	if c := session.screen.Composer; c != nil && c.PersistDraft {
+		d := runtime.retainedComposer(session, command)
+		if d == nil {
+			d = &composerDraft{key: "composer/v1/" + c.DraftKey}
+			if failure := d.restore(ctx, runtime.options.Drafts, c); failure != nil {
+				return "", failure
+			}
+		}
+		session.composerDraft = d
+	}
+	if runtime.options.Drafts != nil && session.draftKey != "" {
+		return runtime.restoreDraft(ctx, session, session.instance, command)
+	}
+	return "", nil
+}
+
+func (d *composerDraft) restore(ctx context.Context, store behavior.DraftStore, c *Composer) *ActionError {
+	snapshot, found, err := store.Load(ctx, d.key)
+	if err != nil {
+		return commandFailure("draft", "Local composer draft recovery is unavailable.")
+	}
+	if !found {
+		return nil
+	}
+	text, ok := snapshot.Current["text"]
+	if !ok || !c.validDraftText(text) {
+		return commandFailure("draft", "The saved composer draft cannot be restored safely.")
+	}
+	rev := snapshot.DraftRevision()
+	d.stored = &rev
+	c.InitialText = text
+	return nil
+}
+
+func (runtime *Runtime) checkpointComposer(ctx context.Context, session *runtimeSession, cmd Command) *ActionError {
+	d, c := session.composerDraft, session.screen.Composer
+	if d == nil || c == nil || !c.PersistDraft || c.Disabled || session.privacyRevoked {
+		return commandFailure("forbidden", "Composer drafts are unavailable on this screen.")
+	}
+	text, ok := cmd.Values["text"]
+	if !ok || len(cmd.Values) != 1 || !c.validDraftText(text) {
+		return commandFailure("invalid_request", "Invalid composer draft.")
+	}
+	runtime.draftWrites.Lock()
+	defer runtime.draftWrites.Unlock()
+	if cmd.Revision <= d.revision {
+		return commandFailure("stale", "A newer composer draft is already present.")
+	}
+	d.revision = cmd.Revision
+	store := runtime.options.Drafts
+	if text == "" {
+		if d.stored == nil {
+			return nil
+		}
+		if cleared, err := store.ClearIfRevision(ctx, d.key, *d.stored); err != nil || !cleared {
+			return draftFailure()
+		}
+		d.stored = nil
+		return nil
+	}
+	next := behavior.Snapshot{InstanceID: session.instance, Route: session.screen.Route, Revision: cmd.Revision,
+		DraftToken: runtimeID(), Current: behavior.Values{"text": text}, Dirty: true}
+	if err := d.put(ctx, store, next); err != nil {
+		return draftFailure()
+	}
+	rev := next.DraftRevision()
+	d.stored = &rev
+	return nil
+}
+
+// Prefer atomic comparison when available. For other stores draftWrites
+// serializes the check and write across all sessions of this runtime.
+func (d *composerDraft) put(ctx context.Context, store behavior.DraftStore, next behavior.Snapshot) error {
+	if conditional, ok := store.(interface {
+		PutIfRevision(context.Context, string, behavior.Snapshot, *behavior.DraftRevision) error
+	}); ok {
+		return conditional.PutIfRevision(ctx, d.key, next, d.stored)
+	}
+	current, found, err := store.Load(ctx, d.key)
+	if err != nil {
+		return err
+	}
+	if found != (d.stored != nil) || found && !d.stored.Matches(current) {
+		return behavior.ErrDraftConflict
+	}
+	return store.Put(ctx, d.key, next)
+}
+
 type draftOwner struct {
 	instance, connection string
 	win32                bool
+	replacement          string
 }
 
 func (runtime *Runtime) editorState(session *runtimeSession) *EditorState {
@@ -124,7 +239,14 @@ func (runtime *Runtime) ownsDraft(session *runtimeSession) bool {
 			return false
 		}
 	}
-	return runtime.draftOwners[session.draftKey].instance == instance
+	owner := runtime.draftOwners[session.draftKey]
+	// Mount and close commands can arrive in either order. A cancelled open
+	// sends only close, leaving the original editor free to checkpoint.
+	if owner.replacement == instance {
+		owner.instance, owner.replacement = instance, ""
+		runtime.draftOwners[session.draftKey] = owner
+	}
+	return owner.instance == instance
 }
 
 func (runtime *Runtime) releaseDraft(session *runtimeSession) {
@@ -133,8 +255,19 @@ func (runtime *Runtime) releaseDraft(session *runtimeSession) {
 	}
 	runtime.draftWrites.Lock()
 	defer runtime.draftWrites.Unlock()
+	instance := session.editor.Snapshot().InstanceID
 	for _, key := range []string{session.draftKey, session.nextDraftKey} {
-		if runtime.draftOwners[key].instance == session.editor.Snapshot().InstanceID {
+		owner := runtime.draftOwners[key]
+		switch instance {
+		case owner.replacement:
+			owner.replacement = ""
+			runtime.draftOwners[key] = owner
+		case owner.instance:
+			if owner.replacement != "" {
+				owner.instance, owner.replacement = owner.replacement, ""
+				runtime.draftOwners[key] = owner
+				continue
+			}
 			delete(runtime.draftOwners, key)
 		}
 	}

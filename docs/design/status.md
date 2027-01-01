@@ -1,10 +1,150 @@
 # Status
 
-## v0.17.0
+## v0.18.0
 
-- **Android icons**. The native renderer draws the share and notes icons
-  separately. The Android build accepts a square PNG for legacy and adaptive
-  launcher icons. See [Android icons](../android.md#launcher-and-screen-icons).
+- **iOS widgets, interactive actions, Live Activity actions, Quick Actions,
+  Spotlight, Siri App Intents, and iOS 18+ ControlWidgets** (`device/widgets`,
+  `device/quickactions`, `device/spotlight`, `nativeui`, `nativeui/appintents`,
+  `render/ios`, `render/android`, `cmd/gofastr-native`):
+  `device/widgets` adds named widget kinds (`Request.Kind`, up to `MaxKinds`),
+  Lock Screen / StandBy `Accessory` payloads, and `Action` icons/styles, and
+  native iOS now implements `widget-actions/v1` parity alongside Lock Screen
+  (`.accessoryCircular`, `.accessoryRectangular`, `.accessoryInline`) and iOS
+  17+ `AppIntentConfiguration` multi-kind feed selection in
+  `GofastrWidgetExtension.swift`. `nativeui.LiveActivity` adds up to 2
+  interactive `Actions` rendered on both Lock Screen and expanded Dynamic
+  Island views. New shared contracts `device/quickactions` (`quick-actions/v1`,
+  iOS `UIApplicationShortcutItem` and Android API 25+ `ShortcutManager`) and
+  `device/spotlight` (`spotlight/v1`, iOS CoreSpotlight + App Group entity
+  storage) validate registered routes and enforce explicit non-committing
+  actions. `nativeui/appintents` adds `Manifest` (`Enums`, Spotlight-backed
+  `Entities`/`IndexedEntity`, typed `ParamBool`/`ParamInt`/`ParamEnum`/`ParamEntity`,
+  Siri `{$param}` phrases, `ParameterSummary`, spoken `Dialog`, `ModeBackground`
+  dispatch via `iosintentbind.Resolve`, and iOS 18+ `ControlWidget` generation
+  into `Widget.appex`). Verified with Go unit tests, capability-matrix parity
+  checks, and `internal/repocheck` on Linux. macOS Swift compilation, iOS
+  Simulator, Android emulator, Siri, WidgetKit, ActivityKit, Control Center,
+  Spotlight, and physical device checks remain NOT RUN.
+
+- **UIKit drag handles and anchored menu popovers** (`nativeui`, `render/ios`):
+  `DragHandle(id)` (`DragSource.HandleID`) scopes drag gestures to a handle
+  view, delivers touches through transparent drag handles and yields scroll
+  gestures on initial touch, and UIKit menu popovers anchor to their triggering
+  views. Covered by Go validation and UIKit Swift tests; physical device
+  touch checks remain NOT RUN.
+
+- **Screen request metadata and form commit flushing** (`nativeui`,
+  `nativeuitest`, `extension/blockeditor`, `render/ios`, `render/android`,
+  `render/webview`): `Request.Instance`, `Request.ForAction`,
+  `Request.Refresh`, `nativeuitest.Session.Screen`, `Form.ComponentsFirst` and
+  `blockeditor.Document.HideSaveButton`. Startup loading screens stay held
+  across tab restoration, and mounted components flush edits before form
+  commits and direct composer sends. Verified by Go, Android JVM, WebView and
+  UIKit Swift tests; Android emulator and physical device checks remain NOT RUN.
+
+- **UIKit and Android polish, terminal reordering, Android 17 local network
+  and icons** (`render/ios`, `render/android`, `render/tui`, `device/network`,
+  `extension/nearby`, `extension/rtc`, `cmd/gofastr-native`): view-tree
+  announcement and keyboard-anchored toasts, swipe-motion and drawer hardening,
+  empty-column drop indicators, Core Image QR fallback on iOS simulators,
+  action-origin automatic RTC joins and preserved Android WebView RTC signaling
+  bodies, list reordering in `render/tui`, Android 17 local network permission
+  requests (`LocalAccessGranted`, `--android-local-network`), target API
+  pinning against the compile SDK, and Android launcher icon generation from a
+  square PNG (`--icon`) plus a drawn native share icon (see
+  [Android icons](../android.md#launcher-and-screen-icons)). Verified by Go,
+  JVM, WebView and UIKit Swift tests; Android emulator and physical phone
+  verification remain NOT RUN.
+
+- UIKit can [reset retained tabs](../../render/ios/docs/components.md#switching-workspaces)
+  after a workspace switch and [save inline composer drafts](../composer.md#saving-inline-drafts-on-uikit)
+  through the Go runtime draft store. Simulator and hardware checks NOT RUN.
+
+- Native iOS builds can opt into [App Intents and Siri Shortcuts](../ios-app-intents.md)
+  with `--ios-app-intents ./cmd/shortcuts`. A Go command declares the actions,
+  phrases and text parameters. UIKit opens a local screen through its existing
+  navigation guards. The starter example opens an item draft for review.
+  Go tests cover declaration validation, Swift generation and routing.
+  Simulator, device, Siri and accessibility checks NOT RUN.
+
+- **Merge gate, PR review gate, and native capability parity matrix**
+  (`cmd/mergegate`, `scripts/pr-review-findings.sh`, `nativeui`,
+  `cmd/gofastr-native/internal/inspectcmd`):
+  `cmd/mergegate` now refuses merges while any reviewer has an active
+  `CHANGES_REQUESTED` review (paginated across all review pages, cleared only
+  by `APPROVED` or `DISMISSED`) and mirrors the hardened shell/heredoc parser.
+  `scripts/pr-review-findings.sh --gate` collects paginated line comments,
+  review bodies, issue comments, unresolved threads, active
+  `CHANGES_REQUESTED` reviews, unaddressed review-summary must-fix items, and
+  bot quota/skip zero-coverage gaps. `nativeui.CapabilityMatrix()` maps every
+  built-in capability to its implementing renderers and verification tier
+  (`unit`, `simulator-or-emulator`, `real-device-required`), cross-checked
+  against renderer declarations in `cmd/gofastr-native` tests, and
+  `gofastr-native inspect` now lists required hardware capabilities as
+  `Pending real-device check` in text and JSON reports. Verified with
+  `GOWORK=off go test ./cmd/mergegate ./nativeui ./cmd/gofastr-native/... ./internal/repocheck`.
+  Physical device checks for `real-device-required` capabilities remain NOT RUN.
+
+- The [desktop GPU renderer](desktop-renderers.md) now advertises number
+  fields, secure text fields, sliders, progress, rich text, tables, grids,
+  sectioned lists and list reordering on macOS and Linux as well as Windows.
+  The macOS and Linux accessibility adapters identify protected text and
+  report read-only progress. The macOS adapter also accepts slider
+  increment and decrement actions. Linux renderer tests passed. Desktop test
+  binaries cross-compiled for macOS and Windows. Native GUI and screen
+  reader checks were NOT RUN.
+- [Screen inspection](../debugging.md) adds `macos-gpu`, `ios-webview`
+  and `tui` profiles. All three opened all 17 Notes screens and the
+  Starter root. These profiles simulate capability negotiation.
+- Incoming WebRTC file offers appear once the local data channel can
+  accept them. The regression test covers an offer arriving before the
+  open callback. Browser tests now report ICE candidate counts on failure.
+
+- [Chord Harp](../../examples/chordharp/README.md#phone) mounts the instrument
+  in a declarative screen with local playing tips. Android and UIKit share
+  generated bindings, adaptive control geometry and multi-touch chord handling.
+  Android exposes rhythm, tempo and latch actions to TalkBack. Physical device
+  playback and screen reader checks for this revision are **NOT RUN**.
+
+- UIKit and Android can [replace a finished form](../mobile-runtime.md#leaving-a-completed-form)
+  and load an action destination once. UIKit shows progress during slow
+  actions without changing the title. Long grouped labels wrap beside switches.
+  Command completions report successful writes across picker and confirmation
+  steps, even if later navigation or draft storage fails. A push or sheet
+  can retain its source when the runtime advertises `retainingOpen`.
+  [Composer draft keys](../composer.md#keeping-a-draft-with-its-destination)
+  let an app keep unsent input bound to the same account and recipient.
+- In the UIKit [block editor](../blockeditor-uikit-pictures.md), picture
+  actions sit on the picture. The full-screen viewer keeps its zoom and
+  stays open through ordinary refreshes. Multiline UIKit composers can use
+  [`Composer.ImagePaste`](../composer.md#pasting-an-image) to accept images
+  through the text field's standard Paste command without adding a menu item.
+  In the iOS 26.5 simulator, a photo copied from Photos produced an image
+  preview through Paste and could be sent. Hardware verification NOT RUN.
+
+- UIKit tabs can set [`Tab.HideBarOnPush`](../../render/ios/docs/components.md#tabs-restoration-and-pending-policy)
+  to hide the tab bar below the root. Mounted UIKit tests cover nested pushes,
+  popping back, replacing a stack and the unchanged default on a second tab.
+
+- **macOS full-bleed title-bar chrome** (`nativeui`, `render/macos`,
+  `render/desktop`, `render/webview`, `cmd/gofastr-native`):
+  `ScreenTheme.FullBleed` extends content into a transparent, hidden macOS
+  title bar across all three macOS renderers (AppKit native, Metal GPU, and
+  WKWebView), and `Viewport.Titlebar` (`TitlebarInsets`) reports overlaid
+  title-bar height and traffic-light leading clearance (zero in native
+  full-screen mode). Empty title-bar space drags the window and honors
+  double-click zoom/minimize, while controls in the bar remain interactive.
+  In `render/webview`, `ViewDivider` inside `ViewHStack` also lays out as a
+  vertical hairline via `--gfw-divider-thickness` and full-bleed view roots
+  flex-fill `100dvh`. Verified by Go unit tests (`nativeui`, `render/webview`,
+  `render/desktop`, `cmd/gofastr-native`), Node viewport and view tests
+  (`render/webview/viewport.test.cjs`, `render/webview/view.test.cjs`),
+  rendered `WebApp.swift.tmpl` Swift `-typecheck -warnings-as-errors` checks,
+  executable AppKit Swift runtime checks (`render/macos`), and visual
+  inspection of launched macOS windows for all three renderers (Metal GPU,
+  WKWebView, and AppKit native). VoiceOver/hardware accessibility pass NOT RUN.
+
+## v0.17.0
 
 - **A place among items** (`nativeui`, UIKit, Android, WebView): a `DropZone`
   with `Positions` takes a drop between its items and sends `dropBefore` and

@@ -379,6 +379,11 @@
     root.dataset.gfwInstance = reply.instance;
     root.dataset.gfwContract = JSON.stringify(hello.contract);
     root.dataset.gfwCapabilities = JSON.stringify({ ...capabilities(), ...hello.contract?.capabilities });
+    if (reply.screen) {
+      state.config.commitActions = Array.isArray(reply.screen.actions)
+        ? reply.screen.actions.filter(a => a && a.commit).map(a => a.id)
+        : [];
+    }
     showImages(root, state, reply.screen?.images || []);
     showAttachments(root, state, reply.screen?.attachments || []);
     showComponents(root, state, reply.screen?.components || []);
@@ -624,6 +629,9 @@
           state.config.scrollTo = screen.scrollTo;
           state.config.loadEarlier = screen.loadEarlier;
           state.config.components = screen.components || [];
+          state.config.commitActions = Array.isArray(screen.actions)
+            ? screen.actions.filter(a => a && a.commit).map(a => a.id)
+            : [];
           state.screenShell = screenShell(screen);
           state.dataVersion = screen.live?.version || reply.dataVersion || '';
           state.revision = reply.revision || 0;
@@ -697,6 +705,11 @@
     }
   };
 
+  const isCommitAction = (state, action) => Boolean(
+    state.config.commitActions?.includes(action) ||
+    (state.config.composer && !state.config.composer.disabled && state.config.composer.action === action)
+  );
+
   const dispatchComponentAction = async (root, state, action, currentComponent) => {
     if (!action || modalOpen() || state.busy || state.leaving || historyBarrier?.pending || state.queryPending || state.uncertain || state.composing.size) return;
     const route = state.config.routes.find((item) => components.matchRoutePath(item.path,
@@ -713,6 +726,15 @@
     try {
       await state.ready;
       if (!current(state) || !root.isConnected || !currentComponent()) return;
+      if (isCommitAction(state, action) && typeof state.rendering?.flush === 'function') {
+        const flushed = await state.rendering.flush();
+        if (!current(state) || !root.isConnected || !currentComponent()) return;
+        if (!flushed) {
+          if (state.form) formResult(state, false);
+          status(root, 'Could not save changes before continuing.', true);
+          return;
+        }
+      }
       clearTimeout(state.checkpointTimer);
       const reply = await completeResponse(root, state, 'action', requestId, { action });
       await applyResponse(root, state, requestId, reply, opener);
@@ -4059,6 +4081,14 @@
       try {
         await state.ready;
         if (!current(state) || !root.isConnected) return;
+        if (typeof state.rendering?.flush === 'function') {
+          const flushed = await state.rendering.flush();
+          if (!current(state) || !root.isConnected) return;
+          if (!flushed) {
+            status(root, 'Could not save changes before continuing.', true);
+            return;
+          }
+        }
         clearTimeout(state.checkpointTimer);
         const reply = await completeResponse(root, state, 'action', requestId, { action });
         if (!sentEdit && current(state) && root.isConnected && !reply.error && state.config.composer?.autoScroll) {
@@ -4116,6 +4146,15 @@
     try {
       await state.ready;
       if (!current(state) || !root.isConnected) return;
+      if (!rowButton && !reorderButton && isCommitAction(state, action) && typeof state.rendering?.flush === 'function') {
+        const flushed = await state.rendering.flush();
+        if (!current(state) || !root.isConnected) return;
+        if (!flushed) {
+          formResult(state, false);
+          status(root, 'Could not save changes before continuing.', true);
+          return;
+        }
+      }
       clearTimeout(state.checkpointTimer);
       const reply = await completeResponse(root, state, 'action', requestId, { action });
       await applyResponse(root, state, requestId, reply, opener);
@@ -4152,7 +4191,7 @@
   const syncScreenThemeAttrs = (root, next) => {
     if (!root || !next) return;
     clearAppliedVstyle(root);
-    for (const attr of ['data-gfw-themed', 'data-gfw-appearance', 'data-gfw-vstyle']) {
+    for (const attr of ['data-gfw-themed', 'data-gfw-fullbleed', 'data-gfw-appearance', 'data-gfw-vstyle']) {
       if (next.hasAttribute?.(attr)) root.setAttribute(attr, next.getAttribute(attr));
       else root.removeAttribute?.(attr);
     }
@@ -4952,7 +4991,7 @@
       if (node.backdropHex) styles.push(`--gfw-overlay-backdrop:${node.backdropHex}`);
     } else if (kind === 'divider') {
       const t = node.thickness > 0 ? node.thickness : 1;
-      styles.push(`height:${Number(t).toFixed(2)}px`, `background:${node.tintHex || 'rgba(255,255,255,0.16)'}`, 'width:100%');
+      styles.push(`--gfw-divider-thickness:${Number(t).toFixed(2)}px`, `background:${node.tintHex || 'rgba(255,255,255,0.16)'}`);
     }
 
     if (node.style) {
@@ -4966,7 +5005,18 @@
         if (s.border.width > 0 && bc) styles.push(`border:${Number(s.border.width).toFixed(2)}px solid ${bc}`);
       }
       if (s.shadow) styles.push(`box-shadow:${Number(s.shadow.dx || 0).toFixed(1)}px ${Number(s.shadow.dy || 0).toFixed(1)}px ${Number(s.shadow.radius || 0).toFixed(1)}px ${s.shadow.colorHex || '#000'}`);
-      if (s.padding) styles.push(`padding:${Number(s.padding.top || 0).toFixed(2)}px ${Number(s.padding.trailing || 0).toFixed(2)}px ${Number(s.padding.bottom || 0).toFixed(2)}px ${Number(s.padding.leading || 0).toFixed(2)}px`);
+      if (s.safeArea) {
+        attrs['data-gfw-safe-area'] = 'true';
+        const p = s.padding || {};
+        styles.push(
+          `padding-top:calc(${Number(p.top || 0).toFixed(2)}px + max(env(safe-area-inset-top, 0px), var(--gfw-titlebar-height, 0px)))`,
+          `padding-right:calc(${Number(p.trailing || 0).toFixed(2)}px + env(safe-area-inset-right, 0px))`,
+          `padding-bottom:calc(${Number(p.bottom || 0).toFixed(2)}px + env(safe-area-inset-bottom, 0px))`,
+          `padding-left:calc(${Number(p.leading || 0).toFixed(2)}px + env(safe-area-inset-left, 0px))`
+        );
+      } else if (s.padding) {
+        styles.push(`padding:${Number(s.padding.top || 0).toFixed(2)}px ${Number(s.padding.trailing || 0).toFixed(2)}px ${Number(s.padding.bottom || 0).toFixed(2)}px ${Number(s.padding.leading || 0).toFixed(2)}px`);
+      }
       if (s.flex > 0) styles.push(`flex:${Number(s.flex).toFixed(2)}`);
       if (s.width > 0) styles.push(`width:${Number(s.width).toFixed(2)}px`);
       if (s.height > 0) styles.push(`height:${Number(s.height).toFixed(2)}px`);

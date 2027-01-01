@@ -5716,13 +5716,24 @@ final class ViewTree {
                             float primary = (allowX && allowY)
                                     ? (float) Math.hypot(dxPx, dyPx)
                                     : (allowX ? Math.abs(dxPx) : Math.abs(dyPx));
-                            if (primary >= touchSlopPx) {
+                            boolean directional = !(allowX && !allowY && Math.abs(dyPx) > Math.abs(dxPx))
+                                    && !(allowY && !allowX && Math.abs(dxPx) > Math.abs(dyPx));
+                            if (primary >= touchSlopPx && directional) {
                                 dragging = true;
                                 mounted.motionDragging = true;
                                 cancelActiveHold(false);
+                                if ("x".equals(axis) && motion.optJSONObject("onSnap") == null && !motion.optString("initialSnapId", "").isEmpty()) {
+                                    closeOtherHorizontalMotions(mounted);
+                                }
                                 if (v.getParent() != null) {
                                     v.getParent().requestDisallowInterceptTouchEvent(true);
                                 }
+                            } else if (Math.hypot(dxPx, dyPx) >= touchSlopPx && !directional) {
+                                active = false;
+                                mounted.motionPressActive = false;
+                                cancelActiveHold(true);
+                                applyMotionTransformAndBindings(mounted, motion);
+                                return false;
                             }
                         }
                         if (dragging) {
@@ -5739,8 +5750,21 @@ final class ViewTree {
                             applyMotionTransformAndBindings(mounted, motion);
                         }
                         return true;
-                    case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
+                        if (v.getParent() != null) {
+                            v.getParent().requestDisallowInterceptTouchEvent(false);
+                        }
+                        dragging = false;
+                        mounted.motionDragging = false;
+                        active = false;
+                        mounted.motionPressActive = false;
+                        cancelActiveHold(true);
+                        recycleVelocity();
+                        mounted.motionTX = startTX;
+                        mounted.motionTY = startTY;
+                        applyMotionTransformAndBindings(mounted, motion);
+                        return true;
+                    case MotionEvent.ACTION_UP:
                         if (v.getParent() != null) {
                             v.getParent().requestDisallowInterceptTouchEvent(false);
                         }
@@ -5766,9 +5790,14 @@ final class ViewTree {
                         } else {
                             applyMotionTransformAndBindings(mounted, motion);
                         }
-                        if (ev.getActionMasked() == MotionEvent.ACTION_UP && wasActive && !wasDragging && !holdFired && tap != null) {
-                            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                            fireAction(tap);
+                        if (wasActive && !wasDragging && !holdFired) {
+                            if (closeOpenDrawerOnTap(mounted, motion)) {
+                                return true;
+                            }
+                            if (tap != null) {
+                                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                                fireAction(tap);
+                            }
                         }
                         return true;
                     default:
@@ -5927,6 +5956,60 @@ final class ViewTree {
         });
         mounted.motionAnimator = anim;
         anim.start();
+    }
+
+    private void closeOtherHorizontalMotions(MountedNode except) {
+        for (MountedNode other : motionNodes) {
+            if (other == except || other.actionsDisabled || other.node == null) continue;
+            JSONObject g = other.node.optJSONObject("gestures");
+            JSONObject m = g == null ? null : g.optJSONObject("motion");
+            if (m == null || !"x".equals(m.optString("axis", "")) || m.optJSONObject("onSnap") != null) continue;
+            String initId = m.optString("initialSnapId", "");
+            if (initId.isEmpty()) continue;
+            JSONArray snaps = m.optJSONArray("snapPoints");
+            if (snaps == null) continue;
+            for (int i = 0; i < snaps.length(); i++) {
+                JSONObject sp = snaps.optJSONObject(i);
+                if (sp != null && initId.equals(sp.optString("id", ""))) {
+                    float initX = (float) sp.optDouble("x", 0.0);
+                    if (Math.abs(other.motionTX - initX) > 2f) {
+                        if (other.motionAnimator != null) {
+                            other.motionAnimator.cancel();
+                            other.motionAnimator = null;
+                        }
+                        other.motionTX = initX;
+                        applyMotionTransformAndBindings(other, m);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    private boolean closeOpenDrawerOnTap(MountedNode mounted, JSONObject motion) {
+        if (!"x".equals(motion.optString("axis", "")) || mounted.actionsDisabled) return false;
+        String initId = motion.optString("initialSnapId", "");
+        if (initId.isEmpty()) return false;
+        JSONArray snaps = motion.optJSONArray("snapPoints");
+        if (snaps == null) return false;
+        for (int i = 0; i < snaps.length(); i++) {
+            JSONObject sp = snaps.optJSONObject(i);
+            if (sp != null && initId.equals(sp.optString("id", ""))) {
+                float initX = (float) sp.optDouble("x", 0.0);
+                if (Math.abs(mounted.motionTX - initX) > 2f) {
+                    if (mounted.motionAnimator != null) {
+                        mounted.motionAnimator.cancel();
+                        mounted.motionAnimator = null;
+                    }
+                    mounted.motionTX = initX;
+                    applyMotionTransformAndBindings(mounted, motion);
+                    dispatchMotionSnap(mounted, motion, initId, initX, mounted.motionTY);
+                    return true;
+                }
+                return false;
+            }
+        }
+        return false;
     }
 
     /** Sends OnSnap with the values the finger path and TalkBack "Move to" actions share. */
@@ -6512,8 +6595,24 @@ final class ViewTree {
         void sendChange() {
             handler.removeCallbacks(changeTask);
             changePending = false;
+            String sent = text();
             dirty = false;
-            if (mounted != null) sendValue(mounted.node, mounted.node.optString("changeAction", ""), text());
+            if (mounted == null) {
+                dirty = true;
+                return;
+            }
+            String action = mounted.node.optString("changeAction", "");
+            if (action.isEmpty() || onAction == null || mounted.node.optBoolean("disabled", false)) {
+                dirty = true;
+                return;
+            }
+            SentTextInput previous = dispatchingTextInput;
+            dispatchingTextInput = new SentTextInput(this, sent);
+            try {
+                sendValue(mounted.node, action, sent);
+            } finally {
+                dispatchingTextInput = previous;
+            }
         }
 
         /** Sends a pending change now, as leaving the field does. */
@@ -6522,11 +6621,69 @@ final class ViewTree {
         }
 
         void submit() {
+            if (mounted == null) return;
+            String action = mounted.node.optString("action", "");
+            if (action.isEmpty()) {
+                flushChange();
+                return;
+            }
             handler.removeCallbacks(changeTask);
             changePending = false;
+            String sent = text();
             dirty = false;
-            if (mounted != null) sendValue(mounted.node, mounted.node.optString("action", ""), text());
+            if (onAction == null || mounted.node.optBoolean("disabled", false)) {
+                dirty = true;
+                return;
+            }
+            SentTextInput previous = dispatchingTextInput;
+            dispatchingTextInput = new SentTextInput(this, sent);
+            try {
+                sendValue(mounted.node, action, sent);
+            } finally {
+                dispatchingTextInput = previous;
+            }
         }
+    }
+
+    private static final class SentTextInput {
+        final TextInputControl input;
+        final String text;
+        SentTextInput(TextInputControl input, String text) {
+            this.input = input;
+            this.text = text;
+        }
+    }
+    private SentTextInput dispatchingTextInput;
+
+    boolean hasUnsentInput() {
+        return hasUnsentInput(rootMounted);
+    }
+
+    private static boolean hasUnsentInput(MountedNode node) {
+        if (node == null) return false;
+        if (node.textInput != null && node.textInput.dirty) return true;
+        for (MountedNode child : node.children) {
+            if (hasUnsentInput(child)) return true;
+        }
+        return false;
+    }
+
+    Object dispatchedTextInput() {
+        return dispatchingTextInput;
+    }
+
+    void textInputQueued(Object token) {
+        if (token instanceof SentTextInput) ((SentTextInput) token).input.dirty = true;
+    }
+
+    void textInputAccepted(Object token) {
+        if (!(token instanceof SentTextInput)) return;
+        SentTextInput sent = (SentTextInput) token;
+        if (sent.input.text().equals(sent.text)) sent.input.dirty = false;
+    }
+
+    void textInputRejected(Object token) {
+        if (token instanceof SentTextInput) ((SentTextInput) token).input.dirty = true;
     }
 
     // Sliders

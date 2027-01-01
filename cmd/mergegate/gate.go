@@ -42,17 +42,14 @@ func (g gate) hold(m merge) []string {
 		return nil
 	}
 	if m.repo == "" || m.number == "" {
-		return []string{"write the repository (-R owner/name) and pull request number out in the command, without variables, and use REST rather than GraphQL, so the labels can be checked first"}
+		return []string{"write the repository (-R owner/name) and pull request number out in the command or the merge tool's input, without variables, and use REST rather than GraphQL, so the labels can be checked first"}
 	}
 	if m.permitted {
 		return nil
 	}
-	numbers := []string{m.number}
-	if m.stack {
-		var err error
-		if numbers, err = g.stackUpTo(m); err != nil {
-			return []string{err.Error()}
-		}
+	numbers, err := g.lands(m)
+	if err != nil {
+		return []string{err.Error()}
 	}
 	var reasons []string
 	for _, n := range numbers {
@@ -73,6 +70,14 @@ func (g gate) get(into any, path string) error {
 		return err
 	}
 	return json.Unmarshal(out, into)
+}
+
+// lands lists the pull requests that a merge lands.
+func (g gate) lands(m merge) ([]string, error) {
+	if m.stack {
+		return g.stackUpTo(m)
+	}
+	return []string{m.number}, nil
 }
 
 // stackUpTo lists the open pull requests a stack merge lands: those below
@@ -130,21 +135,35 @@ func (g gate) pull(repo, number string) ([]string, error) {
 			why = append(why, "it has the "+l.Name+" label")
 		}
 	}
-	if isReady {
-		pushed, err := g.pushedAt(pr.Head.Repo.FullName, pr.Head.Ref, pr.Head.SHA)
-		if err != nil {
-			return why, err
-		}
-		marked, err := g.markedAt(base, number)
-		if err != nil {
-			return why, err
-		}
-		if marked.Before(pushed) {
-			why = append(why, "commits were pushed after "+ready+" was added; review them, then take the label off and add it again")
-		}
-	} else {
-		why = append(why, "it does not have the "+ready+" label")
+	readyWhy, err := g.checkReadyFreshness(base, number, isReady, pr.Head.Repo.FullName, pr.Head.Ref, pr.Head.SHA)
+	if err != nil {
+		return append(why, readyWhy...), err
 	}
+	why = append(why, readyWhy...)
+	reviewWhy, err := g.checkReviewBlocks(repo, base, number)
+	return append(why, reviewWhy...), err
+}
+
+func (g gate) checkReadyFreshness(base, number string, isReady bool, headRepo, headRef, headSHA string) ([]string, error) {
+	if !isReady {
+		return []string{"it does not have the " + ready + " label"}, nil
+	}
+	pushed, err := g.pushedAt(headRepo, headRef, headSHA)
+	if err != nil {
+		return nil, err
+	}
+	marked, err := g.markedAt(base, number)
+	if err != nil {
+		return nil, err
+	}
+	if marked.Before(pushed) {
+		return []string{"commits were pushed after " + ready + " was added; review them, then take the label off and add it again"}, nil
+	}
+	return nil, nil
+}
+
+func (g gate) checkReviewBlocks(repo, base, number string) ([]string, error) {
+	var why []string
 	open, err := g.openThreads(repo, number)
 	if err != nil {
 		return why, err
@@ -152,7 +171,55 @@ func (g gate) pull(repo, number string) ([]string, error) {
 	if open > 0 {
 		why = append(why, fmt.Sprintf("%d review threads are unresolved; answer and resolve each one", open))
 	}
+	cr, err := g.changesRequested(base, number)
+	if err != nil {
+		return why, err
+	}
+	if len(cr) > 0 {
+		why = append(why, fmt.Sprintf("active CHANGES_REQUESTED review from %s; address it and get re-approval or dismissal", strings.Join(cr, ", ")))
+	}
 	return why, nil
+}
+
+// changesRequested returns reviewers whose latest decisive review state
+// (CHANGES_REQUESTED, APPROVED, or DISMISSED) is still CHANGES_REQUESTED.
+func (g gate) changesRequested(base, number string) ([]string, error) {
+	active := map[string]bool{}
+	for page := 1; ; page++ {
+		var reviews []struct {
+			State string `json:"state"`
+			User  struct {
+				Login string `json:"login"`
+			} `json:"user"`
+		}
+		if err := g.get(&reviews, fmt.Sprintf("%s/pulls/%s/reviews?per_page=100&page=%d", base, number, page)); err != nil {
+			return nil, err
+		}
+		for _, r := range reviews {
+			login := r.User.Login
+			if login == "" {
+				continue
+			}
+			switch r.State {
+			case "CHANGES_REQUESTED":
+				active[login] = true
+			case "APPROVED", "DISMISSED":
+				delete(active, login)
+			}
+		}
+		if len(reviews) < 100 {
+			break
+		}
+	}
+	if len(active) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(active))
+	for login := range active {
+		out = append(out, login)
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // pushedAt is when the branch last moved to the commit. Commit dates and

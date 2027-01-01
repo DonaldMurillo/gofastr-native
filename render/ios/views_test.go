@@ -613,6 +613,58 @@ func TestUIKitViewLocalStateAndSequences(t *testing.T) {
 	runUIKitCatalystChecks(t, viewLocalStateChecks)
 }
 
+func TestUIKitToastSpacerSwipeAndLargeTitleScroll(t *testing.T) {
+	t.Parallel()
+	rt := newTestRuntime(t, "/", nativeui.Route{
+		Path: "/",
+		Screen: func(_ context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+			locked := nativeui.Box(nativeui.Text("Locked").Font(15, "semibold", "#FFFFFF")).Named("disabled-swipe").
+				WithMotion(nativeui.ViewMotion{
+					Axis:          "x",
+					MinX:          -160,
+					MaxX:          0,
+					InitialSnapID: "closed",
+					SnapPoints:    []nativeui.MotionSnap{{ID: "closed", X: 0}, {ID: "open", X: -160}},
+				})
+			locked.Disabled = true
+			root := nativeui.ScrollView("vertical",
+				nativeui.VStack(8,
+					nativeui.HStack(8,
+						nativeui.Text("In review").Font(14.5, "bold", "#FFFFFF"),
+						nativeui.Spacer(1),
+						nativeui.Text("0").Font(13, "semibold", "#94A3B8"),
+					).Named("header-row").AlignItems("center").PaddingXY(4, 4),
+					nativeui.Text("No tasks").Font(13, "regular", "#94A3B8"),
+					nativeui.Spacer(1),
+				).Named("board-review").AlignItems("fill").Width(272).MinSize(272, 320).Padding(10),
+				nativeui.Box(nativeui.Text("Task").Font(15, "semibold", "#FFFFFF")).Named("swipe-card").
+					WithMotion(nativeui.ViewMotion{
+						Axis:          "x",
+						MinX:          -160,
+						MaxX:          0,
+						InitialSnapID: "closed",
+						SnapPoints:    []nativeui.MotionSnap{{ID: "closed", X: 0}, {ID: "open", X: -160}},
+					}),
+				locked,
+				nativeui.Button("Copy", "copy_link").Named("copy-btn"),
+			).Named("root-scroll")
+			return nativeui.Screen{
+				Title:      "Docs",
+				LargeTitle: true,
+				View:       &root,
+			}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"copy_link": func(_ context.Context, _ nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Announcement: "Link copied"}, nil
+			},
+		},
+	})
+	runUIKitCatalystCommandChecks(t, toastSpacerSwipeChecks, func(line string) (string, error) {
+		return rt.CommandJSON(t.Context(), line)
+	})
+}
+
 func TestViewportSwiftContract(t *testing.T) {
 	t.Parallel()
 	requireTokenMap(t, map[string][]string{
@@ -672,6 +724,67 @@ func TestViewportSwiftContract(t *testing.T) {
 	if legacyHellos != 2 {
 		t.Fatalf("legacy runtime received %d hellos, want two", legacyHellos)
 	}
+}
+
+func TestScreenLocalizationSwiftContract(t *testing.T) {
+	t.Parallel()
+	requireTokenMap(t, map[string][]string{
+		"GofastrComponents.swift": {"struct MobileScreenLocalization: Decodable, Equatable"},
+		"GofastrNative.swift": {
+			"var localization: MobileScreenLocalization?",
+			"previous.navigationItem.backButtonTitle = desired",
+			"view.semanticContentAttribute = semantic",
+		},
+		"GofastrAppearance.swift": {
+			`localization.text("hide_details", fallback: "Hide details")`,
+			`localization.text("show_details", fallback: "Show details")`,
+		},
+		"GofastrTableGridRichText.swift": {
+			`localization.text("no_rows", fallback: "No rows.")`,
+		},
+		"GofastrViewTree.swift": {
+			`localization.text("dismiss", fallback: "Dismiss")`,
+		},
+		"GofastrFieldControl.swift": {
+			"picker.locale = loc.resolvedLocale ?? .current",
+			`loc.text("clear", fallback: "Clear")`,
+			`loc.text("none", fallback: "None")`,
+		},
+		"GofastrFormControls.swift": {
+			"let localization: MobileScreenLocalization",
+			`currentChrome.localization.text("required_suffix", fallback: " (required)")`,
+		},
+	}, "%s lost ScreenLocalization wiring")
+	wire := mustVal(json.Marshal(nativeui.ScreenLocalization{
+		Locale: "es-MX",
+		Strings: map[string]string{
+			nativeui.ChromeStringBack:        "Atrás",
+			nativeui.ChromeStringClearPrefix: "Borrar {1}",
+		},
+	}))(t)
+	driver := `
+import Foundation
+let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+let loc = try JSONDecoder().decode(MobileScreenLocalization.self, from: data)
+precondition(loc.resolvedLocale?.identifier == "es-MX")
+precondition(loc.resolvedDirection == "ltr")
+precondition(!loc.isRTL)
+precondition(loc.text("back", fallback: "Back") == "Atrás")
+precondition(loc.text("done", fallback: "Done") == "Done")
+precondition(loc.prefixed("clear_prefix", fallbackPrefix: "Clear", value: "Fecha") == "Borrar Fecha")
+precondition(loc.prefixed("set_prefix", fallbackPrefix: "Set", value: "Fecha") == "Set Fecha")
+let stringsOnly = MobileScreenLocalization(strings: ["back": "Atrás"])
+precondition(stringsOnly.resolvedDirection == nil)
+precondition(!stringsOnly.isRTL)
+let rtl = MobileScreenLocalization(locale: "ar")
+precondition(rtl.resolvedDirection == "rtl")
+precondition(rtl.isRTL)
+let forcedLTR = MobileScreenLocalization(locale: "ar", direction: "ltr")
+precondition(forcedLTR.resolvedDirection == "ltr")
+precondition(!forcedLTR.isRTL)
+print("LOCALIZATION_OK")
+`
+	runSwiftComponentsDriver(t, "loc_check", wire, driver, "LOCALIZATION_OK", true)
 }
 
 const viewTreeSwirlDriver = `
@@ -1286,7 +1399,61 @@ enum ViewPrimitiveChecks {
             host.handleDragGesture(src: other, view: source, state: .cancelled, pt: finger, touches: 1)
         }
         precondition(sent.isEmpty, "no drag above dropped: \(sent)")
+        func handleTree(handleID: String?) -> MobileViewNode {
+            let handleJSON = handleID.map { #","handleId":"\#($0)""# } ?? ""
+            return node("""
+            {"kind":"vstack","children":[
+              {"id":"outside","kind":"box","style":{"width":32,"height":32}},
+              {"id":"card","kind":"hstack","style":{"width":320,"height":56},
+               "gestures":{"draggable":{"payload":"pin-1","holdDelayMs":350,"snapshotSource":true\(handleJSON)}},
+               "children":[
+                 {"id":"grip","kind":"text","text":"≡","style":{"width":28,"height":44}},
+                 {"id":"more","kind":"button","label":"More","action":"open_menu"}]}]}
+            """)
+        }
+        host.reconcile(handleTree(handleID: "grip"), components: [])
+        host.layoutIfNeeded()
+        guard let card = all(host).first(where: { $0.accessibilityIdentifier == "card" }),
+              let grip = all(host).first(where: { $0.accessibilityIdentifier == "grip" }) else {
+            fatalError("card and grip must mount")
+        }
+        guard let handlePan = grip.gestureRecognizers?.compactMap({ $0 as? MobileDragSourcePanRecognizer }).first else {
+            fatalError("DragHandle must install an instant pan recognizer on the handle view")
+        }
+        precondition(handlePan.isHandle && handlePan.dragSourceView === card && grip.isUserInteractionEnabled,
+                     "DragHandle recognizer must bind to the parent draggable card and enable interaction")
+        let gripCenterInCard = card.convert(CGPoint(x: grip.bounds.midX, y: grip.bounds.midY), from: grip)
+        precondition(card.hitTest(gripCenterInCard, with: nil) === grip,
+                     "transparent drag handle must receive hit-test touches directly")
+        guard let cardHold = card.gestureRecognizers?.compactMap({ $0 as? MobileDragSourceHoldRecognizer }).first else {
+            fatalError("DragHandle must keep the parent HoldDelayMs recognizer intact")
+        }
+        let scrollPan = UIScrollView().panGestureRecognizer
+        let edgePan = UIScreenEdgePanGestureRecognizer()
+        precondition(handlePan.gestureRecognizer(handlePan, shouldBeRequiredToFailBy: scrollPan) &&
+                     handlePan.gestureRecognizer(handlePan, shouldBeRequiredToFailBy: cardHold) &&
+                     !handlePan.gestureRecognizer(handlePan, shouldBeRequiredToFailBy: edgePan),
+                     "handle pan must win over scroll and hold without blocking screen-edge back swipe")
+        host.reconcile(handleTree(handleID: "outside"), components: [])
+        host.layoutIfNeeded()
+        guard let outside = all(host).first(where: { $0.accessibilityIdentifier == "outside" }) else { fatalError("outside must mount") }
+        precondition(!(outside.gestureRecognizers ?? []).contains { $0 is MobileDragSourcePanRecognizer },
+                     "non-descendant handleId must be ignored")
+        precondition(!(grip.gestureRecognizers ?? []).contains { $0 is MobileDragSourcePanRecognizer },
+                     "old handle recognizer must detach when handleId changes")
         host.dispose()
+        let anchorHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+        var anchoredView: UIView?
+        anchorHost.onAction = { _, _ in anchoredView = anchorHost.takeActionAnchorView() }
+        anchorHost.reconcile(handleTree(handleID: nil), components: [])
+        anchorHost.layoutIfNeeded()
+        guard let moreBtn = all(anchorHost).first(where: { $0.accessibilityIdentifier == "more" }) as? UIButton else {
+            fatalError("more button must mount")
+        }
+        moreBtn.sendActions(for: .primaryActionTriggered)
+        precondition(anchoredView === moreBtn && anchorHost.takeActionAnchorView() == nil,
+                     "button action must record and clear its popover anchor view")
+        anchorHost.dispose()
     }
     // A card board: a place among items, the early placement and its undo,
     // moving without dragging, and the reading place of a thread.
@@ -1546,8 +1713,10 @@ enum ViewPrimitiveChecks {
         precondition(field.text == "Adaxy", "maxLength 5 keeps what fits of a longer insertion, got \(field.text ?? "")")
         field.text = "Adam"
         name.textChanged()
+        precondition(host.hasUnsentInput, "a delayed input change must protect the source screen")
         precondition(!sent.contains { $0.0 == "draft" }, "the change action waits for a pause in typing")
         settle(0.3)
+        precondition(!host.hasUnsentInput, "a submitted input should no longer prevent departure")
         precondition(sent.last?.0 == "draft" && sent.last?.1 == ["form": "a", "value": "Adam"], "change = \(String(describing: sent.last))")
         precondition(!name.textFieldShouldReturn(field) && sent.last?.0 == "save" && sent.last?.1["value"] == "Adam", "Return must submit")
         host.reconcile(node(tree().replacingOccurrences(of: #""text":"Edit""#, with: #""text":"Edit name""#)), components: [])
@@ -2159,6 +2328,99 @@ import UIKit
         precondition(!MobileViewport.attach(pad, to: &action, negotiated: ["viewport/v1": "available"]))
         precondition(action["viewport"] == nil)
         precondition(send(["kind": "viewport", "version": 1, "instance": "screen", "viewRevision": 3, "viewport": pad.wire]) == "ok")
+    }
+}
+`
+
+const toastSpacerSwipeChecks = `
+import UIKit
+@main enum ToastSpacerSwipeChecks {
+    static func send(_ wire: String) -> String {
+        print(wire)
+        fflush(stdout)
+        return readLine() ?? ""
+    }
+    static func wait(_ ready: () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !ready() && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        precondition(ready(), "The command did not finish")
+    }
+    static func all(_ view: UIView) -> [UIView] { view.subviews + view.subviews.flatMap(all) }
+    static func main() {
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" }, render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: { send($0) }))
+        var connected = false
+        host.connect(MobileHelloNegotiation(capabilities: [
+            "navigation/v1": "available", "editor/v1": "available", "view/v1": "available",
+            "announcement/v1": "available", "haptics/v1": "available",
+        ], operations: [:])) { result in
+            precondition(try! result.get().error == nil)
+            connected = true
+        }
+        wait { connected }
+        var opened: MobileReply?
+        host.command(["kind": "open", "route": "/"]) { result in opened = try! result.get() }
+        wait { opened != nil }
+        guard let reply = opened, let screen = reply.screen else { fatalError("missing screen") }
+        let controller = NativeScreenController(screen, host: host, reply: reply)
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.view.layoutIfNeeded()
+        controller.viewWillAppear(false)
+        controller.viewDidAppear(false)
+        controller.view.layoutIfNeeded()
+
+        guard let scroll = all(controller.view).compactMap({ $0 as? MobileScrollView }).first else {
+            fatalError("vertical scroll view missing")
+        }
+        precondition(controller.contentScrollView(for: .top) === scroll, "view-tree controller must register primaryVerticalScrollView for large titles")
+
+        // Popping back restores the scroll registration immediately in viewWillAppear.
+        controller.viewWillDisappear(false)
+        controller.viewWillAppear(false)
+        controller.view.layoutIfNeeded()
+        guard let restoredScroll = all(controller.view).compactMap({ $0 as? MobileScrollView }).first else {
+            fatalError("vertical scroll view missing after reappear")
+        }
+        precondition(controller.contentScrollView(for: .top) === restoredScroll, "reappearing view-tree controller must re-register primaryVerticalScrollView")
+
+        // Spacer absorbs extra height inside a 320pt board column so the header stays pinned at the top.
+        guard let column = all(controller.view).first(where: { $0.accessibilityIdentifier == "board-review" }),
+              let header = all(controller.view).first(where: { $0.accessibilityIdentifier == "header-row" }) else {
+            fatalError("board column or header missing")
+        }
+        let headerInColumn = header.convert(header.bounds, to: column)
+        precondition(column.bounds.height >= 319, "board column minHeight not applied: \(column.bounds.height)")
+        precondition(headerInColumn.height < 52 && headerInColumn.minY < 20, "header stretched instead of spacer: \(headerInColumn)")
+
+        // Horizontal ViewMotion pan cancels tap touches and requires failure of the vertical scroll pan.
+        guard let swipeCard = all(controller.view).first(where: { $0.accessibilityIdentifier == "swipe-card" }),
+              let motionPan = (swipeCard.gestureRecognizers ?? []).compactMap({ $0 as? UIPanGestureRecognizer }).first else {
+            fatalError("swipe-card motion pan recognizer missing")
+        }
+        precondition(motionPan.cancelsTouchesInView, "horizontal motion pan must cancel tap touches")
+        guard let del = motionPan.delegate else { fatalError("motion pan missing delegate") }
+        let requires = del.gestureRecognizer?(motionPan, shouldBeRequiredToFailBy: restoredScroll.panGestureRecognizer) ?? false
+        precondition(requires, "vertical scroll pan must wait for horizontal motion pan failure")
+        guard let disabledCard = all(controller.view).first(where: { $0.accessibilityIdentifier == "disabled-swipe" }),
+              let disabledPan = (disabledCard.gestureRecognizers ?? []).compactMap({ $0 as? UIPanGestureRecognizer }).first else {
+            fatalError("disabled-swipe motion pan recognizer missing")
+        }
+        precondition(!disabledPan.isEnabled, "disabled motion node must disable its pan recognizer")
+
+        // View-tree announcements render a visible toast pill when status is unmounted.
+        guard let copyBtn = all(controller.view).compactMap({ $0 as? UIButton }).first(where: { $0.title(for: .normal) == "Copy" }) else {
+            fatalError("copy button missing")
+        }
+        copyBtn.sendActions(for: .primaryActionTriggered)
+        wait {
+            guard let toast = all(controller.view).first(where: { $0.accessibilityIdentifier == "native.announcement-toast" }) else { return false }
+            let labels = all(toast).compactMap { $0 as? UILabel }
+            return toast.alpha > 0.5 && labels.contains { $0.text == "Link copied" }
+        }
+        controller.viewWillDisappear(false)
+        if let toast = all(controller.view).first(where: { $0.accessibilityIdentifier == "native.announcement-toast" }) {
+            precondition(toast.alpha == 0, "announcement toast must hide on disappear")
+        }
     }
 }
 `

@@ -226,6 +226,7 @@ type clientConfig struct {
 	ComponentOptions    map[string]any        `json:"componentOptions,omitempty"`
 	Components          []extension.Component `json:"components,omitempty"`
 	DefaultAction       string                `json:"defaultAction,omitempty"`
+	CommitActions       []string              `json:"commitActions,omitempty"`
 	Committed           bool                  `json:"committed,omitempty"`
 	Root                string                `json:"root"`
 	Route               string                `json:"route"`
@@ -307,7 +308,7 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 	}
 	config := clientConfig{Root: renderer.screens.Root(), Route: screen.Route, Routes: renderer.screens.Routes(),
 		List: screen.List, Table: screen.Table, Progress: screen.Progress, RichText: screen.RichText, Tabs: screen.Tabs, ActiveTab: screen.ActiveTab, Live: screen.Live, Composer: screen.Composer, ScrollTo: screen.ScrollTo, LoadEarlier: screen.LoadEarlier, Extensions: renderer.extensions,
-		ComponentExtensions: renderer.componentExtensions, Components: screen.Components, DefaultAction: defaultAction}
+		ComponentExtensions: renderer.componentExtensions, Components: screen.Components, DefaultAction: defaultAction, CommitActions: commitActionIDs(screen.Actions)}
 	if renderer.mapTiles != nil {
 		config.ComponentOptions = map[string]any{mapsComponent: renderer.mapTiles}
 	}
@@ -380,8 +381,7 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 		}
 	}
 	if screen.Form != nil {
-		controls = append(controls, images, attachments)
-		controls = append(controls, componentMarkup(screen.Components, slottedComponents))
+		controls = appendFormExtras(controls, screen, images, attachments, slottedComponents)
 		if len(details) != 0 {
 			heading := screen.Form.DetailsTitle
 			if heading == "" {
@@ -390,7 +390,7 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 			controls = append(controls, render.Tag("details", detailAttrs, render.Tag("summary", nil, render.Text(heading)), render.Tag("div", map[string]string{"class": "gfw-detail-fields"}, details...)))
 		}
 	}
-	controls = append(controls, render.Tag("p", map[string]string{"class": "gfm-save-status", "data-gfw-status": "", "role": "status", "aria-live": "polite"}, render.Text(status)))
+	controls = append(controls, composerDraftHidden(screen.Composer), render.Tag("p", map[string]string{"class": "gfm-save-status", "data-gfw-status": "", "role": "status", "aria-live": "polite"}, render.Text(status)))
 	formAttrs := map[string]string{"id": "gfw-form", "method": "post", "action": ActionPath, "data-gfw-form": ""}
 	if screen.Form != nil {
 		formAttrs["class"] = "gfm-document"
@@ -475,11 +475,39 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 	return rendererStyle.WrapHTML(render.Tag("div", screenAttrs, mobileui.Screen(page, content...)))
 }
 
+func commitActionIDs(actions []nativeui.Action) []string {
+	var ids []string
+	for _, action := range actions {
+		if action.Commit {
+			ids = append(ids, action.ID)
+		}
+	}
+	return ids
+}
+
+func appendFormExtras(controls []render.HTML, screen nativeui.Screen, images, attachments render.HTML, slotted map[string]bool) []render.HTML {
+	components := componentMarkup(screen.Components, slotted)
+	if screen.Form.ComponentsFirst {
+		out := make([]render.HTML, 0, len(controls)+3)
+		out = append(out, components)
+		out = append(out, controls...)
+		return append(out, images, attachments)
+	}
+	return append(controls, images, attachments, components)
+}
+
+func setFullBleedAttr(fullBleed bool, attrs map[string]string) {
+	if fullBleed {
+		attrs["data-gfw-fullbleed"] = "true"
+	}
+}
+
 func applyScreenThemeAttrs(theme *nativeui.ScreenTheme, attrs map[string]string) {
 	if theme == nil {
 		return
 	}
 	attrs["data-gfw-themed"] = "true"
+	setFullBleedAttr(theme.FullBleed, attrs)
 	if theme.Appearance == "dark" || theme.Appearance == "light" {
 		attrs["data-gfw-appearance"] = theme.Appearance
 	}
@@ -750,6 +778,13 @@ func composerActionButton(route string, composerDisabled bool, act nativeui.Comp
 	return render.Tag("button", attrs, content)
 }
 
+func composerDraftHidden(composer *nativeui.Composer) render.HTML {
+	if composer == nil || composer.DraftKey == "" {
+		return render.Raw("")
+	}
+	return hidden(nativeui.ComposerDraftValueKey, composer.DraftKey)
+}
+
 func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[string]bool) render.HTML {
 	composer := screen.Composer
 	if composer == nil {
@@ -803,7 +838,7 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 		editing = composer.Edit.Text()
 		editID = composer.Edit.ID
 	}
-	children = append(children, hidden(nativeui.ComposerEditValueKey, editID))
+	children = append(children, hidden(nativeui.ComposerEditValueKey, editID), hidden(nativeui.ComposerDraftValueKey, composer.DraftKey))
 	if !usesCard {
 		inputAttrs := map[string]string{
 			"type":                    "text",

@@ -948,7 +948,14 @@ func TestWebViewServerRenderUsesTheViewportCookie(t *testing.T) {
 	fixture.mu.Unlock()
 	mustErrIf(t, last.Width != 1180 || last.Height != 820 || last.Scale != 2 || last.DeviceClass != nativeui.DeviceClassTablet || last.Orientation != nativeui.OrientationLandscape,
 		"server render viewport = %+v", last)
-	for _, malformed := range []string{"1180x820", "wide", "1180x820x2xwatch", "99999x820x2xtablet", "1180x820x9xtablet", "-5x820x2xphone", "0x0x1xphone"} {
+	if page := fixture.get(t, "/", "1200x800x2xdesktopx28x78x0"); !strings.Contains(page, "Two columns") {
+		t.Fatal("the viewport cookie with titlebar insets did not reach the server render")
+	}
+	fixture.mu.Lock()
+	last = fixture.seen[len(fixture.seen)-1]
+	fixture.mu.Unlock()
+	mustErrIf(t, last.Titlebar != (nativeui.TitlebarInsets{Height: 28, Leading: 78}), "server render titlebar = %+v", last.Titlebar)
+	for _, malformed := range []string{"1180x820", "wide", "1180x820x2xwatch", "99999x820x2xtablet", "1180x820x9xtablet", "-5x820x2xphone", "0x0x1xphone", "1200x800x2xdesktopx300x78x0", "1200x800x2xdesktopx-1x78x0"} {
 		if page := fixture.get(t, "/", malformed); !strings.Contains(page, "One column") {
 			t.Fatalf("malformed cookie %q changed the layout", malformed)
 		}

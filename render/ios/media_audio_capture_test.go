@@ -678,11 +678,12 @@ func TestUIKitScanARAdmissionSourceContract(t *testing.T) {
 
 	native := compactSwift(readSource(t, Sources, "GofastrNative.swift"))
 	requireCompact(t, native, "GofastrNative.swift lost the admitted-action wiring for scan and AR",
-		`let admittedAction = foregroundID == nil && actionGeneration != nil && actionGeneration == self.host.foregroundGeneration`,
+		`foregroundID: String? = nil, actionGeneration: Int,`,
+		`let admittedAction = foregroundID == nil && actionGeneration == self.host.foregroundGeneration`,
 		"admittedAction: Bool = false, actionGeneration: Int? = nil) {",
-		"self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier,",
-		"self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: presentationID,",
-		"self.apply(response)\n",
+		"self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier, actionGeneration: actionGeneration,",
+		"self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: presentationID, actionGeneration: actionGeneration,",
+		"self.apply(response, actionGeneration: actionGeneration)\n",
 		"let admittedClipboard = service.clipboard?.requiresForegroundAdmission == true && clipboardGeneration != nil")
 	if n := strings.Count(native, compactSwift("admittedAction: admittedAction, actionGeneration: actionGeneration)")); n != 1 {
 		t.Fatalf("only the action's own reply may pass admittedAction to apply, found %d", n)

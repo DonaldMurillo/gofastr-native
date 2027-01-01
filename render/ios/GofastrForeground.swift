@@ -1,5 +1,47 @@
 import UIKit
 
+struct MobilePopoverAnchor {
+    #if canImport(UIKit)
+    weak var view: UIView?
+    weak var barButtonItem: UIBarButtonItem?
+
+    static let none = MobilePopoverAnchor()
+
+    static func view(_ view: UIView?) -> MobilePopoverAnchor {
+        MobilePopoverAnchor(view: view, barButtonItem: nil)
+    }
+
+    static func barButtonItem(_ item: UIBarButtonItem?) -> MobilePopoverAnchor {
+        MobilePopoverAnchor(view: nil, barButtonItem: item)
+    }
+
+    func apply(to popover: UIPopoverPresentationController, fallback source: UIViewController) {
+        if let view, view.window != nil, view.isDescendant(of: source.view) {
+            popover.barButtonItem = nil
+            popover.sourceView = view
+            popover.sourceRect = view.bounds
+            return
+        }
+        if let barButtonItem, Self.controllerOwnsBarButtonItem(source, barButtonItem) {
+            popover.barButtonItem = barButtonItem
+            return
+        }
+        popover.barButtonItem = nil
+        popover.sourceView = source.view
+        let y = max(source.view.safeAreaInsets.top, source.view.bounds.maxY - source.view.safeAreaInsets.bottom - 1)
+        popover.sourceRect = CGRect(x: source.view.bounds.midX, y: y, width: 1, height: 1)
+    }
+
+    private static func controllerOwnsBarButtonItem(_ source: UIViewController, _ item: UIBarButtonItem) -> Bool {
+        if source.navigationItem.rightBarButtonItems?.contains(where: { $0 === item }) == true { return true }
+        if source.navigationItem.leftBarButtonItems?.contains(where: { $0 === item }) == true { return true }
+        return false
+    }
+    #else
+    static let none = MobilePopoverAnchor()
+    #endif
+}
+
 protocol MobileForegroundTask: AnyObject {
     var identifier: String { get }
     func show()
@@ -38,6 +80,7 @@ final class MobileForegroundCoordinator {
     }
 
     var isActive: Bool { active != nil }
+    var activeServiceID: String? { (active as? MobileServiceTask)?.identifier }
 
     func cancel() {
         guard let active else { return }
@@ -130,10 +173,17 @@ final class MobileForegroundCoordinator {
 
     @discardableResult
     func show(_ model: MobilePresentation, identifier: String, from source: UIViewController,
+              anchor: MobilePopoverAnchor = .none,
               respond: @escaping (String, [String]) -> Void) -> Bool {
         guard ["alert", "confirmation", "menu", "dialog", "sheet"].contains(model.kind),
               let focus = begin(identifier, source: source) else { return false }
-        return present(MobilePresentationTask(model, identifier: identifier, source: source, focus: focus, respond: respond), from: source, focus: focus)
+        #if canImport(UIKit)
+        let task = MobilePresentationTask(model, identifier: identifier, source: source, focus: focus, anchor: anchor, respond: respond)
+        #else
+        _ = anchor
+        let task = MobilePresentationTask(model, identifier: identifier, source: source, focus: focus, respond: respond)
+        #endif
+        return present(task, from: source, focus: focus)
     }
 
     @discardableResult
@@ -219,12 +269,14 @@ final class MobileForegroundCoordinator {
               isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
               allowAudioRouteSelection: Bool = true,
               passkeysConfiguration: MobilePasskeysConfiguration = .disabled,
+              composerImagePasteToken: Int? = nil,
               openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
         let runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true,
                                           admittedAction: admittedAction, isForegroundActive: isForegroundActive,
                                           allowAudioRouteSelection: allowAudioRouteSelection,
                                           passkeysConfiguration: passkeysConfiguration,
+                                          composerImagePasteToken: composerImagePasteToken,
                                           queue: serviceRunnerQueue, clipboardAdapter: clipboardAdapter)
         return present(MobileServiceTask(model, identifier: identifier, source: source, focus: focus,
                                          queue: serviceWireQueue, runner: runner, respond: respond), from: source, focus: focus)

@@ -473,6 +473,7 @@ try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
 checkSecondaryWindowRouteValidation()
+try checkFullBleedWindowChrome(in: filesTemp)
 for acceptsSecondaryWindows in [false, true] {
     for quit in [false, true] {
         try checkSecondaryWindowsLegacyDiscard(in: filesTemp, acceptsSecondaryWindows: acceptsSecondaryWindows, quit: quit)

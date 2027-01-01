@@ -208,6 +208,10 @@ func viewTextShadow(v *nativeui.View) *nativeui.ShadowStyle {
 
 // paintOps lists what the view draws at now. focused reports whether the
 // host node has the window's focus, which shows its focused target.
+func viewUsesInnerArea(st nativeui.ViewStyle, safeAreaTop float64) bool {
+	return st.Padding != nil || (st.SafeArea && safeAreaTop > 0)
+}
+
 func (h *viewHost) paintOps(now time.Time, focused bool) []viewOp {
 	if len(h.order) == 0 {
 		return nil
@@ -256,7 +260,7 @@ func (h *viewHost) paintOps(now time.Time, focused bool) []viewOp {
 				ops = append(ops, op)
 			}
 		}
-		top, leading, bottom, trailing := viewPaddingOf(v)
+		top, leading, bottom, trailing := h.paddingOf(v)
 		inner := viewRect{leading, top, max(0, it.frame.W-leading-trailing), max(0, it.frame.H-top-bottom)}
 		inside := func(r viewRect) viewOp {
 			op := base
@@ -278,7 +282,7 @@ func (h *viewHost) paintOps(now time.Time, focused bool) []viewOp {
 		case nativeui.ViewButton, nativeui.ViewBadge:
 			label := v.Label
 			area := viewRect{0, 0, it.frame.W, it.frame.H}
-			if v.Style != nil && v.Style.Padding != nil {
+			if v.Style != nil && viewUsesInnerArea(*v.Style, h.safeAreaTop) {
 				area = inner
 			}
 			if v.Kind == nativeui.ViewButton && v.Icon != "" {

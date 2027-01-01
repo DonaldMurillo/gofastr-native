@@ -464,6 +464,9 @@ type DragSource struct {
 	// before lifting the drag preview, so quick taps stay taps while a still press
 	// lifts the drag bubble without needing to pan first.
 	HoldDelayMs int `json:"holdDelayMs,omitempty"`
+	// HandleID names a descendant node ID whose pan starts dragging this node
+	// immediately (0ms delay), even when HoldDelayMs is set (UIKit).
+	HandleID string `json:"handleId,omitempty"`
 	// ExtractFromID names a node ID whose visual content (such as an image layer)
 	// is lifted into a circular drag preview while the source node animates inward
 	// and dims for the duration of the drag (UIKit and Android).

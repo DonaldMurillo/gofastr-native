@@ -488,7 +488,8 @@ func TestThemedFormScreenAttributesAndStyles(t *testing.T) {
 	checkVars("8-digit", rgbaStyle, map[string]string{"--color-bg": "#0b0e14cc", "--gfw-input-surface": "#1f2127", "--gfw-input-border": "#32353a", "--gfw-composer-send-fg": "#ffffff"})
 	requireContains(t, "served webview.css", strings.ReplaceAll(css, " ", ""), `[data-gfw-screen][data-gfw-appearance="dark"]`, `color-scheme:dark`, `--color-danger:#f87171`,
 		`[data-gfw-screen].gfw-input:focus-visible`, `[data-gfw-screen].gfw-input::placeholder`,
-		`color:var(--gfw-composer-send-fg,#fff)`, `[data-gfw-screen].gfw-combobox-listbox`)
+		`color:var(--gfw-composer-send-fg,#fff)`, `[data-gfw-screen].gfw-combobox-listbox`,
+		`[data-gfm-platform="macos"].gfw-tabs{top:0;bottom:0;inset-inline:0auto;width:13.5rem;flex-direction:column;gap:2px;padding:calc(12px+var(--gfw-titlebar-height,0px))10px12px;`)
 }
 
 func TestComboboxSSRMarkupAndSubmission(t *testing.T) {

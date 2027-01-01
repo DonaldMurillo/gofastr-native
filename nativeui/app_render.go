@@ -32,6 +32,9 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		return Screen{}, err
 	}
 	request.Viewport = viewportFrom(ctx)
+	request.Instance = instanceFrom(ctx)
+	request.ForAction = forActionFrom(ctx)
+	request.Refresh = refreshFrom(ctx)
 	screen, err := invokeScreen(route.Screen, ctx, request)
 	if err != nil {
 		return Screen{}, err
@@ -125,8 +128,13 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 			return Screen{}, definitionAt(route.Path, "actions", fmt.Errorf("nativeui: action %q requires a registered literal window route", action.ID))
 		}
 	}
-	if contract, ok := RendererContract(ctx); !ok || contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable {
+	contract, _ := RendererContract(ctx)
+	if contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable {
 		hideWindowActions(&screen)
+	}
+	if screen.Composer != nil {
+		screen.Composer.ImagePaste = screen.Composer.imagePasteFor(contract)
+		screen.Composer.PersistDraft = screen.Composer.supportsPersistence(contract)
 	}
 	if screen.Progress != nil {
 		progress := *screen.Progress
