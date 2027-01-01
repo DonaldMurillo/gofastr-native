@@ -23,7 +23,7 @@ cmd/gofastr-native/internal/provision/ios_provisioning.go (EntitlementSet).Allow
 cmd/gofastr-native/internal/sharecmd/share_command.go PrepareShare 51
 cmd/gofastr-native/ios.go pickSimulator 27
 cmd/gofastr-native/ios_extension_plist.go mergeIOSExtensionPlist 28
-cmd/gofastr-native/ios_features.go buildIOSExtensions 36
+cmd/gofastr-native/ios_features.go buildIOSExtensions 34
 cmd/gofastr-native/ios_release.go buildIOSDevice 68
 cmd/gofastr-native/ios_release.go packIPA 29
 cmd/gofastr-native/ios_release.go verifyDeviceApp 28

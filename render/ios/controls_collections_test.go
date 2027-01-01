@@ -662,6 +662,8 @@ func TestSectionedListAndReorderUIKitContracts(t *testing.T) {
 			`retry(transportError: error.localizedDescription)`, `retry(protocolError: reply.error?.message)`,
 			`reply.acceptedCapabilities(negotiation)`, `routeCapabilities = capabilities`,
 			`guard let target = host.routeScreen(route, duringStartup: starting) else { return false }`,
+			`let inactive = !host.active || privacyLockPending || UIApplication.shared.applicationState != .active`,
+			`if starting || inactive { pendingStartupRoute = MobilePendingRoute(route: route, screen: target) }`,
 			`pendingStartupRoute = MobilePendingRoute(route: route, screen: target)`,
 			`if let route = pending?.routeIfSupported(by: host.routeCapabilities)`,
 			`func numberOfSections(in tableView: UITableView) -> Int`,
