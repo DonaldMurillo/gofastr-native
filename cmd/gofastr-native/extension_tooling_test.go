@@ -838,3 +838,86 @@ func TestLocalNetworkManifest(t *testing.T) {
 	}
 	assertCLI(t, 2, "requires Android and --renderer native", "build", "--platform", "android", "--pkg", notesPkg, "--renderer", "webview", "--android-local-network", "--dry-run")
 }
+
+func TestReadinessStreamsAndFilterFailure(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("NOT RUN: no sh")
+	}
+	probe := func(name, script string, args ...string) ([]byte, error) {
+		return readinessOutput(exec.CommandContext(t.Context(), "sh", "-c", script), name, args)
+	}
+	got, err := probe("plutil", `echo warning >&2; printf '{"ok":true}'`)
+	if err != nil || string(got) != `{"ok":true}` {
+		t.Fatalf("JSON: %q %v", got, err)
+	}
+	got, err = probe("codesign", `printf TeamIdentifier=TEAM >&2; echo other`, "-d")
+	if err != nil || string(got) != "TeamIdentifier=TEAM" {
+		t.Fatalf("signature: %q %v", got, err)
+	}
+	if _, err = probe("xcrun", "echo broken >&2; exit 1"); err == nil || !strings.Contains(err.Error(), "broken") {
+		t.Fatalf("diagnostic: %v", err)
+	}
+	var out bytes.Buffer
+	r := runner{ctx: t.Context(), out: &out}
+	err = r.runFiltered("test", func(string) bool { panic("private") }, "dropped", "sh", "-c", `printf 'first\nlast'`)
+	if err == nil || strings.Contains(err.Error(), "private") || !strings.Contains(out.String(), "first\nlast") {
+		t.Fatalf("filter: %v %q", err, out.String())
+	}
+}
+
+func TestPinnedLibraryPublication(t *testing.T) {
+	dir := t.TempDir()
+	lib := pushLibrary{group: "test", name: "app", version: "1", ext: "jar", sha256: projectfs.BytesSHA256([]byte("new"))}
+	root := mustVal(os.OpenRoot(dir))(t)
+	defer root.Close()
+	file := filepath.Join(dir, lib.file())
+	mustWrite(t, file, "old")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := publishLibrary(ctx, root, lib.file(), []byte("new")); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if got := mustReadStr(t, file); got != "old" {
+		t.Fatalf("cancelled write: %q", got)
+	}
+	if entries := mustVal(os.ReadDir(dir))(t); len(entries) != 1 {
+		t.Fatal("temporary file leaked")
+	}
+	must(t, publishLibrary(t.Context(), root, lib.file(), []byte("new")))
+	must(t, fetchAndroidLibraries(t.Context(), dir, []pushLibrary{lib}, io.Discard))
+	copy := mustVal(stageLibrary(t.Context(), dir, t.TempDir(), lib))(t)
+	mustWrite(t, file, "changed")
+	if mustReadStr(t, copy) != "new" {
+		t.Fatal("staged file followed cache replacement")
+	}
+	if _, err := stageLibrary(t.Context(), dir, t.TempDir(), lib); err == nil {
+		t.Fatal("wrong digest accepted")
+	}
+}
+
+func TestLibraryAndAssetRejectLinks(t *testing.T) {
+	dir := t.TempDir()
+	lib := pushLibrary{group: "test", name: "app", version: "1", ext: "jar", sha256: projectfs.BytesSHA256([]byte("outside"))}
+	victim := filepath.Join(t.TempDir(), "victim")
+	mustWrite(t, victim, "outside")
+	if err := os.Symlink(victim, filepath.Join(dir, lib.file())); err != nil {
+		t.Skipf("NOT RUN: %v", err)
+	}
+	if err := fetchAndroidLibraries(t.Context(), dir, []pushLibrary{lib}, io.Discard); err == nil {
+		t.Fatal("symlink hit in cache")
+	}
+	build := t.TempDir()
+	must(t, os.Symlink(filepath.Dir(victim), filepath.Join(build, "verified")))
+	source := t.TempDir()
+	mustWrite(t, filepath.Join(source, lib.file()), "outside")
+	if _, err := stageLibrary(t.Context(), source, build, lib); err == nil {
+		t.Fatal("verified output followed symlink")
+	}
+	must(t, os.Symlink(filepath.Dir(victim), filepath.Join(dir, "sub")))
+	if _, err := extensionAsset(dir, "sub/victim", 100); err == nil {
+		t.Fatal("asset escaped through subdirectory")
+	}
+	if mustReadStr(t, victim) != "outside" {
+		t.Fatal("outside file changed")
+	}
+}

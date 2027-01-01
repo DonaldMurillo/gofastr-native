@@ -32,6 +32,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/passkeys"
 	"github.com/DonaldMurillo/gofastr-native/device/photos"
 	"github.com/DonaldMurillo/gofastr-native/device/push"
+	"github.com/DonaldMurillo/gofastr-native/device/quickactions"
 	"github.com/DonaldMurillo/gofastr-native/device/refresh"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
 	"github.com/DonaldMurillo/gofastr-native/device/securestore"
@@ -39,6 +40,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/sharein"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
+	"github.com/DonaldMurillo/gofastr-native/device/spotlight"
 	"github.com/DonaldMurillo/gofastr-native/device/statusbar"
 	"github.com/DonaldMurillo/gofastr-native/device/storereview"
 	"github.com/DonaldMurillo/gofastr-native/device/widgets"
@@ -78,6 +80,8 @@ type ServiceRequest struct {
 	SecureStorage  *securestore.Request         `json:"secureStorage,omitempty"`
 	Location       *location.Request            `json:"location,omitempty"`
 	Widget         *widgets.Request             `json:"widget,omitempty"`
+	QuickActions   *quickactions.Request        `json:"quickActions,omitempty"`
+	Spotlight      *spotlight.Request           `json:"spotlight,omitempty"`
 	Scan           *scanner.Request             `json:"scan,omitempty"`
 	OCR            *ocr.Request                 `json:"ocr,omitempty"`
 	AR             *ar.Request                  `json:"ar,omitempty"`
@@ -113,6 +117,8 @@ type ServiceResult struct {
 	SecureStorage  *securestore.Result         `json:"secureStorage,omitempty"`
 	Location       *location.Result            `json:"location,omitempty"`
 	Widget         *widgets.State              `json:"widget,omitempty"`
+	QuickActions   *quickactions.State         `json:"quickActions,omitempty"`
+	Spotlight      *spotlight.State            `json:"spotlight,omitempty"`
 	Scan           *scanner.Result             `json:"scan,omitempty"`
 	OCR            *ocr.Result                 `json:"ocr,omitempty"`
 	AR             *ar.Result                  `json:"ar,omitempty"`
@@ -165,7 +171,7 @@ func (r ServiceRequest) Validate() error {
 		r.Browser != nil, r.Contacts != nil, r.Notification != nil, r.Share != nil, r.Print != nil, r.SavePhoto != nil,
 		r.Clipboard != nil, r.OpenURL != nil, r.Handoff != nil, r.AppSettings != nil, r.KeepAwake != nil, r.Audio != nil,
 		r.AudioRoute != nil, r.MediaControls != nil, r.Speech != nil, r.StatusBar != nil, r.StoreReview != nil,
-		r.Orientation != nil, r.IncomingShare != nil, r.SecureStorage != nil, r.Widget != nil, r.Location != nil,
+		r.Orientation != nil, r.IncomingShare != nil, r.SecureStorage != nil, r.Widget != nil, r.QuickActions != nil, r.Spotlight != nil, r.Location != nil,
 		r.Scan != nil, r.OCR != nil, r.AR != nil, r.Authentication != nil, r.Passkey != nil, r.Calendar != nil,
 		r.Refresh != nil, r.BackgroundJob != nil, r.IAP != nil, r.Extension != nil,
 	} {
@@ -225,6 +231,10 @@ func (r ServiceRequest) Validate() error {
 		return r.Calendar.Validate()
 	case r.Widget != nil:
 		return validateNonCommit(hasWidgetActions(&r) && r.Commit, "nativeui: widget actions cannot commit editor state", r.Widget.Validate)
+	case r.QuickActions != nil:
+		return validateNonCommit(r.Commit, "nativeui: quick actions cannot commit editor state", r.QuickActions.Validate)
+	case r.Spotlight != nil:
+		return validateNonCommit(r.Commit, "nativeui: spotlight indexing cannot commit editor state", r.Spotlight.Validate)
 	case r.Location != nil:
 		if r.Location.IsGeofence() && r.Commit {
 			return errors.New("nativeui: geofence operations cannot commit editor state")
@@ -275,6 +285,7 @@ func (r ServiceRequest) capability() Capability {
 		{r.Clipboard != nil, CapabilityClipboard}, {r.OpenURL != nil, CapabilityOpenURL}, {r.Handoff != nil, CapabilitySystemHandoff},
 		{r.AppSettings != nil, CapabilityAppSettings}, {r.KeepAwake != nil, CapabilityKeepAwake}, {r.IncomingShare != nil, CapabilityIncomingShares},
 		{r.SecureStorage != nil, CapabilitySecureStorage}, {r.Calendar != nil, CapabilityCalendar}, {r.Location != nil, CapabilityLocation},
+		{r.QuickActions != nil, CapabilityQuickActions}, {r.Spotlight != nil, CapabilitySpotlight},
 		{r.Passkey != nil, CapabilityPasskeys}, {r.Refresh != nil, CapabilityBackgroundRefresh}, {r.BackgroundJob != nil, CapabilityBackgroundJobs},
 		{r.IAP != nil, CapabilityIAP}, {r.StatusBar != nil, CapabilityStatusBar}, {r.MediaControls != nil, CapabilityMediaControls},
 		{r.StoreReview != nil, CapabilityStoreReview}, {r.AudioRoute != nil, CapabilityAudio},
@@ -332,6 +343,8 @@ func (r ServiceRequest) accept(o ServiceResult) error {
 			{r.AppSettings != nil, "nativeui: opening app settings cannot report a permission state"},
 			{r.NFC != nil, "nativeui: NFC outcomes cannot report permission"},
 			{r.Handoff != nil, "nativeui: a system handoff does not report permission state"},
+			{r.QuickActions != nil, "nativeui: quick actions outcomes cannot report permission"},
+			{r.Spotlight != nil, "nativeui: spotlight outcomes cannot report permission"},
 			{r.Location != nil && !location.ValidPermission(location.Permission(o.Permission)), "nativeui: invalid location permission"},
 		} {
 			if chk.bad {
@@ -372,7 +385,7 @@ func (r ServiceRequest) accept(o ServiceResult) error {
 	for _, pair := range [][2]bool{
 		{o.DeviceInfo != nil, r.DeviceInfo != nil}, {o.Push != nil, r.Push != nil}, {o.Calendar != nil, r.Calendar != nil},
 		{o.Contacts != nil, r.Contacts != nil}, {o.IncomingShare != nil, r.IncomingShare != nil}, {o.SecureStorage != nil, r.SecureStorage != nil},
-		{o.Widget != nil, r.Widget != nil}, {o.Authentication != nil, r.Authentication != nil}, {o.Passkey != nil, r.Passkey != nil},
+		{o.Widget != nil, r.Widget != nil}, {o.QuickActions != nil, r.QuickActions != nil}, {o.Spotlight != nil, r.Spotlight != nil}, {o.Authentication != nil, r.Authentication != nil}, {o.Passkey != nil, r.Passkey != nil},
 		{o.Refresh != nil, r.Refresh != nil}, {o.IAP != nil, r.IAP != nil},
 	} {
 		if pair[0] && !pair[1] {
@@ -456,6 +469,10 @@ func (r ServiceRequest) acceptCompleted(o ServiceResult, clipboardRead bool) err
 		return acceptRequired(o.SecureStorage, "nativeui: secure storage result is required", r.SecureStorage.Accept)
 	case r.Widget != nil:
 		return acceptRequired(o.Widget, "nativeui: widget result is required", r.Widget.Accept)
+	case r.QuickActions != nil:
+		return acceptRequired(o.QuickActions, "nativeui: quick actions result is required", r.QuickActions.Accept)
+	case r.Spotlight != nil:
+		return acceptRequired(o.Spotlight, "nativeui: spotlight result is required", r.Spotlight.Accept)
 	case r.Authentication != nil:
 		return r.Authentication.Accept(o.Authentication)
 	case r.Passkey != nil:

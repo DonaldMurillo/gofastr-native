@@ -239,10 +239,10 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 		return fail("invalid_request", "Choose a screen action to start a purchase.")
 	}
 	if def.AppSettings != nil {
-		if !rendererIn(r, "android", "webview") || unavail(CapabilityAppSettings, settings.OpenApp) {
+		if !rendererIn(r, "android", "uikit", "webview") || unavail(CapabilityAppSettings, settings.OpenApp) {
 			return fail("unsupported", "App settings are unavailable in this window.")
 		}
-		if record.resolves != "" {
+		if implicit {
 			return fail("invalid_request", "Choose a screen action to open app settings.")
 		}
 	}
@@ -288,13 +288,8 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 			return fail("unsupported", "This window cannot schedule reminders with action buttons.")
 		}
 	}
-	if hasWidgetActions(def) {
-		if c.Capabilities[CapabilityWidgets] != SupportAvailable || c.Capabilities[CapabilityWidgetActions] != SupportAvailable {
-			return fail("unsupported", "This window cannot publish interactive widget actions.")
-		}
-		if implicit {
-			return fail("invalid_request", "Choose a screen action to publish interactive widget actions.")
-		}
+	if code, msg := checkSurfaceServiceAdmission(c, def, implicit); code != "" {
+		return fail(code, msg)
 	}
 	if def.OpenURL != nil && implicit {
 		return fail("invalid_request", "Choose a screen action to open an external URL.")
@@ -500,6 +495,15 @@ func validateServiceResultPayload(sr *ServiceResult) error {
 	return nil
 }
 
+// Only explicitly public action failures may carry a validator's message
+// and field errors across the command boundary.
+func serviceValidationFailure(err error) *ActionError {
+	if failure := safeFailure(err); failure.Code != "internal" {
+		return failure
+	}
+	return commandFailure("validation", "Invalid service result.")
+}
+
 func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSession, command Command, reply Reply) Reply {
 	if command.RequestID == "" || len(command.RequestID) > 128 || command.ServiceID == "" || command.ServiceResult == nil {
 		reply.Error = commandFailure("invalid_request", "A service result identity is required.")
@@ -508,7 +512,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	// Validate the outcome before encoding it for the result fingerprint.
 	// The JSON encoder replaces invalid UTF-8 in a direct Handle call.
 	if err := validateServiceResultPayload(command.ServiceResult); err != nil {
-		reply.Error = commandFailure("validation", err.Error())
+		reply.Error = serviceValidationFailure(err)
 		return reply
 	}
 	fingerprint, outcome, err := serviceReceipt(command)
@@ -549,7 +553,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	// a completed purchase or a whole entitlement or update list.
 	outcome.IAP.DropOversizeJWS()
 	if err := pending.definition.accept(outcome); err != nil {
-		reply.Error = commandFailure("validation", err.Error())
+		reply.Error = serviceValidationFailure(err)
 		return reply
 	}
 	if session.contract.Renderer == "android" && outcome.MediaControlsID != "" &&
@@ -559,7 +563,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	}
 	if pending.definition.Extension != nil && outcome.Status == EffectCompleted {
 		if err := runtime.app.extensions.AcceptService(*pending.definition.Extension, outcome.Extension); err != nil {
-			reply.Error = commandFailure("validation", err.Error())
+			reply.Error = serviceValidationFailure(err)
 			return reply
 		}
 	}
@@ -763,4 +767,32 @@ func validateServiceEffects(definition ServiceRequest, result Result, outcome Se
 		return errors.New("nativeui: a read-only service cannot commit an editor")
 	}
 	return nil
+}
+
+func checkSurfaceServiceAdmission(c Contract, def *ServiceRequest, implicit bool) (string, string) {
+	if hasWidgetActions(def) {
+		if c.Capabilities[CapabilityWidgets] != SupportAvailable || c.Capabilities[CapabilityWidgetActions] != SupportAvailable {
+			return "unsupported", "This window cannot publish interactive widget actions."
+		}
+		if implicit {
+			return "invalid_request", "Choose a screen action to publish interactive widget actions."
+		}
+	}
+	if def.QuickActions != nil {
+		if c.Capabilities[CapabilityQuickActions] != SupportAvailable {
+			return "unsupported", "This window cannot update home-screen quick actions."
+		}
+		if implicit {
+			return "invalid_request", "Choose a screen action to update home-screen quick actions."
+		}
+	}
+	if def.Spotlight != nil {
+		if c.Capabilities[CapabilitySpotlight] != SupportAvailable {
+			return "unsupported", "This window cannot update system search indexing."
+		}
+		if implicit {
+			return "invalid_request", "Choose a screen action to update system search indexing."
+		}
+	}
+	return "", ""
 }

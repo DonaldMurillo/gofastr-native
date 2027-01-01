@@ -20,17 +20,21 @@ func WriteFile(ctx context.Context, dir, pattern, target string, content []byte)
 	if err := Harden(temporary.Name(), false); err != nil {
 		return err
 	}
-	if _, err := temporary.Write(content); err != nil {
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		return err
-	}
-	if err := temporary.Close(); err != nil {
+	if err := writeAndClose(temporary, content); err != nil {
 		return err
 	}
 	if err := replace(ctx, temporary.Name(), target); err != nil {
 		return err
 	}
 	return SyncDirectory(dir)
+}
+
+func writeAndClose(temporary *os.File, content []byte) error {
+	if _, err := temporary.Write(content); err != nil {
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		return err
+	}
+	return temporary.Close()
 }

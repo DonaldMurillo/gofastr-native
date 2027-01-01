@@ -84,7 +84,7 @@ func validateDeviceFeatures(a app, platform string) error {
 	)
 }
 
-func (a app) hasIOSWidgetExtension() bool { return a.Widgets || a.LiveActivities }
+func (a app) hasIOSWidgetExtension() bool { return a.Widgets || a.LiveActivities || a.IOSControls }
 
 func (a app) liveActivitiesNeedsIOS(notIOSNative bool) bool { return a.LiveActivities && notIOSNative }
 

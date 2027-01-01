@@ -187,6 +187,40 @@ func TestLiveWatchRetainsErrorsAndRejectsSupersededDraft(t *testing.T) {
 	}
 }
 
+func TestReadCallbackFailuresArePrivateAndRetryable(t *testing.T) {
+	first := true
+	app, err := New("/read", Route{Path: "/read", Screen: func(context.Context, Request) (Screen, error) {
+		if first {
+			first = false
+			panic("private")
+		}
+		return Screen{Title: "Ready", Text: "Ready"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Render(t.Context(), "/read", nil); err == nil || strings.Contains(err.Error(), "private") {
+		t.Fatalf("screen failure: %v", err)
+	}
+	if _, err := app.Render(t.Context(), "/read", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var attempts atomic.Int32
+	rt, cmd := liveFixture(t, func(context.Context, Request, string) (string, error) {
+		if attempts.Add(1) == 1 {
+			panic("private")
+		}
+		return "epoch:2", nil
+	}, nil, false)
+	if r := serviceCommand(t, t.Context(), rt, cmd); r.Error == nil || r.Error.Code != "internal" || r.Changed || strings.Contains(r.Error.Message, "private") {
+		t.Fatalf("watch failure: %+v", r)
+	}
+	if r := serviceCommand(t, t.Context(), rt, cmd); r.Error != nil || !r.Changed || r.DataVersion != "epoch:2" {
+		t.Fatalf("watch did not recover: %+v", r)
+	}
+}
+
 func TestWatchSkipsChangedQuery(t *testing.T) {
 	var calls atomic.Int32
 	var changed atomic.Bool
@@ -242,21 +276,5 @@ func TestWatchSkipsChangedQuery(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("refresh did not cancel obsolete watch")
-	}
-}
-
-func TestLiveWatchReleasesWorkerAfterPanic(t *testing.T) {
-	var calls atomic.Int32
-	rt, cmd := liveFixture(t, func(context.Context, Request, string) (string, error) {
-		if calls.Add(1) == 1 {
-			panic("callback failure")
-		}
-		return "epoch:2", nil
-	}, nil, false)
-	if r := serviceCommand(t, t.Context(), rt, cmd); r.Error == nil || r.Error.Code != "internal" || r.Changed {
-		t.Fatalf("panic result: %+v", r)
-	}
-	if r := serviceCommand(t, t.Context(), rt, cmd); r.Error != nil || !r.Changed {
-		t.Fatalf("watch did not recover: %+v", r)
 	}
 }

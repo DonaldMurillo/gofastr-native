@@ -1199,3 +1199,19 @@ func TestGridOpenWhileBusyFollowsTheTileID(t *testing.T) {
 		t.Fatalf("deferred open chose %d: %+v", list.Selected, list.Rows)
 	}
 }
+
+func TestGridDimensionLimits(t *testing.T) {
+	maxInt := int(^uint(0) >> 1)
+	for _, c := range []struct{ w, n, i, g, left, size int }{
+		{101, 3, 0, 4, 0, 31}, {101, 3, 2, 4, 70, 31}, {100, 3, 1, 4, 34, 31},
+		{100, 0, 0, 4, 0, 0}, {100, 2, 2, 4, 0, 0}, {100, 2, -1, 4, 0, 0}, {100, 2, 0, -1, 0, 0},
+		{100, 3, 1, maxInt, 0, 0}, {maxInt, 2, 1, 0, maxInt / 2, maxInt/2 + 1}, {maxInt, maxInt, maxInt - 1, 0, maxInt - 1, 1},
+	} {
+		if x, w := GridSlot(c.w, c.n, c.i, c.g); x != c.left || w != c.size {
+			t.Errorf("slot %+v produced %d,%d", c, x, w)
+		}
+	}
+	if GridExtent(1, 0, 1, 0) != 0 || GridExtent(maxInt, 2, 2, 1) != maxInt || GridExtent(5, 2, 10, 3) != 36 || GridColumns(maxInt, 3) != 3 {
+		t.Fatal("invalid grid dimensions")
+	}
+}

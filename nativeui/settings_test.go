@@ -41,7 +41,7 @@ func TestAppSettingsValidatesHandoffOnly(t *testing.T) {
 	}
 }
 
-func TestAppSettingsRequiresAdvertisedAndroidOperation(t *testing.T) {
+func TestAppSettingsRequiresAdvertisedOperation(t *testing.T) {
 	for _, tc := range []struct {
 		name, renderer string
 		support        Support
@@ -52,7 +52,8 @@ func TestAppSettingsRequiresAdvertisedAndroidOperation(t *testing.T) {
 		{name: "unavailable", renderer: "android", support: SupportUnavailable},
 		{name: "fallback", renderer: "android", support: SupportFallback, operations: []string{settings.OpenApp}},
 		{name: "unadvertised WebView", renderer: "webview", support: SupportAvailable},
-		{name: "other renderer", renderer: "uikit", support: SupportAvailable, operations: []string{settings.OpenApp}},
+		{name: "UIKit without operation", renderer: "uikit", support: SupportAvailable},
+		{name: "other renderer", renderer: "appkit", support: SupportAvailable, operations: []string{settings.OpenApp}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hello := serviceHello(tc.renderer)
@@ -78,6 +79,18 @@ func TestAppSettingsRequiresAdvertisedAndroidOperation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAppSettingsRefusesFileDrop(t *testing.T) {
+	hello := serviceHello("uikit")
+	hello.Capabilities[CapabilityAppSettings] = SupportAvailable
+	hello.Operations = map[Capability][]string{CapabilityAppSettings: {settings.OpenApp}}
+	request := &ServiceRequest{ID: "device", AppSettings: &settings.Request{Operation: settings.OpenApp}}
+	rt, cmd := serviceFixtureWithHello(t, request, func(context.Context, Request, ServiceResult) (Result, error) {
+		t.Fatal("file drop invoked the settings continuation")
+		return Result{}, nil
+	}, nil, hello)
+	assertPresentServiceRefusesDrop(t, rt, cmd.Instance, "start", request)
 }
 
 func TestAppSettingsRefusesServiceContinuation(t *testing.T) {

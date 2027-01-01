@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"image"
 	"image/color"
@@ -20,6 +21,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/inspectcmd"
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/provision"
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/nativeui/appintents"
 )
 
 func assertInvalidUsageFlag(t *testing.T, flagName string) {
@@ -226,6 +228,7 @@ func TestIOSDeviceFeatureExtensionsCompileAgainstSimulatorSDK(t *testing.T) {
 		t.Skip(err)
 	}
 	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "ios", controlSource), "not valid swift")
 	must(t, buildIOSFeatureExtensions(r, a, dir, filepath.Join(dir, "FeatureTest.app"), sdk, simArch()+"-apple-ios16.0-simulator"))
 	for _, name := range []string{"Share", "Widget"} {
 		bundle := filepath.Join(dir, "FeatureTest.app", "PlugIns", name+".appex")
@@ -234,6 +237,32 @@ func TestIOSDeviceFeatureExtensionsCompileAgainstSimulatorSDK(t *testing.T) {
 		}
 		must(t, r.run("verify extension signature", "codesign", "--verify", "--strict", bundle))
 	}
+	widgetMeta := mustReadStr(t, filepath.Join(dir, "FeatureTest.app", "PlugIns", "Widget.appex", "Metadata.appintents", "extract.actionsdata"))
+	assertContainsAll(t, "widget intent metadata", widgetMeta, "GofastrSelectWidgetKindIntent", "GofastrWidgetSlotEntity")
+
+	t.Run("Controls", func(t *testing.T) {
+		ctrlManifest := appintents.Manifest{
+			Shortcuts: appintents.Shortcuts{{ID: "open-home", Title: "Open Home", Phrases: []string{"Open home in {app}"}, TargetRoute: "/home"}},
+			Controls: []appintents.Control{
+				{ID: "home-btn", Kind: appintents.ControlButton, Title: "Home", SystemImage: "house", IntentID: "open-home"},
+				{ID: "focus-toggle", Kind: appintents.ControlToggle, Title: "Focus", ValueLabel: "Focusing", SystemImage: "moon", StateKey: "focus_mode"},
+			},
+		}
+		ctrlSwift, hasControls, err := renderIOSControlWidgets(mustVal(json.Marshal(ctrlManifest))(t))
+		if err != nil || !hasControls {
+			t.Fatalf("renderIOSControlWidgets: has=%v err=%v", hasControls, err)
+		}
+		ctrlDir := t.TempDir()
+		mustWrite(t, filepath.Join(ctrlDir, "ios", controlSource), string(ctrlSwift))
+		ctrlApp := nativeApp(t)
+		ctrlApp.IOSControls, ctrlApp.URLScheme = true, "feature-ctrl"
+		must(t, buildIOSFeatureExtensions(r, ctrlApp, ctrlDir, filepath.Join(ctrlDir, "ControlTest.app"), sdk, simArch()+"-apple-ios16.0-simulator"))
+		bundle := filepath.Join(ctrlDir, "ControlTest.app", "PlugIns", "Widget.appex")
+		must(t, r.run("verify controls extension signature", "codesign", "--verify", "--strict", bundle))
+		ctrlMeta := mustReadStr(t, filepath.Join(bundle, "Metadata.appintents", "extract.actionsdata"))
+		assertContainsAll(t, "controls intent metadata", ctrlMeta,
+			"GofastrSelectWidgetKindIntent", "GofastrControlOpenIntent_home_hbtn", "GofastrControlToggleIntent_focus_htoggle")
+	})
 }
 
 func TestLiveActivitiesFlagsAndExtensionBuild(t *testing.T) {

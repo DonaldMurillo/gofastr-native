@@ -348,27 +348,83 @@ func TestIOSAppIntentSource(t *testing.T) {
 			t.Errorf("accepted %q", invalid)
 		}
 	}
+
+	manifest := appintents.Manifest{
+		Enums:    []appintents.Enum{{ID: "priority", Title: "Priority", Cases: []appintents.EnumCase{{ID: "high", Title: "High", SystemImage: "bolt"}}}},
+		Entities: []appintents.Entity{{ID: "task", Title: "Task", SpotlightIndexed: true}},
+		Shortcuts: appintents.Shortcuts{{
+			ID: "quick-add", Title: "Quick Add", Mode: appintents.ModeBackground, Action: "create",
+			TargetRoute: "/tasks/new", Dialog: "Added {title} in {app}.", ParameterSummary: "Add {title} ({priority})",
+			Phrases: []string{"Add a {$priority} task in {app}"},
+			Parameters: []appintents.Parameter{
+				{ID: "title", Title: "Title"},
+				{ID: "priority", Title: "Priority", Type: appintents.ParamEnum, EnumID: "priority", Default: "high"},
+				{ID: "flag", Title: "Flag", Type: appintents.ParamBool, Optional: true},
+				{ID: "count", Title: "Count", Type: appintents.ParamInt, Optional: true},
+				{ID: "item", Title: "Item", Type: appintents.ParamEntity, EntityID: "task", Optional: true},
+			},
+		}, {
+			ID: "open-inbox", Title: "Open Inbox", Phrases: []string{"Open inbox in {app}"}, TargetRoute: "/inbox",
+		}},
+		Controls: []appintents.Control{
+			{ID: "open-btn", Kind: appintents.ControlButton, Title: "New", SystemImage: "plus", TargetRoute: "/tasks/new"},
+			{ID: "inbox-btn", Kind: appintents.ControlButton, Title: "Inbox", SystemImage: "tray", IntentID: "open-inbox"},
+			{ID: "focus-toggle", Kind: appintents.ControlToggle, Title: "Focus", ValueLabel: "Focusing", SystemImage: "moon", StateKey: "focus_mode"},
+		},
+	}
+	mData := mustVal(json.Marshal(manifest))(t)
+	mSwift := string(mustVal(renderIOSAppIntents(mData))(t))
+	assertContainsAll(t, "Manifest App Intents", mSwift,
+		"enum GofastrEnum_priority: String, AppEnum", "case case_high = \"high\"",
+		"struct GofastrEntity_task: AppEntity", "extension GofastrEntity_task: IndexedEntity",
+		"struct GofastrEntityQuery_task: EntityQuery", "openAppWhenRun: Bool = false",
+		"var input_priority: GofastrEnum_priority", "var input_flag: Bool?", "var input_count: Int?", "var input_item: GofastrEntity_task?",
+		"static var parameterSummary: some ParameterSummary", "ProvidesDialog", "performBackgroundAppIntent(",
+		`"Add a \(\.$input_priority) task in \(.applicationName)"`,
+		"struct GofastrControlOpenIntent_open_hbtn: AppIntent", `app.renderer.openAppIntentRoute("/tasks/new")`,
+		"struct GofastrControlOpenIntent_inbox_hbtn: AppIntent", `app.renderer.openAppIntentRoute("/inbox")`)
+	cSwift, hasControls, err := renderIOSControlWidgets(mData)
+	if err != nil || !hasControls {
+		t.Fatalf("renderIOSControlWidgets failed: has=%v err=%v", hasControls, err)
+	}
+	assertContainsAll(t, "ControlWidgets", string(cSwift),
+		"@available(iOS 18.0, iOSApplicationExtension 18.0, *)",
+		"struct GofastrControlOpenIntent_open_hbtn: AppIntent",
+		"struct GofastrControlOpenIntent_inbox_hbtn: AppIntent",
+		"static var openAppWhenRun: Bool = true",
+		"static var isDiscoverable: Bool = false",
+		"struct GofastrControl_open_hbtn: ControlWidget", "ControlWidgetButton(",
+		"struct GofastrControl_focus_htoggle: ControlWidget", "ControlWidgetToggle(",
+		"SetValueIntent", "GofastrGeneratedControlsBundle")
+	assertNotContainsAny(t, "ControlWidgets unsupported open", string(cSwift), "opensIntent: self", "OpenURLIntent(")
+	resolvedRaw := mustVal(iosintentbind.Resolve(string(mustVal(json.Marshal(manifest.Shortcuts[0]))(t)), `{"title":"Ship","flag":"true","count":"3","item":"t1"}`, "Starter"))(t)
+	assertContainsAll(t, "iosintentbind.Resolve", resolvedRaw, `"mode":"background"`, `"action":"create"`, `"dialog":"Added Ship in Starter."`)
 }
 
 func TestIOSAppIntentsHost(t *testing.T) {
 	r := &runner{ctx: context.Background(), out: io.Discard}
 	a, dir := nativeApp(t), t.TempDir()
 	path := filepath.Join(dir, "renderer", intentSource)
+	staleControl := filepath.Join(dir, controlSource)
+	mustWrite(t, staleControl, "stale control")
 	plain := mustVal(prepareIOSHost(r, a, dir))(t)
 	if slices.Contains(plain, path) {
 		t.Fatal("default host includes App Intents")
 	}
 	assertNotExists(t, path)
-	assertNotContainsAny(t, "default host", mustReadStr(t, filepath.Join(dir, "App.swift")), "Iosintentbind", "openAppIntent")
+	assertNotExists(t, staleControl)
+	plainApp := mustReadStr(t, filepath.Join(dir, "App.swift"))
+	assertNotContainsAny(t, "default host", plainApp, "Iosintentbind", "openAppIntent")
+	assertContainsAll(t, "default host quickactions and spotlight", plainApp, "options.shortcutItem", "performActionFor shortcutItem", "renderer.openQuickAction(", "renderer.openSpotlightActivity(")
 	a.IOSAppIntents = starterShortcuts
 	sources := mustVal(prepareIOSHost(r, a, dir))(t)
 	if !slices.Contains(sources, path) {
 		t.Fatal("App Intents missing from compile inputs")
 	}
 	assertContainsAll(t, "shortcuts", mustReadStr(t, path), `"Create an item in \(.applicationName)"`, `"Add a to-do in \(.applicationName)"`, `shortTitle: "New Item"`, `systemImageName: "plus.circle"`)
-	assertContainsAll(t, "host", mustReadStr(t, filepath.Join(dir, "App.swift")), "IosintentbindRoute(", "values.compactMapValues", "renderer.openAppIntentRoute(route)")
+	assertContainsAll(t, "host", mustReadStr(t, filepath.Join(dir, "App.swift")), "IosintentbindRoute(", "IosintentbindResolve(", "performBackgroundAppIntent(", "values.compactMapValues", "renderer.openAppIntentRoute(route)")
 	assertNotContainsAny(t, "plist", mustReadStr(t, filepath.Join(dir, "Info.plist")), "NSSiriUsageDescription", "CFBundleURLTypes")
-	assertContainsAll(t, "renderer", mustReadStr(t, filepath.Join(dir, "renderer", "GofastrNative.swift")), "func openAppIntentRoute(", "pendingStartupRoute = MobilePendingRoute(", "return openLocalRoute(route)")
+	assertContainsAll(t, "renderer", mustReadStr(t, filepath.Join(dir, "renderer", "GofastrNative.swift")), "func openAppIntentRoute(", "func openQuickAction(", "func openSpotlightActivity(", "func runBackgroundAppIntent(", "pendingStartupRoute = MobilePendingRoute(", "return openLocalRoute(route)")
 	must(t, pruneGeneratedSources(r, []string{filepath.Join(dir, "renderer")}, plain))
 	assertNotExists(t, path)
 }
@@ -691,6 +747,22 @@ func TestIOSDeviceDryRunPlan(t *testing.T) {
 	}
 	stdout, _ = assertCLI(t, 0, "", append(args, "--profile", "release", "--build-number", "4")...)
 	checkIOSSigningPlan(t, planText(stdout), 3, false)
+
+	wildcard := newFakeProfile("*")
+	wildcardPath := filepath.Join(t.TempDir(), "wildcard.mobileprovision")
+	mustWrite(t, wildcardPath, "cms")
+	injectProfileDecoder(t, func(_ *runner, _ string) ([]byte, error) { return wildcard.xml(), nil })
+	liveArgs := []string{"build", "--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run", "--id", id, "--out", t.TempDir(), "--team-id", testTeam, "--sign-identity", wildcard.sha1(),
+		"--provisioning-profile", wildcardPath, "--live-activities", "--url-scheme", "notes-live", "--widget-provisioning-profile", wildcardPath}
+	liveOut, _ := assertCLI(t, 0, "", liveArgs...)
+	checkIOSSigningPlan(t, planText(liveOut), 2, false)
+
+	controlsArgs := []string{"build", "--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run", "--id", id, "--out", t.TempDir(), "--team-id", testTeam, "--sign-identity", wildcard.sha1(),
+		"--provisioning-profile", wildcardPath, "--url-scheme", "notes-ctrl", "--ios-app-intents", "./missing-controls", "--widget-provisioning-profile", wildcardPath}
+	controlsOut, _ := assertCLI(t, 0, "", controlsArgs...)
+	controlsPlan := planText(controlsOut)
+	checkIOSSigningPlan(t, controlsPlan, 2, false)
+	assertContainsAll(t, "controls-only device plan", controlsPlan, "-DGOFASTR_HAS_CONTROLS", "GofastrControlWidgets.swift", "sign the Widget extension with the owner identity")
 }
 
 func TestIOSUniversalLinkProfileGrants(t *testing.T) {

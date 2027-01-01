@@ -18,7 +18,7 @@ func (request Request) Validate() error {
 	return nil
 }
 
-// Result confirms that Android accepted the launch request. Read permission
+// Result confirms that the system accepted the launch request. Read permission
 // status separately after the user returns to the app.
 type Result struct {
 	HandedOff bool `json:"handedOff"`

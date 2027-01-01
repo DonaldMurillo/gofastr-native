@@ -4,11 +4,15 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/examples/chordharp/harpview"
+	"github.com/DonaldMurillo/gofastr-native/examples/chordharp/screens"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
-func decode(t *testing.T) state {
+func decode(t *testing.T) harpview.Snapshot {
 	t.Helper()
-	var s state
+	var s harpview.Snapshot
 	if err := json.Unmarshal([]byte(State()), &s); err != nil {
 		t.Fatal(err)
 	}
@@ -111,5 +115,131 @@ func TestScreenRenders(t *testing.T) {
 	screen := envelope.Screen
 	if screen.Title != "Chord Harp" || len(screen.Components) != 1 || screen.Components[0].Name != "dev.gofastr.chordharp/v1" {
 		t.Fatalf("screen %s", out)
+	}
+}
+
+func TestGuideStaysLocal(t *testing.T) {
+	app, err := screens.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, vp := range []nativeui.Viewport{{Width: 390, Height: 844}, {Width: 844, Height: 390}, {Width: 1024, Height: 768}} {
+		s, err := app.RenderWithViewport(t.Context(), screens.Root, nil, vp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := s.View
+		if root == nil || len(s.Components) != 1 {
+			t.Fatalf("%v: missing instrument", vp)
+		}
+		slot := root
+		if vp.Height >= 520 {
+			if len(root.Children) != 2 {
+				t.Fatalf("%v: missing guide", vp)
+			}
+			slot = &root.Children[1]
+			store := nativeui.NewLocalStore()
+			store.Sync(root)
+			tip := &store.Resolve(root).Children[0]
+			if tip.AccessibilityID != "chordharp.guide" || tip.AccessibilityHint == "" || tip.Animation == nil || tip.LocalMutation == nil || !store.Apply(tip, *tip.LocalMutation, nil) {
+				t.Fatalf("%v: inaccessible or inactive guide", vp)
+			}
+			if next := store.Resolve(root).Children[0].Label; next == tip.Label || next == "" {
+				t.Errorf("%v: guide text did not advance", vp)
+			}
+		}
+		if slot.Kind != nativeui.ViewSlot || slot.ComponentID != s.Components[0].ID {
+			t.Errorf("%v: wrong slot %+v", vp, slot)
+		}
+	}
+}
+
+func TestPadOwnership(t *testing.T) {
+	SetLatch(false)
+	defer Release()
+	p := NewPads()
+	p.Press(1, 0, 99)
+	if p.Slide(1, 0, 3) || p.Lift(1) {
+		t.Fatal("untracked contact played a chord")
+	}
+	p.Press(1, 0, 3)
+	p.Press(2, 1, 6)
+	if p.Slide(1, 0, 3) || p.Slide(2, -1, 3) || decode(t).Short != "Am" {
+		t.Fatal("stationary finger stole the chord")
+	}
+	if !p.Slide(1, 0, 4) || decode(t).Column != 4 {
+		t.Fatal("slide did not take ownership")
+	}
+	if !p.Lift(1) || decode(t).Short != "Am" {
+		t.Fatal("did not return to held A minor")
+	}
+	p.Press(3, 0, 3)
+	p.Lift(2)
+	if s := decode(t); !s.Held || s.Short != "C" {
+		t.Fatalf("lifting older finger changed chord: %+v", s)
+	}
+	next := NewPads()
+	next.Press(1, 1, 6)
+	p.Cancel()
+	if !decode(t).Held {
+		t.Fatal("old view silenced new view")
+	}
+	next.Cancel()
+	if decode(t).Held {
+		t.Fatal("stuck pad after cancel")
+	}
+}
+
+func TestLatchAcrossAudioRestart(t *testing.T) {
+	SetLatch(false)
+	defer SetLatch(false)
+	defer Release()
+	p := NewPads()
+	p.ToggleLatch()
+	p.Press(4, 1, 6)
+	p.Lift(4)
+	p.Cancel()
+	Open(48000)
+	if s := decode(t); !s.Latch || !s.Held || s.Short != "Am" {
+		t.Fatalf("lost latched chord: %+v", s)
+	}
+	p.Press(5, 1, 6)
+	if decode(t).Held || p.Slide(5, 0, 3) {
+		t.Fatal("second tap did not unlatch the chord")
+	}
+	p.ToggleLatch()
+	if !decode(t).Held {
+		t.Fatal("momentary mode lost the finger still down")
+	}
+	p.Lift(5)
+	if decode(t).Held {
+		t.Fatal("momentary chord stuck")
+	}
+}
+
+func TestRestartDuringPlayback(t *testing.T) {
+	SetLatch(false)
+	Open(44100)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			Fill(128)
+		}
+	}()
+	p := NewPads()
+	for range 10 {
+		p.Press(1, 0, 3)
+		Pluck(2, 0)
+		p.Cancel()
+		Open(48000)
+	}
+	<-done
+	if decode(t).Held || loudest(Fill(128)) != 0 {
+		t.Fatal("stale audio after restart")
+	}
+	Pluck(0, 0)
+	if loudest(Fill(4800)) < 1000 {
+		t.Fatal("silent after restart")
 	}
 }

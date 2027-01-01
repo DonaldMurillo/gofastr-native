@@ -3,6 +3,7 @@ package nativeui
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -684,6 +685,10 @@ func TestLiveActivityValidationAndWire(t *testing.T) {
 		AccentHex:      "#34D399",
 		Route:          "/chat/3",
 		AlertRevision:  "msg-42",
+		Actions: []LiveActivityAction{
+			{ID: "reply", Label: "Reply", Icon: "message", Route: "/chat/3?reply=1", Style: "primary"},
+			{ID: "mute", Label: "Mute", Icon: "pause", Route: "/chat/3?mute=1", Style: "destructive"},
+		},
 	}
 	scr := Screen{Route: "/home", Title: "Home", Text: "Hi", LiveActivity: valid}
 	if err := validateScreen(scr, nil); err != nil {
@@ -694,7 +699,7 @@ func TestLiveActivityValidationAndWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	var back LiveActivity
-	if err := json.Unmarshal(raw, &back); err != nil || back != *valid {
+	if err := json.Unmarshal(raw, &back); err != nil || !reflect.DeepEqual(back, *valid) {
 		t.Fatalf("round-trip mismatch: %+v err=%v", back, err)
 	}
 	cases := []struct {
@@ -708,11 +713,134 @@ func TestLiveActivityValidationAndWire(t *testing.T) {
 		{"bad icon", LiveActivity{ID: "a", Title: "Hi", TrailingIcon: "rocket"}, "invalid liveActivity trailingIcon"},
 		{"bad route", LiveActivity{ID: "a", Title: "Hi", Route: "https://example.com"}, "invalid liveActivity route"},
 		{"bad alert rev", LiveActivity{ID: "a", Title: "Hi", AlertRevision: "bad rev"}, "invalid liveActivity alertRevision"},
+		{"too many actions", LiveActivity{ID: "a", Title: "Hi", Actions: make([]LiveActivityAction, 3)}, "at most 2 actions"},
+		{"dup action id", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{{ID: "x", Label: "One", Route: "/a"}, {ID: "x", Label: "Two", Route: "/b"}}}, "liveActivity action id"},
+		{"blank action label", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{{ID: "x", Label: " ", Route: "/a"}}}, "liveActivity action label"},
+		{"bad action icon", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{{ID: "x", Label: "Go", Icon: "rocket", Route: "/a"}}}, "liveActivity action icon"},
+		{"bad action route", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{{ID: "x", Label: "Go", Route: "https://example.com"}}}, "liveActivity action route"},
+		{"bad action style", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{{ID: "x", Label: "Go", Route: "/a", Style: "ghost"}}}, "liveActivity action style"},
+		{"combined actions exceed 4 KB", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{
+			{ID: "x", Label: "One", Route: "/" + strings.Repeat("a", 2000)},
+			{ID: "y", Label: "Two", Route: "/" + strings.Repeat("b", 2000)},
+		}}, "liveActivity payload exceeds"},
+		{"slash escaping exceeds 4 KB", LiveActivity{ID: "a", Title: "Hi", Route: strings.Repeat("/a", 900), Actions: []LiveActivityAction{
+			{ID: "x", Label: "One", Route: strings.Repeat("/b", 400)},
+		}}, "liveActivity payload exceeds"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			la := tc.la
 			err := validateScreen(Screen{Route: "/home", Title: "Home", Text: "Hi", LiveActivity: &la}, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestScreenLocalizationValidationAndWire(t *testing.T) {
+	valid := &ScreenLocalization{
+		Locale:    "es-MX",
+		Direction: "ltr",
+		Strings: map[string]string{
+			ChromeStringBack:           "Atrás",
+			ChromeStringCancel:         "Cancelar",
+			ChromeStringDone:           "Listo",
+			ChromeStringRequiredSuffix: " (obligatorio)",
+		},
+	}
+	if err := validateScreen(Screen{Route: "/home", Title: "Inicio", Text: "Hola", Localization: valid}, nil); err != nil {
+		t.Fatalf("valid ScreenLocalization rejected: %v", err)
+	}
+	raw, err := json.Marshal(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back ScreenLocalization
+	if err := json.Unmarshal(raw, &back); err != nil || back.Locale != valid.Locale || back.Direction != valid.Direction || back.Strings[ChromeStringBack] != "Atrás" {
+		t.Fatalf("round-trip mismatch: %+v err=%v", back, err)
+	}
+	tooMany := make(map[string]string, 65)
+	for i := range 65 {
+		tooMany["k_"+strconv.Itoa(i)] = "v"
+	}
+	cases := []struct {
+		name string
+		loc  ScreenLocalization
+		want string
+	}{
+		{"bad locale", ScreenLocalization{Locale: "es MX"}, "invalid localization locale"},
+		{"bad dir", ScreenLocalization{Direction: "up"}, "invalid localization direction"},
+		{"bad key", ScreenLocalization{Strings: map[string]string{"BadKey": "x"}}, "invalid localization key"},
+		{"control value", ScreenLocalization{Strings: map[string]string{"back": "a\nb"}}, "invalid localization value"},
+		{"too many strings", ScreenLocalization{Strings: tooMany}, "too many localization strings"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loc := tc.loc
+			err := validateScreen(Screen{Route: "/home", Title: "Home", Text: "Hi", Localization: &loc}, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTabBadgeValidationAndWire(t *testing.T) {
+	tabs := []Tab{
+		{ID: "home", Label: "Home", Route: "/home", Badge: "3", BadgeColor: "#6366F1"},
+		{ID: "chat", Label: "Chat", Route: "/chat", Badge: "•"},
+	}
+	app, err := New("/home",
+		Route{Path: "/home", Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{Title: "Home", Text: "Hi", Tabs: tabs, ActiveTab: "home"}, nil
+		}},
+		Route{Path: "/chat", Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{Title: "Chat", Text: "Hi"}, nil
+		}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scr, err := app.Render(context.Background(), "/home", nil)
+	if err != nil {
+		t.Fatalf("valid tab badge rejected: %v", err)
+	}
+	raw, err := json.Marshal(scr.Tabs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Tab
+	if err := json.Unmarshal(raw, &back); err != nil || back != tabs[0] {
+		t.Fatalf("round-trip mismatch: %+v err=%v", back, err)
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := rt.Handle(context.Background(), Command{Version: 1, Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "uikit", Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityShare: SupportFallback}}})
+	if hello.Error != nil {
+		t.Fatalf("hello failed: %v", hello.Error)
+	}
+	opened := rt.Handle(context.Background(), Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/home"})
+	if opened.Error != nil {
+		t.Fatalf("open failed: %v", opened.Error)
+	}
+	media := rt.Handle(context.Background(), Command{Version: 1, Kind: "render-media", Connection: hello.Connection, Instance: opened.Instance})
+	if media.Error != nil || media.Screen == nil || len(media.Screen.Tabs) != 2 || media.Screen.Tabs[0].Badge != "3" {
+		t.Fatalf("render-media missing tab metadata: %+v", media)
+	}
+	for _, tc := range []struct {
+		name string
+		tab  Tab
+		want string
+	}{
+		{"too long badge", Tab{ID: "home", Label: "Home", Route: "/home", Badge: "12345678901234567"}, "invalid tab badge"},
+		{"control badge", Tab{ID: "home", Label: "Home", Route: "/home", Badge: "1\n2"}, "invalid tab badge"},
+		{"bad color", Tab{ID: "home", Label: "Home", Route: "/home", Badge: "3", BadgeColor: "red"}, "invalid tab badgeColor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := app.validateTabs(Screen{Tabs: []Tab{tc.tab}, ActiveTab: "home"})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}

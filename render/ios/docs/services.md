@@ -1,5 +1,19 @@
 # UIKit device services and live collections
 
+## Open this app’s settings
+
+Offer an **Open app settings** action when the negotiated contract reports
+`SupportAvailable` for `OperationSupport(nativeui.CapabilityAppSettings, settings.OpenApp)`.
+UIKit supports the same [request as Android](../../../docs/android.md#app-settings).
+The iOS WebView bridge does not advertise this operation.
+
+The foreground action opens the current app’s page using
+`UIApplication.openSettingsURLString`. The app cannot supply a URL or choose
+another app. A stale or background action returns `cancelled`. A file drop or a
+service continuation cannot trigger the handoff. If iOS accepts the request,
+the result contains `AppSettings.HandedOff` and the action can complete before
+the user returns. Check the relevant permission separately after returning.
+
 ## Snapshots and speech
 
 UIKit advertises [network status](../../../docs/network-status.md) and

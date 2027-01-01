@@ -25,6 +25,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
     private var cancelled = false
     private var switching = false
     private var restoredRoutes = Set<String>()
+    private var appliedTabMetadataGeneration = 0
     var ready: (() -> Void)?
 
     init(screen: MobileScreen, host: MobileHost, reply: MobileReply, restoreHistory: Bool = true) {
@@ -56,10 +57,11 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
             let image = UIImage(systemName: symbols[symbol] ?? symbol) ?? UIImage(systemName: "square.grid.2x2")
             navigation.tabBarItem = UITabBarItem(title: tab.label, image: image, selectedImage: nil)
             navigation.tabBarItem.accessibilityIdentifier = "native.tab.\(tab.id)"
-            navigation.tabBarItem.accessibilityLabel = tab.label
+            applyTabMetadata(tab, to: navigation.tabBarItem)
             return navigation
         }
         viewControllers = navigations
+        appliedTabMetadataGeneration = initial.tabMetadataGeneration
         customizableViewControllers = []
         selectedIndex = tabModels.firstIndex { $0.id == screen.activeTab } ?? 0
         if let chrome {
@@ -82,6 +84,29 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func restore() { restoreTab(0) }
+
+    private func applyTabMetadata(_ tab: MobileTab, to item: UITabBarItem) {
+        if item.title != tab.label { item.title = tab.label }
+        if item.accessibilityLabel != tab.label { item.accessibilityLabel = tab.label }
+        let badge = (tab.badge?.isEmpty == false) ? tab.badge : nil
+        if item.badgeValue != badge { item.badgeValue = badge }
+        if let hex = tab.badgeColor, !hex.isEmpty {
+            item.badgeColor = MobileViewTreeHost.color(hex: hex)
+        } else {
+            item.badgeColor = nil
+        }
+    }
+
+    func syncTabs(_ tabs: [MobileTab]?, generation: Int) {
+        guard let tabs, !tabs.isEmpty, generation > appliedTabMetadataGeneration else { return }
+        appliedTabMetadataGeneration = generation
+        let byID = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (index, model) in tabModels.enumerated() where index < navigations.count {
+            if let updated = byID[model.id] {
+                applyTabMetadata(updated, to: navigations[index].tabBarItem)
+            }
+        }
+    }
 
     func cancel() {
         guard !cancelled else { return }

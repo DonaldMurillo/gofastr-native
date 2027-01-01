@@ -678,19 +678,16 @@ func TestShutdownDrainsCommandsAfterPanic(t *testing.T) {
 	var queued []func() func()
 	c := NewController(testRenderer, app, &recorder{}, func(work func() func()) { queued = append(queued, work) })
 	c.appStarted = true
-	for _, kind := range []string{"first", "second", "third"} {
-		c.command(nativeui.Command{Kind: kind}, func(nativeui.Reply, error) {})
+	type outcome struct {
+		kind string
+		err  error
 	}
-	panics := make(chan any, len(queued))
+	results := make(chan outcome, 3)
+	for _, kind := range []string{"first", "second", "third"} {
+		c.command(nativeui.Command{Kind: kind}, func(_ nativeui.Reply, err error) { results <- outcome{kind, err} })
+	}
 	for _, work := range slices.Backward(queued) {
-		go func() {
-			defer func() {
-				if value := recover(); value != nil {
-					panics <- value
-				}
-			}()
-			work()
-		}()
+		go func() { work()() }()
 	}
 	done := make(chan error, 1)
 	go func() { done <- c.Shutdown() }()
@@ -702,13 +699,20 @@ func TestShutdownDrainsCommandsAfterPanic(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Shutdown did not drain commands queued after a panic")
 	}
-	select {
-	case value := <-panics:
-		if value != "backend failure" {
-			t.Fatalf("panic = %v", value)
+	seen := map[string]bool{}
+	for range queued {
+		select {
+		case result := <-results:
+			if seen[result.kind] || (result.err != nil) != (result.kind == "first") {
+				t.Fatalf("unexpected completion: %+v", result)
+			}
+			if result.err != nil && strings.Contains(result.err.Error(), "backend failure") {
+				t.Fatal("panic details reached renderer")
+			}
+			seen[result.kind] = true
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing command completion")
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("first command did not panic")
 	}
 }
 

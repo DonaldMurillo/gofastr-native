@@ -824,6 +824,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		{`caps.put(Grids.CAPABILITY, "available")`, "Grids.java", "available"}, {`caps.put(RichText.CAPABILITY, "available")`, "RichText.java", "available"},
 		{`if (savePhotos || pickMedia) caps.put(PhotoLibrary.CAPABILITY, "available");`, "PhotoLibrary.java", "available"},
 		{`caps.put(VideoPlayer.CAPABILITY, "available")`, "VideoPlayer.java", "available"}, {"caps.put(StoreReview.CAPABILITY,", "StoreReview.java", "unavailable"},
+		{"caps.put(QuickActions.CAPABILITY,", "QuickActions.java", "available"},
 	} {
 		assertContainsAll(t, tc.file, activity, tc.needle)
 		android[capConst(tc.file)] = tc.val
@@ -1061,7 +1062,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	rendererSources := map[string][]string{
 		"uikit":   {"render/ios/GofastrNative.swift", "render/ios/GofastrServiceRunner.swift", "extension/photos/gofastr-native.extension.json"},
-		"android": {"render/android/GofastrActivity.java", "render/android/BluetoothLE.java", "render/android/MotionSensors.java", "render/android/SystemHandoff.java", "extension/photos/gofastr-native.extension.json"},
+		"android": {"render/android/GofastrActivity.java", "render/android/BluetoothLE.java", "render/android/MotionSensors.java", "render/android/SystemHandoff.java", "render/android/QuickActions.java", "extension/photos/gofastr-native.extension.json"},
 		"webview": {"render/webview/webview.js", "render/webview/services.js", "render/webview/files.js", "mobilehost/android/WebViewServices.java"},
 		"appkit":  {"render/macos/GofastrMac.swift"},
 		"win32":   {"render/windows/windows.go", "render/nativeframe/model.go", "render/nativeframe/services.go", "render/internal/winhost/services_windows.go"},

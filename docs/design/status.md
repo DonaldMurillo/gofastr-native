@@ -1,6 +1,51 @@
 # Status
 
+## Unreleased
+
+- UIKit can [open the current app’s settings](../../render/ios/docs/services.md#open-this-apps-settings)
+  through `app-settings/v1` and `open-app`. The handoff requires a foreground
+  action and reports whether iOS accepted the launch. A live Settings handoff
+  on an iPhone or simulator was NOT RUN.
+- The [desktop GPU renderer](desktop-renderers.md) now advertises number
+  fields, secure text fields, sliders, progress, rich text, tables, grids,
+  sectioned lists and list reordering on macOS and Linux as well as Windows.
+  The macOS and Linux accessibility adapters identify protected text and
+  report read-only progress. The macOS adapter also accepts slider
+  increment and decrement actions. Linux renderer tests passed. Desktop test
+  binaries cross-compiled for macOS and Windows. Native GUI and screen
+  reader checks were NOT RUN.
+- [Screen inspection](../debugging.md) adds `macos-gpu`, `ios-webview`
+  and `tui` profiles. All three opened all 17 Notes screens and the
+  Starter root. These profiles simulate capability negotiation.
+- Incoming WebRTC file offers appear once the local data channel can
+  accept them. The regression test covers an offer arriving before the
+  open callback. Browser tests now report ICE candidate counts on failure.
+
 ## v0.18.0
+
+- **iOS widgets, interactive actions, Live Activity actions, Quick Actions,
+  Spotlight, Siri App Intents, and iOS 18+ ControlWidgets** (`device/widgets`,
+  `device/quickactions`, `device/spotlight`, `nativeui`, `nativeui/appintents`,
+  `render/ios`, `render/android`, `cmd/gofastr-native`):
+  `device/widgets` adds named widget kinds (`Request.Kind`, up to `MaxKinds`),
+  Lock Screen / StandBy `Accessory` payloads, and `Action` icons/styles, and
+  native iOS now implements `widget-actions/v1` parity alongside Lock Screen
+  (`.accessoryCircular`, `.accessoryRectangular`, `.accessoryInline`) and iOS
+  17+ `AppIntentConfiguration` multi-kind feed selection in
+  `GofastrWidgetExtension.swift`. `nativeui.LiveActivity` adds up to 2
+  interactive `Actions` rendered on both Lock Screen and expanded Dynamic
+  Island views. New shared contracts `device/quickactions` (`quick-actions/v1`,
+  iOS `UIApplicationShortcutItem` and Android API 25+ `ShortcutManager`) and
+  `device/spotlight` (`spotlight/v1`, iOS CoreSpotlight + App Group entity
+  storage) validate registered routes and enforce explicit non-committing
+  actions. `nativeui/appintents` adds `Manifest` (`Enums`, Spotlight-backed
+  `Entities`/`IndexedEntity`, typed `ParamBool`/`ParamInt`/`ParamEnum`/`ParamEntity`,
+  Siri `{$param}` phrases, `ParameterSummary`, spoken `Dialog`, `ModeBackground`
+  dispatch via `iosintentbind.Resolve`, and iOS 18+ `ControlWidget` generation
+  into `Widget.appex`). Verified with Go unit tests, capability-matrix parity
+  checks, and `internal/repocheck` on Linux. macOS Swift compilation, iOS
+  Simulator, Android emulator, Siri, WidgetKit, ActivityKit, Control Center,
+  Spotlight, and physical device checks remain NOT RUN.
 
 - **UIKit drag handles and anchored menu popovers** (`nativeui`, `render/ios`):
   `DragHandle(id)` (`DragSource.HandleID`) scopes drag gestures to a handle
@@ -76,6 +121,11 @@
   accept them. The regression test covers an offer arriving before the
   open callback. Browser tests now report ICE candidate counts on failure.
 
+- [Chord Harp](../../examples/chordharp/README.md#phone) mounts the instrument
+  in a declarative screen with local playing tips. Android and UIKit share
+  generated bindings, adaptive control geometry and multi-touch chord handling.
+  Android exposes rhythm, tempo and latch actions to TalkBack. Physical device
+  playback and screen reader checks for this revision are **NOT RUN**.
 - UIKit and Android can [replace a finished form](../mobile-runtime.md#leaving-a-completed-form)
   and load an action destination once. UIKit shows progress during slow
   actions without changing the title. Long grouped labels wrap beside switches.

@@ -88,9 +88,14 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     static func nativeCapabilities(passkeys: MobilePasskeysConfiguration) -> [String: String] {
-        capabilities().merging([
+        let widgetsEnabled = Bundle.main.object(forInfoDictionaryKey: "GofastrWidgets") as? Bool == true
+        return capabilities().merging([
             "notification-actions/v1": "available",
+            "widget-actions/v1": widgetsEnabled ? "available" : "unavailable",
+            "quick-actions/v1": "available",
+            "spotlight/v1": "available",
             "open-url/v1": "available",
+            "app-settings/v1": "available",
             "system-handoff/v1": handoffOperations.isEmpty ? "unavailable" : "available",
             "ar/v1": "available",
             "audio/v1": "available",
@@ -151,7 +156,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         queue.async {
             let decoded = Result { () throws -> MobileServiceRequest in
                 let request = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(requestJSON.utf8))
-                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil {
+                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil {
                     throw MobileServiceFailure.unsupported
                 }
                 if request.passkey != nil, !allowPasskeys {
@@ -324,8 +329,28 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
         if let widget = request.widget {
             guard Self.capabilities()["widgets/v1"] == "available" else { finish(token, MobileServiceResult(status: "unsupported")); return }
+            if !(widget.snapshot?.actions ?? []).isEmpty, !nativeServices {
+                finish(token, MobileServiceResult(status: "unsupported", message: "Interactive widget actions require the native iOS renderer."))
+                return
+            }
             durableServiceActive = true
             MobileWidgetStore(appGroup: Bundle.main.object(forInfoDictionaryKey: "GofastrAppGroup") as? String ?? "").perform(widget) { [weak self] result in self?.finishDictionary(token, result) }
+            return
+        }
+        if let quickActions = request.quickActions {
+            guard nativeServices else { finish(token, MobileServiceResult(status: "unsupported", message: "Quick actions require the native iOS renderer.")); return }
+            durableServiceActive = true
+            MobileQuickActionsStore.perform(quickActions) { [weak self] result in self?.finishDictionary(token, result) }
+            return
+        }
+        if let spotlight = request.spotlight {
+            guard nativeServices else { finish(token, MobileServiceResult(status: "unsupported", message: "Spotlight indexing requires the native iOS renderer.")); return }
+            #if canImport(CoreSpotlight) && os(iOS)
+            durableServiceActive = true
+            MobileSpotlightStore(appGroup: Bundle.main.object(forInfoDictionaryKey: "GofastrAppGroup") as? String ?? "").perform(spotlight) { [weak self] result in self?.finishDictionary(token, result) }
+            #else
+            finish(token, MobileServiceResult(status: "unsupported"))
+            #endif
             return
         }
         if let refresh = request.refresh {
@@ -368,7 +393,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             performClipboard(clipboard, token: token)
             return
         }
-        if request.openURL != nil || request.handoff != nil {
+        if request.openURL != nil || request.handoff != nil || request.appSettings != nil {
             // UIKit owns the handoff once submitted. Wait for its result.
             durableServiceActive = true
             let open: (URL, @escaping (Bool) -> Void) -> Void = { url, completed in
@@ -379,6 +404,13 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 self.durableServiceActive = false
                 self.finish(token, result)
             }
+            request.appSettings?.perform(canPresent: canPresent, open: { callback in
+                guard let target = URL(string: UIApplication.openSettingsURLString) else {
+                    callback(false)
+                    return
+                }
+                open(target, callback)
+            }, completion: settle)
             request.openURL?.perform(open: open, completion: settle)
             request.handoff?.perform(open: open, completion: settle)
             return

@@ -207,6 +207,14 @@ public class AndroidWidgetActionsFixture {
         check(!clearedAction.getData().toString().equals(republished.clicks.get(ACTION_2_ID).intent.getData().toString()),
             "identical republish must use a different PendingIntent identity");
 
+        String savedDefault = context.prefs.getString("snapshot", null);
+        JSONObject namedPublish = publishRequest("Tasks", "Feed", "/notes", List.of()).put("kind", "tasks");
+        check("unsupported".equals(performSync(context, namedPublish).optString("status")), "named kind publish should be unsupported");
+        check("unsupported".equals(performSync(context, JSON.object("operation", "clear", "kind", "tasks")).optString("status")), "named kind clear should be unsupported");
+        check("unsupported".equals(performSync(context, JSON.object("operation", "status", "kind", "tasks")).optString("status")), "named kind status should be unsupported");
+        check("failed".equals(performSync(context, JSON.object("operation", "clear", "kind", "bad/kind")).optString("status")), "invalid kind should fail");
+        check(savedDefault != null && savedDefault.equals(context.prefs.getString("snapshot", null)), "named kind requests must not modify default snapshot");
+
         // 5. GofastrActivity.connect legacy-hello downgrade when older Go runtimes reject widget-actions/v1.
         WidgetConnectHarness.verifyDowngrades();
     }

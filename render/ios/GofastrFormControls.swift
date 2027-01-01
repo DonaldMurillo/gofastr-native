@@ -16,6 +16,7 @@ struct MobileFormChrome {
     let accentColor: UIColor?
     let interfaceStyle: UIUserInterfaceStyle
     let keyboardAppearance: UIKeyboardAppearance
+    let localization: MobileScreenLocalization
 
     private static let themedContainers = NSHashTable<UIViewController>.weakObjects()
     private static let themedWindows = NSMapTable<UIWindow, NSNumber>.weakToStrongObjects()
@@ -45,7 +46,8 @@ struct MobileFormChrome {
         }
     }
 
-    init(theme: MobileScreenTheme?) {
+    init(theme: MobileScreenTheme?, localization: MobileScreenLocalization? = nil) {
+        self.localization = localization ?? MobileScreenLocalization()
         accentColor = theme?.accentHex.flatMap { $0.isEmpty ? nil : MobileViewTreeHost.color(hex: $0) }
         textColor = .label
         placeholderColor = .placeholderText
@@ -480,7 +482,8 @@ final class MobileSecureTextControl: UIStackView {
         inputField.font = .preferredFont(forTextStyle: field.style == "title" ? .title1 : .body)
         inputField.adjustsFontForContentSizeCategory = true
         inputField.accessibilityIdentifier = "native.field.\(field.key)"
-        inputField.accessibilityLabel = field.label + (field.required == true ? " (required)" : "")
+        let suffix = currentChrome.localization.text("required_suffix", fallback: " (required)")
+        inputField.accessibilityLabel = field.label + (field.required == true ? suffix : "")
         inputField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         inputField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         inputField.addTarget(self, action: #selector(editingChanged), for: .editingChanged)
@@ -546,6 +549,7 @@ final class MobileSecureTextControl: UIStackView {
         } else {
             toggleButton.tintColor = nil
         }
+        applyConfiguration()
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -618,7 +622,8 @@ final class MobileSecureTextControl: UIStackView {
         let locked = field.disabled == true || field.readOnly == true
         inputField.isReadOnly = field.readOnly == true
         inputField.isEnabled = field.disabled != true && enabled
-        inputField.accessibilityLabel = field.label + (field.required == true ? " (required)" : "")
+        let suffix = currentChrome.localization.text("required_suffix", fallback: " (required)")
+        inputField.accessibilityLabel = field.label + (field.required == true ? suffix : "")
         if locked {
             suppressEditingChanged = true
             inputField.text = ""
@@ -635,8 +640,10 @@ final class MobileSecureTextControl: UIStackView {
         let symbolName = masked ? "eye" : "eye.slash"
         let image = UIImage(systemName: symbolName)
         toggleButton.setImage(image, for: .normal)
-        toggleButton.setTitle(image == nil ? (masked ? "Show" : "Hide") : nil, for: .normal)
-        toggleButton.accessibilityLabel = masked ? "Show \(field.label)" : "Hide \(field.label)"
+        let showTitle = currentChrome.localization.text("show", fallback: "Show")
+        let hideTitle = currentChrome.localization.text("hide", fallback: "Hide")
+        toggleButton.setTitle(image == nil ? (masked ? showTitle : hideTitle) : nil, for: .normal)
+        toggleButton.accessibilityLabel = masked ? "\(showTitle) \(field.label)" : "\(hideTitle) \(field.label)"
         toggleButton.accessibilityValue = nil
         toggleButton.accessibilityHint = nil
     }

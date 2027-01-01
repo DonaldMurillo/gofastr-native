@@ -91,7 +91,7 @@ func (runtime *Runtime) refreshScreen(ctx context.Context, session *runtimeSessi
 	} else {
 		adaptScreenForContract(contract, &screen)
 		reply.Screen = &Screen{Route: screen.Route, Progress: screen.Progress, Video: screen.Video, Images: screen.Images, Attachments: screen.Attachments,
-			FilePreview: screen.FilePreview, Components: screen.Components}
+			FilePreview: screen.FilePreview, Components: screen.Components, Tabs: screen.Tabs}
 	}
 	return reply
 }

@@ -14,7 +14,7 @@ cmd/gofastr-native/device_features.go validateDeviceFeatures 48
 cmd/gofastr-native/doctor.go doctorAndroid 26
 cmd/gofastr-native/doctor.go doctorGo 26
 cmd/gofastr-native/doctor.go doctorWithOptions 26
-cmd/gofastr-native/doctor_ios_device.go doctorIOSDevice 36
+cmd/gofastr-native/doctor_ios_device.go doctorIOSDevice 34
 cmd/gofastr-native/extensions.go discoverExtensionManifests 37
 cmd/gofastr-native/internal/inspectcmd/inspect_command.go inspectPrint 30
 cmd/gofastr-native/internal/inspectcmd/inspect_command.go validInspectOutput 56
@@ -23,7 +23,6 @@ cmd/gofastr-native/internal/provision/ios_provisioning.go (EntitlementSet).Allow
 cmd/gofastr-native/internal/sharecmd/share_command.go PrepareShare 51
 cmd/gofastr-native/ios.go pickSimulator 27
 cmd/gofastr-native/ios_extension_plist.go mergeIOSExtensionPlist 28
-cmd/gofastr-native/ios_features.go buildIOSExtensions 34
 cmd/gofastr-native/ios_release.go buildIOSDevice 68
 cmd/gofastr-native/ios_release.go packIPA 29
 cmd/gofastr-native/ios_release.go verifyDeviceApp 28
@@ -113,8 +112,8 @@ internal/swiftcheck/swiftcheck.go Prepare 41
 internal/wsclient/wsclient.go (*Conn).ReadText 58
 mobilehost/android_snapshot.go androidSnapshotCommand 27
 nativeui/app.go NewWithExtensions 33
-nativeui/app_dispatch.go (*App).dispatch 84
-nativeui/app_dispatch.go (*App).result 164
+nativeui/app_dispatch.go (*App).dispatch 81
+nativeui/app_dispatch.go (*App).result 149
 nativeui/app_events.go (*AppEvents).handle 27
 nativeui/app_render.go (*App).Render 126
 nativeui/components.go availableAction 149
@@ -141,7 +140,7 @@ nativeui/runtime_hello.go applyRendererPolicy 38
 nativeui/runtime_live.go (*Runtime).watch 30
 nativeui/runtime_presentation.go (*Runtime).respond 41
 nativeui/runtime_refresh.go (*Runtime).refreshScreen 35
-nativeui/runtime_services.go (*Runtime).checkServiceAdmission 188
+nativeui/runtime_services.go (*Runtime).checkServiceAdmission 183
 nativeui/runtime_services.go (*Runtime).presentService 36
 nativeui/runtime_services.go (*Runtime).serviceResult 61
 nativeui/services.go (ServiceRequest).accept 51
@@ -242,7 +241,7 @@ render/nativeframe/controller_presentation.go (*Controller).apply 51
 render/nativeframe/model.go (Renderer).mapScreen 61
 render/nativeframe/services.go (*Controller).service 30
 render/nativeframe/services.go (DesktopServices).advertise 34
-render/tui/tui.go Run 46
+render/tui/tui.go Run 41
 render/tui/widgets.go (*Session).buildFieldControl 60
 render/tui/widgets.go (*Session).buildForm 63
 render/tui/widgets.go (*Session).buildList 148

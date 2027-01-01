@@ -37,7 +37,7 @@ var (
 
 var capabilityMatrix = map[Capability]CapabilitySpec{
 	CapabilityAnnouncement:           {Capability: CapabilityAnnouncement, Renderers: allRenderers, Verification: VerifyEmulator},
-	CapabilityAppSettings:            {Capability: CapabilityAppSettings, Renderers: []string{"android", "webview"}, Verification: VerifyEmulator},
+	CapabilityAppSettings:            {Capability: CapabilityAppSettings, Renderers: mobileWebRenderers, Verification: VerifyEmulator},
 	CapabilityAR:                     {Capability: CapabilityAR, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "AR tracking and plane placement require a physical camera and motion sensors"},
 	CapabilityAudio:                  {Capability: CapabilityAudio, Renderers: mobileWebRenderers, Verification: VerifyRealDevice, RealDeviceReason: "microphone capture, Bluetooth/wired headsets, audio route switching, and OS interruptions require a physical device"},
 	CapabilityBackgroundJobs:         {Capability: CapabilityBackgroundJobs, Renderers: []string{"android"}, Verification: VerifyRealDevice, RealDeviceReason: "OS background job scheduling, Doze mode, and process restart require a physical device"},
@@ -81,6 +81,7 @@ var capabilityMatrix = map[Capability]CapabilitySpec{
 	CapabilityPrivacy:                {Capability: CapabilityPrivacy, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "OS app-switcher screenshot blocking and biometric re-lock behavior require a physical device"},
 	CapabilityProgress:               {Capability: CapabilityProgress, Renderers: allRenderers, Verification: VerifyEmulator},
 	CapabilityPush:                   {Capability: CapabilityPush, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "APNs and FCM token registration and background push delivery require a physical device"},
+	CapabilityQuickActions:           {Capability: CapabilityQuickActions, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "home-screen app-icon quick actions and cold-launch shortcut routing require a physical device"},
 	CapabilityRepeatingNotifications: {Capability: CapabilityRepeatingNotifications, Renderers: []string{"android"}, Verification: VerifyRealDevice, RealDeviceReason: "OS-scheduled repeating notification triggers across Doze and reboot require a physical device"},
 	CapabilityRichText:               {Capability: CapabilityRichText, Renderers: allRenderers, Verification: VerifyEmulator},
 	CapabilityScanner:                {Capability: CapabilityScanner, Renderers: mobileWebRenderers, Verification: VerifyRealDevice, RealDeviceReason: "live barcode scanning and camera focus require physical camera hardware"},
@@ -96,6 +97,7 @@ var capabilityMatrix = map[Capability]CapabilitySpec{
 	CapabilitySlider:                 {Capability: CapabilitySlider, Renderers: allRenderers, Verification: VerifyEmulator},
 	CapabilitySpeechPolicy:           {Capability: CapabilitySpeechPolicy, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "on-device speech pack availability and offline recognition enforcement require a physical device"},
 	CapabilitySpeechRecognition:      {Capability: CapabilitySpeechRecognition, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "live microphone dictation, OS speech permissions, and on-device models require a physical device"},
+	CapabilitySpotlight:              {Capability: CapabilitySpotlight, Renderers: []string{"uikit"}, Verification: VerifyRealDevice, RealDeviceReason: "CoreSpotlight indexing and system search continuation require a physical device"},
 	CapabilityStatusBar:              {Capability: CapabilityStatusBar, Renderers: []string{"android"}, Verification: VerifyRealDevice, RealDeviceReason: "system status-bar icon contrast against real hardware cutouts requires a physical device"},
 	CapabilityStoreReview:            {Capability: CapabilityStoreReview, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "StoreKit and Play In-App Review prompts are suppressed or throttled outside real store environments"},
 	CapabilitySystemHandoff:          {Capability: CapabilitySystemHandoff, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "mail, SMS, and dialer handoffs require installed system carrier and messaging apps on a physical device"},
@@ -105,7 +107,7 @@ var capabilityMatrix = map[Capability]CapabilitySpec{
 	CapabilityView:                   {Capability: CapabilityView, Renderers: viewRenderers, Verification: VerifyEmulator},
 	CapabilityViewPatch:              {Capability: CapabilityViewPatch, Renderers: viewRenderers, Verification: VerifyUnit},
 	CapabilityViewport:               {Capability: CapabilityViewport, Renderers: viewRenderers, Verification: VerifyRealDevice, RealDeviceReason: "safe-area insets, dynamic browser/OS chrome, and virtual keyboard occlusion require a physical phone viewport"},
-	CapabilityWidgetActions:          {Capability: CapabilityWidgetActions, Renderers: []string{"android"}, Verification: VerifyRealDevice, RealDeviceReason: "home-screen launcher widget taps and process wakeups require a physical device"},
+	CapabilityWidgetActions:          {Capability: CapabilityWidgetActions, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "home-screen launcher widget taps and process wakeups require a physical device"},
 	CapabilityWidgets:                {Capability: CapabilityWidgets, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "WidgetKit and AppWidgetProvider launcher rendering and timeline reloads require a physical device"},
 	CapabilityWindowBrightness:       {Capability: CapabilityWindowBrightness, Renderers: []string{"android"}, Verification: VerifyRealDevice, RealDeviceReason: "display backlight brightness overrides have no observable effect in emulators"},
 }

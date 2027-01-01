@@ -551,3 +551,15 @@ func TestViewLocalPatchOverlayAndClear(t *testing.T) {
 		t.Fatalf("set-local-state must clear removed declarations, got %v %+v", err, got.LocalState)
 	}
 }
+
+func TestStyleMergeIgnoresPrivateFields(t *testing.T) {
+	type style struct {
+		Color    string
+		internal int
+	}
+	dst := style{"old", 1}
+	mergeSetFields(reflect.ValueOf(&dst).Elem(), reflect.ValueOf(style{"new", 2}))
+	if dst.Color != "new" || dst.internal != 1 {
+		t.Fatal(dst)
+	}
+}

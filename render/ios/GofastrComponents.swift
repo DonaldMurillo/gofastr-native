@@ -442,12 +442,14 @@ struct MobileListSelectionState {
     }
 }
 
-struct MobileTab: Decodable {
+struct MobileTab: Decodable, Equatable {
     let id: String
     let label: String
     let route: String
     let icon: String?
     let hideBarOnPush: Bool?
+    let badge: String?
+    let badgeColor: String?
 }
 
 struct MobileRequirement: Decodable {
@@ -664,8 +666,9 @@ struct MobileHelloNegotiation {
         "slider/v1",
         "progress/v1", "pdf-preview/v1", "print/v1",
         "table/v1", "grid/v1", "rich-text/v1",
-        "sectioned-list/v1", "list-reorder/v1", "store-review/v1",
+        "sectioned-list/v1", "list-reorder/v1", "store-review/v1", "app-settings/v1",
         "notification-actions/v1", "passkeys/v1",
+        "widget-actions/v1", "quick-actions/v1", "spotlight/v1",
         "view/v1", "view-patch/v1", "viewport/v1"
     ]
 
@@ -1132,6 +1135,49 @@ struct MobileScreenTheme: Decodable, Equatable {
     let accentHex: String?
     let fullBleed: Bool?
     let sheetStyle: String?
+}
+
+struct MobileScreenLocalization: Decodable, Equatable {
+    let locale: String?
+    let direction: String?
+    let strings: [String: String]?
+
+    init(locale: String? = nil, direction: String? = nil, strings: [String: String]? = nil) {
+        self.locale = locale
+        self.direction = direction
+        self.strings = strings
+    }
+
+    var resolvedLocale: Locale? {
+        guard let raw = locale?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        return Locale(identifier: raw)
+    }
+
+    var resolvedDirection: String? {
+        if let dir = direction?.lowercased() {
+            if dir == "rtl" { return "rtl" }
+            if dir == "ltr" { return "ltr" }
+        }
+        guard let raw = locale?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        return Locale.Language(identifier: raw).characterDirection == .rightToLeft ? "rtl" : "ltr"
+    }
+
+    var isRTL: Bool {
+        resolvedDirection == "rtl"
+    }
+
+    func text(_ key: String, fallback: String) -> String {
+        guard let value = strings?[key], !value.isEmpty else { return fallback }
+        return value
+    }
+
+    func prefixed(_ key: String, fallbackPrefix: String, value: String, suffix: String = "") -> String {
+        let pattern = text(key, fallback: fallbackPrefix)
+        if pattern.contains("{1}") {
+            return pattern.replacingOccurrences(of: "{1}", with: value) + suffix
+        }
+        return "\(pattern) \(value)\(suffix)"
+    }
 }
 
 struct MobileViewColorStop: Decodable, Equatable {

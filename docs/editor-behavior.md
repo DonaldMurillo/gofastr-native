@@ -173,6 +173,10 @@ configuration. Never pass a bridge/JSON-supplied filesystem directory. Store key
 are opaque valid UTF-8 strings, not paths: filenames are SHA-256 hashes of keys
 inside that directory. Persisted JSON has no path field, and reads reject unknown
 fields, trailing JSON, unsupported formats, symlinks, and nonregular files.
+Each operation checks the identity of the original directory. If the app
+replaces that directory, open a new store before reading or writing drafts.
+Reads verify the permissions and identity of the opened file. A conditional
+clear checks that the named file still matches the one it read.
 
 The store creates/tightens its directory to `0700`, writes `0600` temporary files
 in that directory, syncs and closes them, atomically renames them into place,

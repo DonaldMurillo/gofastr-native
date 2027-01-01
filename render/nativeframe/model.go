@@ -31,9 +31,11 @@ type App struct {
 	// from the active screen.
 	NotificationAreaIcon bool
 
-	Start   func(dataDir string) error
-	Stop    func() error
-	Root    func() string
+	Start func(dataDir string) error
+	Stop  func() error
+	Root  func() string
+	// A panic is reported to the controller as an unconfirmed outcome.
+	// The controller never retries the failed command automatically.
 	Command func(payload string) (string, error)
 }
 
