@@ -669,7 +669,7 @@ final class MobileHost {
     private(set) var folderImportEnabled = false
     private(set) var mediaPickEnabled = false
     private(set) var supportsDraftNumbers = false
-    private var supportsRetainingOpen = false
+    private(set) var supportsRetainingOpen = false
     private var appEvents = false
     private var acceptsNotificationReplies = false
     private var extensionEventSink: UUID?
@@ -1819,10 +1819,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     let protectionReturnRoute: String?
     var skipRefreshOnAppear = false
     var route: String { screen.route }
+    var instanceID: String? { instance }
     var draftKey: String? { screen.form?.draft?.key }
     var navigationBlocked: Bool { privacyRevoked || !host.active || busy || operationUnconfirmed || host.foreground.isActive || editor?.pending == true || editor?.unknown == true }
     var hasUncertainEditor: Bool { operationUnconfirmed || editor?.pending == true || editor?.unknown == true }
     var navigationStillSafe: Bool { !navigationBlocked && navigationPermit == bufferRevision }
+    var hasDirtyForm: Bool { dirty }
     private var dirty: Bool { screen.form != nil && fieldValues != baseline }
     private var reorderGuard: MobileListReorderGuard {
         MobileListReorderGuard(
@@ -2220,11 +2222,30 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         syncTabBadges()
     }
 
+    private var owningTabController: MobileTabController? {
+        if let tabController = tabBarController as? MobileTabController {
+            guard tabController.selectedViewController === navigationController,
+                  navigationController?.topViewController === self else { return nil }
+            return tabController
+        }
+        guard presentedViewController == nil,
+              navigationController == nil || (navigationController?.topViewController === self && navigationController?.presentedViewController == nil) else { return nil }
+        var presenter = (navigationController ?? self).presentingViewController
+        while let current = presenter {
+            if let tabController = current as? MobileTabController {
+                return tabController
+            }
+            if let tabController = current.tabBarController as? MobileTabController {
+                return tabController
+            }
+            presenter = current.presentingViewController
+        }
+        return nil
+    }
+
     private func syncTabBadges() {
         guard let tabs = screen.tabs, !tabs.isEmpty, tabMetadataGeneration > 0,
-              let tabController = tabBarController as? MobileTabController,
-              tabController.selectedViewController === navigationController,
-              navigationController?.topViewController === self else { return }
+              let tabController = owningTabController else { return }
         tabController.syncTabs(tabs, generation: tabMetadataGeneration)
     }
 
@@ -5485,7 +5506,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     @objc private func close() {
         if protectionReturnRoute != nil {
             guard !navigationBlocked else { return }
-            discardProtectedChanges { [weak self] safe in if safe { self?.navigationController?.popViewController(animated: true) } }
+            discardProtectedChanges { [weak self] safe in if safe { self?.dismissOrPopOnLeave() } }
             return
         }
         guard !navigationBlocked, let draft = screen.form?.draft else { return }
@@ -5790,12 +5811,24 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
+    private func dismissOrPopOnLeave() {
+        if let nav = navigationController {
+            if nav.viewControllers.first === self, nav.presentingViewController != nil {
+                nav.dismiss(animated: true)
+            } else {
+                nav.popViewController(animated: true)
+            }
+        } else if presentingViewController != nil {
+            dismiss(animated: true)
+        }
+    }
+
     private func leave(_ choice: String) {
         guard !navigationBlocked else { return }
         guard instance != nil else {
             clearSecureFields()
             if choice == "discard", let draft = screen.form?.draft { UserDefaults.standard.removeObject(forKey: draft.key) }
-            navigationController?.popViewController(animated: true)
+            dismissOrPopOnLeave()
             return
         }
         bufferRevision += 1
@@ -5815,7 +5848,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.editor = editor
             self.clearSecureFields()
             self.finishCheckpointDeferral(discarded: true)
-            self.navigationController?.popViewController(animated: true)
+            self.dismissOrPopOnLeave()
         }
     }
 
