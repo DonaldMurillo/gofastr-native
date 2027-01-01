@@ -4223,7 +4223,9 @@ class MobileScrollView: UIScrollView {
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGestureRecognizer {
             let point = gestureRecognizer.location(in: self)
-            if hitsDrawingSurface(at: point) || hitsDragHandle(at: point) {
+            let delta = panGestureRecognizer.translation(in: self)
+            let start = CGPoint(x: point.x - delta.x, y: point.y - delta.y)
+            if hitsDrawingSurface(at: point) || hitsDragHandle(at: start) {
                 return false
             }
         }
@@ -4287,7 +4289,7 @@ private final class MobileInteractiveNodeView: UIView {
         while let v = cur, v !== ancestor {
             if v is UIControl || v is UIScrollView { return true }
             if let node = v as? MobileInteractiveNodeView,
-               node.tapAction != nil || node.holdAction != nil || node.multiTapAction != nil || node.hasDragRecognizer || node.hasDragHandleRecognizer || node.hasMotionRecognizer || node.hasScrubRecognizer || node.hasSwipeRecognizer {
+               node.tapAction != nil || node.holdAction != nil || node.multiTapAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer || node.hasScrubRecognizer || node.hasSwipeRecognizer || node.hasDragHandleRecognizer {
                 return true
             }
             if !(v.gestureRecognizers ?? []).isEmpty { return true }
@@ -4298,7 +4300,7 @@ private final class MobileInteractiveNodeView: UIView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        if tapAction != nil || holdAction != nil || multiTapAction != nil || hasDragRecognizer || hasDragHandleRecognizer || hasMotionRecognizer || hasScrubRecognizer || hasSwipeRecognizer {
+        if tapAction != nil || holdAction != nil || multiTapAction != nil || hasDragRecognizer || hasMotionRecognizer || hasScrubRecognizer || hasSwipeRecognizer || hasDragHandleRecognizer {
             if let h = hit, h !== self, Self.isInteractiveDescendant(h, stopAt: self) {
                 return h
             }
