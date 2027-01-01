@@ -965,7 +965,7 @@ public final class GofastrNativeRenderer {
     private var restoringTabs: MobileTabController?
     private var startQueued = false
     // Written and read only on host.queue, after the queued start.
-    private final class StartOutcome { var error: Error? }
+    private final class StartOutcome { var error: Error?; var stopped = false }
     private let startOutcome = StartOutcome()
     private var starting = true
     private var stopped = false
@@ -1242,8 +1242,12 @@ public final class GofastrNativeRenderer {
     }
 
     /// Runs a declared background App Intent action headlessly against the Go
-    /// backend once started, without bringing the UI to the foreground.
+    /// backend once started, serialized on the host's startup/legacy queue.
     func runBackgroundAppIntent(route: String, action: String, values: [String: String], completion: @escaping (Bool) -> Void) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.runBackgroundAppIntent(route: route, action: action, values: values, completion: completion) }
+            return
+        }
         guard let route = MobileLocalRoute.validate(route), !action.isEmpty, !stopped else {
             completion(false)
             return
@@ -1256,20 +1260,23 @@ public final class GofastrNativeRenderer {
             completion(false)
             return
         }
-        let runDispatch = { [weak self] in
-            guard let self, !self.stopped else { completion(false); return }
-            DispatchQueue.global(qos: .userInitiated).async {
-                let ok: Bool
+        start()
+        let host = self.host
+        let outcome = startOutcome
+        host.queue.async { [weak self] in
+            let ok: Bool
+            if self == nil || outcome.error != nil || outcome.stopped {
+                ok = false
+            } else {
                 do {
-                    _ = try self.host.backend.dispatch(route, action, encodedValues)
+                    _ = try host.backend.dispatch(route, action, encodedValues)
                     ok = true
                 } catch {
                     ok = false
                 }
-                DispatchQueue.main.async { completion(ok) }
             }
+            DispatchQueue.main.async { completion(ok) }
         }
-        afterStart(runDispatch)
     }
 
     private func openLocalRoute(_ route: String) -> Bool {
@@ -1501,7 +1508,9 @@ public final class GofastrNativeRenderer {
         lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
         lifecycleObservers.removeAll()
         host.closeAppEvents()
+        let outcome = startOutcome
         host.queue.async {
+            outcome.stopped = true
             try? self.host.backend.stop()
         }
     }

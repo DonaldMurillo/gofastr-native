@@ -62,10 +62,12 @@ struct MobileSpotlightState: Codable, Equatable {
 final class MobileSpotlightStore {
     static let maxPayloadBytes = 65_536
     private let appGroup: String
+    private let directoryOverride: URL?
     private let queue = DispatchQueue(label: "dev.gofastr.spotlight", qos: .utility)
 
-    init(appGroup: String = "") {
+    init(appGroup: String = "", directory: URL? = nil) {
         self.appGroup = appGroup
+        self.directoryOverride = directory
     }
 
     static func filename(forDomain domain: String?) -> String {
@@ -73,11 +75,28 @@ final class MobileSpotlightStore {
         return "gofastr-entities-v1-\(key).json"
     }
 
+    private static var writeOptions: Data.WritingOptions {
+        #if os(iOS)
+        return [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        return [.atomic]
+        #endif
+    }
+
     private func storageDirectory() -> URL? {
+        if let directoryOverride { return directoryOverride }
         if !appGroup.isEmpty, let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) {
             return container
         }
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    }
+
+    private func restoreFile(_ file: URL, previousData: Data?) {
+        if let previousData {
+            try? previousData.write(to: file, options: Self.writeOptions)
+        } else {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     func readItems(domain: String?) -> [MobileSpotlightItem] {
@@ -103,8 +122,17 @@ final class MobileSpotlightStore {
         return readItems(domain: domain).first(where: { $0.id == itemID })?.route
     }
 
-    #if canImport(CoreSpotlight) && os(iOS)
-    func perform(_ request: MobileSpotlightRequest, completion: @escaping ([String: Any]) -> Void) {
+    func perform(
+        _ request: MobileSpotlightRequest,
+        deleteDomain: @escaping (_ csDomain: String, _ done: @escaping (Error?) -> Void) -> Void,
+        indexItems: @escaping (_ items: [MobileSpotlightItem], _ domainKey: String, _ csDomain: String, _ done: @escaping (Error?) -> Void) -> Void,
+        completion: @escaping ([String: Any]) -> Void
+    ) {
+        let fail: () -> Void = {
+            DispatchQueue.main.async {
+                completion(["status": "failed", "message": "System search items could not be updated."])
+            }
+        }
         queue.async {
             do {
                 try request.validate()
@@ -119,20 +147,47 @@ final class MobileSpotlightStore {
                     let items = request.items ?? []
                     let data = try JSONEncoder().encode(items)
                     guard data.count <= Self.maxPayloadBytes else { throw MobileSpotlightFailure.invalid }
-                    try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-                    self.indexSpotlight(items: items, domainKey: domainKey, csDomain: csDomain) {
-                        var payload: [String: Any] = ["published": !items.isEmpty, "count": items.count]
-                        if let domain = request.domain, !domain.isEmpty { payload["domain"] = domain }
-                        DispatchQueue.main.async { completion(["status": "completed", "spotlight": payload]) }
+                    let previousData = try? Data(contentsOf: file)
+                    try data.write(to: file, options: Self.writeOptions)
+                    deleteDomain(csDomain) { deleteError in
+                        if deleteError != nil {
+                            self.queue.async {
+                                self.restoreFile(file, previousData: previousData)
+                                fail()
+                            }
+                            return
+                        }
+                        indexItems(items, domainKey, csDomain) { indexError in
+                            if indexError != nil {
+                                self.queue.async {
+                                    try? FileManager.default.removeItem(at: file)
+                                    fail()
+                                }
+                                return
+                            }
+                            var payload: [String: Any] = ["published": !items.isEmpty, "count": items.count]
+                            if let domain = request.domain, !domain.isEmpty { payload["domain"] = domain }
+                            DispatchQueue.main.async { completion(["status": "completed", "spotlight": payload]) }
+                        }
                     }
                     return
                 case "clear":
-                    do { try FileManager.default.removeItem(at: file) }
-                    catch let error as CocoaError where error.code == .fileNoSuchFile { }
-                    self.clearSpotlight(csDomain: csDomain) {
-                        var payload: [String: Any] = ["published": false, "count": 0]
-                        if let domain = request.domain, !domain.isEmpty { payload["domain"] = domain }
-                        DispatchQueue.main.async { completion(["status": "completed", "spotlight": payload]) }
+                    deleteDomain(csDomain) { deleteError in
+                        if deleteError != nil {
+                            fail()
+                            return
+                        }
+                        self.queue.async {
+                            do {
+                                do { try FileManager.default.removeItem(at: file) }
+                                catch let error as CocoaError where error.code == .fileNoSuchFile { }
+                                var payload: [String: Any] = ["published": false, "count": 0]
+                                if let domain = request.domain, !domain.isEmpty { payload["domain"] = domain }
+                                DispatchQueue.main.async { completion(["status": "completed", "spotlight": payload]) }
+                            } catch {
+                                fail()
+                            }
+                        }
                     }
                     return
                 default:
@@ -142,9 +197,14 @@ final class MobileSpotlightStore {
                     DispatchQueue.main.async { completion(["status": "completed", "spotlight": payload]) }
                 }
             } catch {
-                DispatchQueue.main.async { completion(["status": "failed", "message": "System search items could not be updated."]) }
+                fail()
             }
         }
+    }
+
+    #if canImport(CoreSpotlight) && os(iOS)
+    func perform(_ request: MobileSpotlightRequest, completion: @escaping ([String: Any]) -> Void) {
+        perform(request, deleteDomain: clearSpotlight, indexItems: indexSpotlight, completion: completion)
     }
 
     static func route(for userActivity: NSUserActivity, appGroup: String = "") -> String? {
@@ -162,22 +222,19 @@ import CoreSpotlight
 import UniformTypeIdentifiers
 
 extension MobileSpotlightStore {
-    private func indexSpotlight(items: [MobileSpotlightItem], domainKey: String, csDomain: String, done: @escaping () -> Void) {
-        let index = CSSearchableIndex.default()
-        index.deleteSearchableItems(withDomainIdentifiers: [csDomain]) { _ in
-            let searchable = items.map { item -> CSSearchableItem in
-                let attrs = CSSearchableItemAttributeSet(contentType: .content)
-                attrs.title = item.title
-                attrs.contentDescription = item.subtitle
-                attrs.keywords = item.keywords
-                return CSSearchableItem(uniqueIdentifier: "\(domainKey)|\(item.id)", domainIdentifier: csDomain, attributeSet: attrs)
-            }
-            index.indexSearchableItems(searchable) { _ in done() }
+    private func indexSpotlight(items: [MobileSpotlightItem], domainKey: String, csDomain: String, done: @escaping (Error?) -> Void) {
+        let searchable = items.map { item -> CSSearchableItem in
+            let attrs = CSSearchableItemAttributeSet(contentType: .content)
+            attrs.title = item.title
+            attrs.contentDescription = item.subtitle
+            attrs.keywords = item.keywords
+            return CSSearchableItem(uniqueIdentifier: "\(domainKey)|\(item.id)", domainIdentifier: csDomain, attributeSet: attrs)
         }
+        CSSearchableIndex.default().indexSearchableItems(searchable, completionHandler: done)
     }
 
-    private func clearSpotlight(csDomain: String, done: @escaping () -> Void) {
-        CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [csDomain]) { _ in done() }
+    private func clearSpotlight(csDomain: String, done: @escaping (Error?) -> Void) {
+        CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [csDomain], completionHandler: done)
     }
 }
 #endif

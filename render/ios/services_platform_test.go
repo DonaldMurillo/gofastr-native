@@ -592,6 +592,11 @@ func TestWidgetSwiftContract(t *testing.T) {
 	if err != nil || !strings.Contains(string(nativeSrc), "self.screen.liveActivity = model.liveActivity") {
 		t.Fatalf("GofastrNative.swift missing liveActivity refresh sync (err=%v)", err)
 	}
+	_, bgBody, hasBG := strings.Cut(string(nativeSrc), "func runBackgroundAppIntent(")
+	bgBlock, _, _ := strings.Cut(bgBody, "private func openLocalRoute(")
+	if !hasBG || !strings.Contains(bgBlock, "host.queue.async") || strings.Contains(bgBlock, "DispatchQueue.global") {
+		t.Fatalf("runBackgroundAppIntent must serialize dispatch on host.queue without DispatchQueue.global")
+	}
 	widgetExt, err := WidgetSources.ReadFile("widget-extension/GofastrWidgetExtension.swift")
 	if err != nil || !strings.Contains(string(widgetExt), "GofastrGeneratedControlsBundle().body") {
 		t.Fatalf("GofastrWidgetExtension.swift missing GofastrGeneratedControlsBundle().body (err=%v)", err)
@@ -2021,6 +2026,29 @@ import Foundation
         try qa.validate()
         let sp = MobileSpotlightRequest(operation: "publish", domain: "notes", items: [MobileSpotlightItem(id: "n1", title: "Shopping", keywords: ["milk"], route: "/notes/1")])
         try sp.validate()
+        let spDir = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("spotlight", isDirectory: true)
+        let store = MobileSpotlightStore(directory: spDir)
+        let runSpot: (MobileSpotlightRequest, Error?, Error?, (() -> Void)?) -> [String: Any] = { req, delErr, idxErr, onIdx in
+            var out: [String: Any]?
+            store.perform(req, deleteDomain: { _, done in done(delErr) }, indexItems: { _, _, _, done in onIdx?(); done(idxErr) }, completion: { out = $0 })
+            let end = Date().addingTimeInterval(5)
+            while out == nil && Date() < end { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01)) }
+            precondition(out != nil)
+            return out!
+        }
+        let okPub = runSpot(sp, nil, nil, nil)
+        precondition(okPub["status"] as? String == "completed" && store.readItems(domain: "notes").map(\.id) == ["n1"])
+        let sp2 = MobileSpotlightRequest(operation: "publish", domain: "notes", items: [MobileSpotlightItem(id: "n2", title: "Release", route: "/notes/2")])
+        var indexedOnDeleteErr = false
+        let delFail = runSpot(sp2, MobileSpotlightFailure.unavailable, nil, { indexedOnDeleteErr = true })
+        precondition(delFail["status"] as? String == "failed" && !indexedOnDeleteErr && store.readItems(domain: "notes").map(\.id) == ["n1"])
+        let clearFail = runSpot(MobileSpotlightRequest(operation: "clear", domain: "notes", items: nil), MobileSpotlightFailure.unavailable, nil, nil)
+        precondition(clearFail["status"] as? String == "failed" && store.readItems(domain: "notes").map(\.id) == ["n1"])
+        let idxFail = runSpot(sp2, nil, MobileSpotlightFailure.unavailable, nil)
+        precondition(idxFail["status"] as? String == "failed" && store.readItems(domain: "notes").isEmpty)
+        precondition(runSpot(sp2, nil, nil, nil)["status"] as? String == "completed")
+        let clearOk = runSpot(MobileSpotlightRequest(operation: "clear", domain: "notes", items: nil), nil, nil, nil)
+        precondition(clearOk["status"] as? String == "completed" && store.readItems(domain: "notes").isEmpty)
     }
 }
 `
