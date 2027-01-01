@@ -75,22 +75,22 @@ The root has four tabs.
 | Route | Shows | Requires |
 |---|---|---|
 | `/gallery/fields` | Text, multiline, toggle, select, date and time fields with Validate and Save | editor |
-| `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
-| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
-| `/gallery/rich-text` | Read-only hours notice with bold text. Switch hours updates the notice. | rich-text (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
-| `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
+| `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (native Android, AppKit, UIKit, Win32, desktop GPU, Linux GTK 4, TUI, and WebView) |
+| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (native Android, AppKit, UIKit, Win32, desktop GPU, Linux GTK 4, TUI, and WebView) |
+| `/gallery/rich-text` | Read-only hours notice with bold text. Switch hours updates the notice. | rich-text (native Android, AppKit, UIKit, Win32, desktop GPU, Linux GTK 4, TUI, and WebView) |
+| `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (native Android, AppKit, UIKit, Win32, desktop GPU, Linux GTK 4, TUI, and WebView) |
 | `/gallery/table/{id}` | A stock note with draft recovery | editor |
-| `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
-| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
+| `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (native Android, AppKit, UIKit, Win32, desktop GPU, Linux GTK 4, TUI, and WebView) |
+| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (native Android, AppKit, UIKit, Win32, desktop GPU, Linux GTK 4, TUI, and WebView) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
 | `/gallery/unknown` | Simulate a lost save confirmation. **Reset demo** returns to Controls. | editor, presentation, navigation |
 | `/lists/browse` | 60 rows with search, a parity filter, refresh and paging by 20; row 7 is disabled | none |
-| `/lists/grid` | Fruit tiles with selection and Reverse order; use the arrow keys on desktop, and resize or rotate to reflow columns | grid when advertised (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView), ordinary list otherwise |
+| `/lists/grid` | Fruit tiles with selection and Reverse order; use the arrow keys on desktop, and resize or rotate to reflow columns | grid when advertised (native Android, AppKit, UIKit, Win32, desktop GPU, Linux GTK 4, and WebView), ordinary list otherwise |
 | `/lists/rows/{id}` | Row detail; out-of-range IDs return `not_found` | none |
 | `/lists/actions` | Swipe actions, one destructive | none |
 | `/lists/select` | Multi-select, at most 3 | none |
-| `/lists/reorder` | Move steps up and down by stable ID. Open a step to edit a draft, then move it in a wide window. | list-reorder (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
+| `/lists/reorder` | Move steps up and down by stable ID. Open a step to edit a draft, then move it in a wide window. | list-reorder (native Android, AppKit, UIKit, Win32, desktop GPU, Linux GTK 4, TUI, and WebView) |
 | `/lists/reorder/{id}` | Step detail with a recoverable notes draft | editor |
 | `/lists/board` | A card board: hold a card to lift it, drag it to a place in any column, tap it to open it. A switch refuses the next move to show the card going back. | view (UIKit, native Android and WebView for the places; other view renderers drop on the column) |
 | `/lists/board/cards/{id}` | Card detail with its column and place | none |
@@ -98,7 +98,7 @@ The root has four tabs.
 | `/lists/thread` | A composer screen that opens at its newest message, follows sent messages, loads older ones near the top and finds message 45 | view |
 | `/lists/empty` | Empty list state | none |
 | `/lists/live` | A live list; Add bumps a version counter | live |
-| `/lists/sections` | Select tasks, reverse their sections, and move a task with Mark done | sectioned-list (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
+| `/lists/sections` | Select tasks, reverse their sections, and move a task with Mark done | sectioned-list (native Android, AppKit, UIKit, Win32, desktop GPU, Linux GTK 4, TUI, and WebView) |
 | `/feedback/present/{kind}` | alert, confirmation, menu, dialog, sheet, single and multiple choice | presentation |
 | `/feedback/effects/{effect}` | haptic, announcement and share effects | haptics or share fallback; announcement |
 | `/feedback/navigation` | Push and pop | navigation |

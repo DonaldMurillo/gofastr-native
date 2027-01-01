@@ -803,7 +803,9 @@ func TestFilesWithChromeInBothDirections(t *testing.T) {
 						gathering: pc?.iceGatheringState, localCandidates: pc?.localDescription?.sdp.match(/^a=candidate:/gm)?.length ?? 0,
 						channel: dc?.readyState, log
 					})`))
-					if err == nil {
+					if err != nil {
+						t.Logf("Chrome diagnostics: %v", err)
+					} else {
 						t.Logf("Chrome peer: %s", state)
 					}
 				}

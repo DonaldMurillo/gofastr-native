@@ -17,25 +17,27 @@ import (
 
 // AT-SPI roles (AtspiRole in at-spi2-core's atspi-constants.h).
 const (
-	atspiRoleCheckBox    uint32 = 7
-	atspiRoleComboBox    uint32 = 11
-	atspiRoleFrame       uint32 = 23
-	atspiRoleLabel       uint32 = 29
-	atspiRoleImage       uint32 = 27
-	atspiRoleList        uint32 = 31
-	atspiRoleListItem    uint32 = 32
-	atspiRoleMenu        uint32 = 33
-	atspiRoleMenuItem    uint32 = 35
-	atspiRolePageTab     uint32 = 37
-	atspiRolePageTabList uint32 = 38
-	atspiRolePushButton  uint32 = 43
-	atspiRoleSeparator   uint32 = 50
-	atspiRoleSlider      uint32 = 51
-	atspiRoleStatusBar   uint32 = 54
-	atspiRoleText        uint32 = 61
-	atspiRoleApplication uint32 = 75
-	atspiRoleEntry       uint32 = 79
-	atspiRoleHeading     uint32 = 83
+	atspiRoleCheckBox     uint32 = 7
+	atspiRoleComboBox     uint32 = 11
+	atspiRoleFrame        uint32 = 23
+	atspiRoleLabel        uint32 = 29
+	atspiRoleImage        uint32 = 27
+	atspiRoleList         uint32 = 31
+	atspiRoleListItem     uint32 = 32
+	atspiRoleMenu         uint32 = 33
+	atspiRoleMenuItem     uint32 = 35
+	atspiRolePageTab      uint32 = 37
+	atspiRolePageTabList  uint32 = 38
+	atspiRolePasswordText uint32 = 40
+	atspiRoleProgressBar  uint32 = 42
+	atspiRolePushButton   uint32 = 43
+	atspiRoleSeparator    uint32 = 50
+	atspiRoleSlider       uint32 = 51
+	atspiRoleStatusBar    uint32 = 54
+	atspiRoleText         uint32 = 61
+	atspiRoleApplication  uint32 = 75
+	atspiRoleEntry        uint32 = 79
+	atspiRoleHeading      uint32 = 83
 )
 
 // AT-SPI states (AtspiStateType). A state set is two 32-bit words.
@@ -140,6 +142,8 @@ func atspiRole(r accRole) uint32 {
 		return atspiRoleMenu
 	case accMenuItemRole:
 		return atspiRoleMenuItem
+	case accProgressRole:
+		return atspiRoleProgressBar
 	case accSliderRole:
 		return atspiRoleSlider
 	case accImageRole:
@@ -169,6 +173,10 @@ func atspiRoleName(role uint32) string {
 		return "page tab"
 	case atspiRolePageTabList:
 		return "page tab list"
+	case atspiRolePasswordText:
+		return "password text"
+	case atspiRoleProgressBar:
+		return "progress bar"
 	case atspiRolePushButton:
 		return "button"
 	case atspiRoleSeparator:
@@ -286,21 +294,30 @@ func atspiInterfaces(e accElement) []string {
 	if atspiHasText(e.Role) {
 		out = append(out, atspiText)
 	}
-	if e.Role == accInputRole || e.Role == accAreaRole {
+	if !e.Password && (e.Role == accInputRole || e.Role == accAreaRole) {
 		out = append(out, atspiEditableText)
 	}
 	if e.Role.selectionContainer() {
 		out = append(out, atspiSelection)
 	}
-	if e.Role == accSliderRole {
+	if e.Role.hasRange() {
 		out = append(out, atspiValue)
 	}
 	return out
 }
 
-// atspiValueInfo is a slider's Value interface: its range, the smallest
-// step, and its current value as a number and as text.
+func atspiValueChange(old, next *accElement) (any, bool) {
+	if next.Role == accProgressRole {
+		return next.RangeValue, old.RangeValue != next.RangeValue || next.progressMaxChanged(old)
+	}
+	return next.Value, old.Value != next.Value
+}
+
+// atspiValueInfo gives the bounds, increment and current numeric value.
 func atspiValueInfo(e accElement) (lo, hi, step, current float64) {
+	if e.Role == accProgressRole {
+		return e.Min, e.Max, 0, e.RangeValue
+	}
 	current, _ = strconv.ParseFloat(e.Value, 64)
 	step = e.Step
 	if !(step > 0) {
@@ -370,7 +387,7 @@ func atspiTextContent(e accElement) string {
 
 // atspiEditable reports whether EditableText may change the element.
 func atspiEditable(e accElement) bool {
-	return (e.Role == accInputRole || e.Role == accAreaRole) && e.Enabled && !e.ReadOnly
+	return (e.Role == accInputRole || e.Role == accAreaRole) && e.Enabled && !e.ReadOnly && !e.Password
 }
 
 // atspiEdit replaces the runes [start, end) of the field's text with
@@ -922,8 +939,8 @@ func (t *atspiTree) diff(next accSnapshot, active bool) []atspiEvent {
 					emit(n, "Announcement", "", 1, 0, after) // 1: polite
 				}
 			}
-		} else if old.Value != e.Value {
-			emit(n, "PropertyChange", "accessible-value", 0, 0, e.Value)
+		} else if value, changed := atspiValueChange(old, e); changed {
+			emit(n, "PropertyChange", "accessible-value", 0, 0, value)
 		}
 		state := func(minor string, before, after bool) {
 			if before != after {

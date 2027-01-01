@@ -26,16 +26,25 @@ const ScreensRenderer = "gpu"
 // screensRenderer lists what the GPU window provides. The runtime refuses
 // to open a screen that requires anything else.
 var screensRenderer = nativeframe.Renderer{Name: ScreensRenderer, Label: "GPU", MediaComponent: media.Name, Capabilities: map[nativeui.Capability]nativeui.Support{
-	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
-	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
-	nativeui.CapabilityDrafts:       nativeui.SupportAvailable,
-	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
-	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
-	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
-	nativeui.CapabilityLive:         nativeui.SupportAvailable,
-	nativeui.CapabilityView:         nativeui.SupportAvailable,
-	nativeui.CapabilityViewPatch:    nativeui.SupportAvailable,
-	nativeui.CapabilityViewport:     nativeui.SupportAvailable,
+	nativeui.CapabilityNavigation:      nativeui.SupportAvailable,
+	nativeui.CapabilityEditor:          nativeui.SupportAvailable,
+	nativeui.CapabilityDrafts:          nativeui.SupportAvailable,
+	nativeui.CapabilityAnnouncement:    nativeui.SupportAvailable,
+	nativeui.CapabilityPresentation:    nativeui.SupportAvailable,
+	nativeui.CapabilitySheets:          nativeui.SupportAvailable,
+	nativeui.CapabilityLive:            nativeui.SupportAvailable,
+	nativeui.CapabilityView:            nativeui.SupportAvailable,
+	nativeui.CapabilityViewPatch:       nativeui.SupportAvailable,
+	nativeui.CapabilityViewport:        nativeui.SupportAvailable,
+	nativeui.CapabilityNumberField:     nativeui.SupportAvailable,
+	nativeui.CapabilityRichText:        nativeui.SupportAvailable,
+	nativeui.CapabilitySecureTextField: nativeui.SupportAvailable,
+	nativeui.CapabilitySlider:          nativeui.SupportAvailable,
+	nativeui.CapabilitySectionedList:   nativeui.SupportAvailable,
+	nativeui.CapabilityGrid:            nativeui.SupportAvailable,
+	nativeui.CapabilityTable:           nativeui.SupportAvailable,
+	nativeui.CapabilityProgress:        nativeui.SupportAvailable,
+	nativeui.CapabilityListReorder:     nativeui.SupportAvailable,
 }}
 
 // MainScreens runs RunScreens until the window closes and returns the
@@ -281,7 +290,8 @@ func newScreensWithHost(app nativeframe.App, dir string, run nativeframe.Runner,
 	w.run = run
 	w.customRun = customRun
 	renderer := screensRenderer
-	if dialogs.choose != nil || w.decodePDF != nil || runtime.GOOS == "windows" {
+	secondaryWindows := runtime.GOOS == "windows" && opts.openWindow != nil
+	if dialogs.choose != nil || w.decodePDF != nil || secondaryWindows {
 		renderer.Capabilities = maps.Clone(renderer.Capabilities)
 	}
 	if dialogs.choose != nil {
@@ -292,19 +302,8 @@ func newScreensWithHost(app nativeframe.App, dir string, run nativeframe.Runner,
 		renderer.MultiFilePick = dialogs.chooseMultiple != nil
 		renderer.Bookmarks = dialogs.bookmarks != nil
 	}
-	if runtime.GOOS == "windows" {
-		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
-		renderer.Capabilities[nativeui.CapabilityRichText] = nativeui.SupportAvailable
-		renderer.Capabilities[nativeui.CapabilitySecureTextField] = nativeui.SupportAvailable
-		renderer.Capabilities[nativeui.CapabilitySlider] = nativeui.SupportAvailable
-		renderer.Capabilities[nativeui.CapabilitySectionedList] = nativeui.SupportAvailable
-		renderer.Capabilities[nativeui.CapabilityGrid] = nativeui.SupportAvailable
-		renderer.Capabilities[nativeui.CapabilityTable] = nativeui.SupportAvailable
-		renderer.Capabilities[nativeui.CapabilityProgress] = nativeui.SupportAvailable
-		renderer.Capabilities[nativeui.CapabilityListReorder] = nativeui.SupportAvailable
-		if opts.openWindow != nil {
-			renderer.Capabilities[nativeui.CapabilitySecondaryWindows] = nativeui.SupportAvailable
-		}
+	if secondaryWindows {
+		renderer.Capabilities[nativeui.CapabilitySecondaryWindows] = nativeui.SupportAvailable
 	}
 	if w.decodePDF != nil {
 		renderer.Capabilities[nativeui.CapabilityPDFPreview] = nativeui.SupportAvailable

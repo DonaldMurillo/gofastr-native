@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"maps"
 	"math"
 	"runtime"
 	"slices"
@@ -684,10 +683,6 @@ func screenTableWindow(t *testing.T) (*gpuWindow, *screens, string) {
 	inline := func(work func() func()) { work()() }
 	noTimers := func(time.Duration, func()) func() bool { return func() bool { return true } }
 	screens := newScreens(app, t.TempDir(), inline, noTimers, nil, nil)
-	renderer := screensRenderer
-	renderer.Capabilities = maps.Clone(renderer.Capabilities)
-	renderer.Capabilities[nativeui.CapabilityTable] = nativeui.SupportAvailable
-	screens.controller = nativeframe.NewController(renderer, app, screens, inline)
 	t.Cleanup(func() { _ = screens.controller.Shutdown() })
 	w, err := newGPUWindow(t.Context(), screens.view)
 	mustErr(t, err)

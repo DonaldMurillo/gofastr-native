@@ -463,12 +463,12 @@ func both(t *testing.T, ctx context.Context, call *voice.Call, what string) {
 		}
 	}
 	log, err := chromedp.Run(ctx, chromedp.Evaluate[string](`JSON.stringify({
-		connection: pc?.connectionState, signaling: pc?.signalingState,
-		gathering: pc?.iceGatheringState, localCandidates: pc?.localDescription?.sdp.match(/^a=candidate:/gm)?.length ?? 0,
+		connection: pc?.connectionState, signaling: pc?.signalingState, gathering: pc?.iceGatheringState,
+		localCandidates: pc?.localDescription?.sdp.match(/^a=candidate:/gm)?.length ?? 0,
 		remoteCandidates: pc?.remoteDescription?.sdp.match(/^a=candidate:/gm)?.length ?? 0, log
 	})`))
 	if err != nil {
-		t.Fatalf("%s: read Chrome peer state: %v", what, err)
+		t.Logf("Chrome diagnostics: %v", err)
 	}
 	t.Fatalf("%s: Chrome hears %.3f, state %+v, page %s", what, heard, call.State(), log)
 }

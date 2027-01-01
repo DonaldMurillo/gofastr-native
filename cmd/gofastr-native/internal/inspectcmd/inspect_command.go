@@ -82,7 +82,7 @@ build tag.
 `
 
 const (
-	inspectProfileNames = "uikit, android, webview, android-webview, minimal, appkit, win32, gtk, gpu, windows-gpu, linux-gpu-portal or all"
+	inspectProfileNames = "uikit, android, webview, android-webview, ios-webview, minimal, appkit, win32, gtk, gpu, macos-gpu, windows-gpu, linux-gpu-portal, tui or all"
 	InspectTag          = "gofastr_inspect"
 	nativeuiImportPath  = "github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -125,6 +125,21 @@ func InspectProfiles() []InspectProfile {
 	setSupport(webview, "fallback", "files", "share", "sheets")
 	setSupport(webview, "unavailable", "audio", "browser", "calendar", "camera", "clipboard", "contacts", "haptics", "iap", "notifications", "photos", "sharing")
 
+	// The trusted iOS bridge exposes a subset of UIKit services. Assume
+	// the default build without location, calendar or microphone opt-ins.
+	iosWebView := maps.Clone(webview)
+	iosWebViewOps := map[string][]string{
+		string(nativeui.CapabilityNetwork):       {network.Status},
+		string(nativeui.CapabilityDeviceInfo):    {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
+		string(nativeui.CapabilityContacts):      {"single-phone", "single-email", "single-postal", "session"},
+		string(nativeui.CapabilityNotifications): {"status", "schedule", "cancel"},
+		string(nativeui.CapabilityClipboard):     {sharing.ClipboardWrite},
+		string(nativeui.CapabilitySharing):       {sharing.ShareText, sharing.ShareFiles},
+		string(nativeui.CapabilityBrowser):       {"open"},
+	}
+	for c := range iosWebViewOps {
+		iosWebView[c] = "available"
+	}
 	androidWebView := maps.Clone(webview)
 	androidWebViewOps := map[string][]string{
 		string(nativeui.CapabilityNetwork):       {network.Status},
@@ -176,14 +191,16 @@ func InspectProfiles() []InspectProfile {
 		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
 		{Name: "android-webview", Renderer: "webview", Caps: androidWebView, Operations: androidWebViewOps},
+		{Name: "ios-webview", Renderer: "webview", Caps: iosWebView, Operations: iosWebViewOps},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},
 	}
-	for _, name := range []string{"appkit", "win32", "gtk", "gpu", "windows-gpu", "linux-gpu-portal"} {
+	for _, name := range []string{"appkit", "win32", "gtk", "gpu", "macos-gpu", "windows-gpu", "linux-gpu-portal", "tui"} {
 		renderer := name
-		if name == "windows-gpu" || name == "linux-gpu-portal" {
+		if name == "windows-gpu" || name == "linux-gpu-portal" || name == "macos-gpu" {
 			renderer = "gpu"
 		}
 		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
+		setSupport(caps, "available", controls...)
 		if renderer != "appkit" {
 			setSupport(caps, "available", "live")
 		}
@@ -192,8 +209,16 @@ func InspectProfiles() []InspectProfile {
 		}
 		profile := InspectProfile{Name: name, Renderer: renderer, Caps: caps}
 		switch {
+		case renderer == "tui":
+			delete(caps, string(nativeui.CapabilityGrid))
+		case name == "macos-gpu":
+			setSupport(caps, "available", "clipboard", "open-url")
+			profile.Operations = map[string][]string{
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
+				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
+			}
 		case renderer == "appkit":
-			setSupport(caps, "available", slices.Concat([]string{"files", "pdf-preview", "clipboard", "open-url", "sharing", "print", "secondary-windows"}, controls)...)
+			setSupport(caps, "available", "files", "pdf-preview", "clipboard", "open-url", "sharing", "print", "secondary-windows")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileBookmarkOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
 				string(nativeui.CapabilityClipboard): clipAll,
@@ -202,14 +227,14 @@ func InspectProfiles() []InspectProfile {
 				string(nativeui.CapabilityPrint):     {nativeui.PrintPDFOperation},
 			}
 		case renderer == "gtk":
-			setSupport(caps, "available", slices.Concat([]string{"clipboard", "open-url", "files", "secondary-windows"}, controls)...)
+			setSupport(caps, "available", "clipboard", "open-url", "files", "secondary-windows")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation},
 			}
 		case renderer == "win32" || name == "windows-gpu":
-			setSupport(caps, "available", slices.Concat([]string{"files", "secondary-windows", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "print", "text-to-speech", "network", "media-controls", "ocr"}, controls)...)
+			setSupport(caps, "available", "files", "secondary-windows", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "print", "text-to-speech", "network", "media-controls", "ocr")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityFiles):         {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation, nativeui.FileBookmarkOperation},
 				string(nativeui.CapabilityClipboard):     clipAll,

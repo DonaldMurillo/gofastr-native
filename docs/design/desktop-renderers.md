@@ -275,7 +275,7 @@ draws its frames; the GPU renderer draws the same frames.
 | Leaving a dirty form | A task dialog with the form's Keep Draft, Discard and Keep Editing words |
 | List queries | A search box above the list, a Filter button whose menu holds the select and toggle filters, and a Load More button below the list |
 | Multiple selection | The list view without `LVS_SINGLESEL`, held to the selection's maximum; the detail pane shows the count |
-| List reordering | On an opted-in list, Open, Move up and Move down buttons below the list. Windows GPU supports the same controls. |
+| List reordering | On an opted-in list, Open, Move up and Move down buttons below the list. All three GPU hosts support the same controls. |
 | Sheets | An owned modal window over the disabled main window, with a bottom row of Back, the actions, the primary action (the default) and Cancel or Close; Escape cancels |
 | Presentations | A task dialog: the choices as buttons and a single choice as radio buttons; a destructive choice is never the default. A multiple choice is a small dialog of check boxes, since a task dialog has none |
 
@@ -428,7 +428,7 @@ action regardless of pane focus.
 
 ### Opt-in collection grids
 
-AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `grid/v1`. Set
+AppKit, Win32, desktop GPU, Linux GTK 4, and WebView advertise `grid/v1`. Set
 `List.Grid = &nativeui.GridLayout{Columns: 4}` to draw the list as tiles.
 Columns is a maximum of 1 to 6. Tiles follow row order and reflow into fewer
 columns in narrow panes. Each response can contain up to 128 tiles. Every tile
@@ -717,6 +717,12 @@ manager is there so `wmctrl -c` can ask the window to close; xdotool's
 `windowclose` destroys it without asking.
 
 ## Web and GPU
+
+The macOS, Windows and Linux GPU hosts use the same Go controls for numeric
+and secure fields, sliders, progress bars, rich text, sortable tables, grids,
+sectioned lists and row reordering. The `gpu` inspection profile includes
+all nine. Choose `macos-gpu`, `windows-gpu` or `linux-gpu-portal` to include
+host services. Only Windows GPU offers secondary windows.
 
 - Web: `render/webview` in the system web view (WKWebView, WebView2,
   WebKitGTK), the same pages the phone WebView host shows. The Windows
