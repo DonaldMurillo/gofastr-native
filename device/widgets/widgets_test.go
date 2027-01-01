@@ -182,8 +182,14 @@ func TestWidgetKindAccessoryAndActionStyle(t *testing.T) {
 	if err := req.Accept(State{Published: true, Kind: "tasks"}); err != nil {
 		t.Fatalf("valid kind state rejected: %v", err)
 	}
+	if err := req.Accept(State{Published: true}); err == nil {
+		t.Fatal("accepted missing kind state for named widget slot")
+	}
 	if err := req.Accept(State{Published: true, Kind: "other"}); err == nil {
 		t.Fatal("accepted mismatched kind state")
+	}
+	if err := (Request{Operation: Publish, Snapshot: req.Snapshot}).Accept(State{Published: true, Kind: "tasks"}); err == nil {
+		t.Fatal("accepted named kind state for default widget slot")
 	}
 	tooHigh := 1.2
 	neg := -0.1

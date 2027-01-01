@@ -164,7 +164,7 @@ func (request Request) Accept(state State) error {
 	if err := request.Validate(); err != nil {
 		return err
 	}
-	if state.Kind != "" && state.Kind != request.Kind {
+	if state.Kind != request.Kind {
 		return errors.New("widgets: result kind does not match request")
 	}
 	if request.Operation == Publish && !state.Published || request.Operation == Clear && state.Published {

@@ -1508,9 +1508,8 @@ public final class GofastrNativeRenderer {
         lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
         lifecycleObservers.removeAll()
         host.closeAppEvents()
-        let outcome = startOutcome
         host.queue.async {
-            outcome.stopped = true
+            self.startOutcome.stopped = true
             try? self.host.backend.stop()
         }
     }
