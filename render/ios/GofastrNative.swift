@@ -2334,7 +2334,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         applyFormChromeToInputs()
         composerBar?.applyTheme(screen.theme)
         composerTriggerTray?.applyTheme(screen.theme)
-        activeTriggerSheet?.applyTheme(screen.theme)
+        activeTriggerSheet?.applyTheme(screen.theme, localization: screen.localization)
     }
 
     private var isModalPresentation: Bool {
@@ -7992,9 +7992,13 @@ final class MobileComposerTriggerSheetController: UIViewController, UITableViewD
         applyTheme(currentTheme, localization: currentLocalization)
     }
 
-    func applyTheme(_ theme: MobileScreenTheme?, localization: MobileScreenLocalization? = nil) {
+    func applyTheme(_ theme: MobileScreenTheme?) {
+        applyTheme(theme, localization: currentLocalization)
+    }
+
+    func applyTheme(_ theme: MobileScreenTheme?, localization: MobileScreenLocalization?) {
         currentTheme = theme
-        if let localization { currentLocalization = localization }
+        currentLocalization = localization
         let chrome = MobileFormChrome(theme: theme, localization: currentLocalization)
         overrideUserInterfaceStyle = chrome.interfaceStyle
         if let canvas = chrome.canvas {
