@@ -110,7 +110,7 @@ func (event TraceEvent) Clone() TraceEvent {
 	return event
 }
 
-var traceKinds = map[string]bool{"hello": true, "open": true, "open-collection": true, "close": true, "disconnect": true, "ack": true, "lock": true, "checkpoint": true, "leave": true, "action": true,
+var traceKinds = map[string]bool{"hello": true, "open": true, "open-collection": true, "close": true, "disconnect": true, "ack": true, "lock": true, "checkpoint": true, "composer-draft": true, "leave": true, "action": true,
 	"respond": true, "file-result": true, "service-result": true, "complete": true, "watch": true, "render-media": true, "render-screen": true}
 
 var traceCodes = map[string]bool{"protocol": true, "busy": true, "expired": true, "unsupported": true, "pending": true, "superseded": true, "stale": true,
@@ -395,7 +395,7 @@ func traceEffects(reply Reply) []string {
 	if response := reply.Response; response != nil {
 		if response.Navigation != nil {
 			switch response.Navigation.Kind {
-			case "push", "sheet", "replace", "pop", "dismiss":
+			case "push", "sheet", "replace", "pop", "dismiss", "reset-tabs":
 				effects = append(effects, "navigation:"+response.Navigation.Kind)
 			default:
 				effects = append(effects, "navigation")

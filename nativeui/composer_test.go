@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/behavior"
 )
 
 func composerApp(t *testing.T, path string, screen func(context.Context, Request) (Screen, error), actions map[string]Handle, extra ...Route) *App {
@@ -223,6 +225,10 @@ func TestComposerValidation(t *testing.T) {
 		{name: "reserved composer edit value key", composer: &Composer{Action: "send", ValueKey: ComposerEditValueKey}},
 		{name: "reserved composer draft value key", composer: &Composer{Action: "send", ValueKey: ComposerDraftValueKey}},
 		{name: "invalid value key token", composer: &Composer{Action: "send", ValueKey: "bad key"}},
+		{name: "persist without key", composer: &Composer{Action: "send", Multiline: true, PersistDraft: true}},
+		{name: "single line draft", composer: &Composer{Action: "send", DraftKey: "room", PersistDraft: true}},
+		{name: "invalid initial text", composer: &Composer{Action: "send", Multiline: true, InitialText: "bad\x00"}},
+		{name: "long initial text", composer: &Composer{Action: "send", Multiline: true, InitialText: "🙂🙂", MaxLength: 1}},
 		{name: "invalid draft key", composer: &Composer{Action: "send", DraftKey: "bad key"}},
 		{name: "control char in placeholder", composer: &Composer{Action: "send", Placeholder: "Line1\nLine2"}},
 		{name: "control char in send label", composer: &Composer{Action: "send", SendLabel: "Send\nNow"}},
@@ -798,5 +804,90 @@ func TestComposerEditAndAllowEmpty(t *testing.T) {
 		if _, err := app.Render(ctx, "/", nil); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
+	}
+}
+
+func TestComposerPersistence(t *testing.T) {
+	store, err := behavior.NewFileDraftStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := "a"
+	app := composerApp(t, "/chat", func(context.Context, Request) (Screen, error) {
+		return Screen{Title: "Chat", Text: "Welcome", Composer: &Composer{Action: "send", Multiline: true, MaxLength: 8, InitialText: "seed", DraftKey: room, PersistDraft: true}}, nil
+	}, map[string]Handle{"send": func(context.Context, Request) (Result, error) { t.Fatal("draft dispatched send"); return Result{}, nil }})
+	rt, err := NewRuntime(app, RuntimeOptions{Drafts: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := serviceHello("uikit")
+	hello.Capabilities[CapabilityDrafts] = SupportAvailable
+	hello.Operations = map[Capability][]string{CapabilityDrafts: {"composer"}}
+	conn := connectServiceFixture(t, rt, hello)
+	open := func(want string) string {
+		t.Helper()
+		r := presentationCommand(t, rt, Command{Connection: conn, Kind: "open", Route: "/chat"})
+		if r.Error != nil || !r.Screen.Composer.PersistDraft || r.Screen.Composer.InitialText != want {
+			t.Fatalf("open %q: %+v, want %q", room, r, want)
+		}
+		return r.Instance
+	}
+	save := func(id string, rev uint64, values map[string]string, want string) {
+		t.Helper()
+		r := presentationCommand(t, rt, Command{Connection: conn, Instance: id, Kind: "composer-draft", Revision: rev, Values: values})
+		code := ""
+		if r.Error != nil {
+			code = r.Error.Code
+		}
+		if r.Editor != nil || r.Screen != nil || r.Response != nil || code != want {
+			t.Fatalf("checkpoint %d: %+v, want %q", rev, r, want)
+		}
+	}
+	first := open("seed")
+	text := "  🐈\nHi\t "
+	save(first, 2, map[string]string{"text": text}, "")
+	save(first, 1, map[string]string{"text": ""}, "stale")
+	save(first, 3, map[string]string{"text": "too long!"}, "invalid_request")
+	save(first, 3, map[string]string{"text": "x", "key": "b"}, "invalid_request")
+	save(first, 3, nil, "invalid_request")
+	if r := presentationCommand(t, rt, Command{Connection: conn, Instance: first, Kind: "render-screen"}); r.Error != nil || r.Screen.Composer.InitialText != "seed" {
+		t.Fatalf("refresh should not read back draft contents: %+v", r)
+	}
+	room = "b"
+	other := open("seed")
+	save(other, 1, map[string]string{"text": "other"}, "")
+	room = "a"
+	second := open(text)
+	save(second, 1, map[string]string{"text": "new"}, "")
+	save(first, 4, map[string]string{"text": ""}, "draft")
+	save(first, 5, map[string]string{"text": "old"}, "draft")
+	open("new")
+	refresh := presentationCommand(t, rt, Command{Connection: conn, Kind: "open", Route: "/chat", ComposerSource: second})
+	if refresh.Error != nil || refresh.Instance == second {
+		t.Fatalf("refresh: %+v", refresh)
+	}
+	save(second, 2, map[string]string{"text": "late"}, "")
+	save(refresh.Instance, 3, map[string]string{"text": "next"}, "")
+	save(second, 3, map[string]string{"text": ""}, "stale")
+	open("next")
+	save(refresh.Instance, 4, map[string]string{"text": ""}, "")
+	open("seed")
+	room = "b"
+	open("other")
+	hello.Operations = nil
+	conn = connectServiceFixture(t, rt, hello)
+	r := presentationCommand(t, rt, Command{Connection: conn, Kind: "open", Route: "/chat"})
+	if r.Error != nil || r.Screen.Composer.PersistDraft || r.Screen.Composer.InitialText != "seed" {
+		t.Fatalf("unnegotiated draft: %+v", r)
+	}
+	save(r.Instance, 1, map[string]string{"text": "x"}, "forbidden")
+}
+
+func TestProtectedComposerCannotStoreDraft(t *testing.T) {
+	app := composerApp(t, "/chat", func(context.Context, Request) (Screen, error) {
+		return Screen{Title: "Chat", Text: "Welcome", Protection: &ScreenProtection{LockRoute: "/lock"}, Composer: &Composer{Action: "send", Multiline: true, DraftKey: "room", PersistDraft: true}}, nil
+	}, map[string]Handle{"send": func(context.Context, Request) (Result, error) { return Result{}, nil }}, Route{Path: "/lock", Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Lock"}, nil }})
+	if _, err := app.Render(t.Context(), "/chat", nil); err == nil || !strings.Contains(err.Error(), "unprotected") {
+		t.Fatalf("protected draft: %v", err)
 	}
 }

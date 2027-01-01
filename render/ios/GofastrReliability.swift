@@ -6,20 +6,76 @@ final class MobileCommandSequencer {
     }
     private var pending: [String: Pending] = [:]
     private weak var privacyLock: Operation?
+    private weak var lastComposerWrite: Operation?
 
     func prepare(_ operation: Operation, kind: String, instance: String?, afterPrivacyLock: Bool = false) {
         if kind == "lock" { privacyLock = operation }
         if afterPrivacyLock, let privacyLock, !privacyLock.isFinished {
             operation.addDependency(privacyLock)
         }
+        // Keep composer writes ordered across a refresh that swaps Go
+        // instances. A quick reopen must also wait for a pending clear.
+        if kind == "composer-draft" || kind == "open" {
+            if let previous = lastComposerWrite, !previous.isFinished { operation.addDependency(previous) }
+            if kind == "composer-draft" { lastComposerWrite = operation }
+        }
         guard kind != "watch", let instance, !instance.isEmpty else { return }
         pending = pending.filter { $0.value.operation?.isFinished == false }
-        if let previous = pending[instance]?.operation { operation.addDependency(previous) }
+        if let previous = pending[instance]?.operation, !operation.dependencies.contains(previous) {
+            operation.addDependency(previous)
+        }
         // A replacement open names the source for draft ownership. The source
         // can still checkpoint while the new screen is being read.
         if !["open", "action", "respond", "file-result", "service-result"].contains(kind) {
             pending[instance] = Pending(operation: operation)
         }
+    }
+}
+
+// Owned by the mounted controller, even when a read replaces its Go instance.
+final class MobileComposerDraft {
+    typealias Write = (String, Int, @escaping (Bool) -> Void) -> Void
+    private let write: Write
+    private var debounce: DispatchWorkItem?
+    private var pending: String?
+    private var revision = 0
+    private var inFlight: Int?
+    private var waiters: [(Bool) -> Void] = []
+
+    init(write: @escaping Write) { self.write = write }
+
+    func changed(_ text: String) {
+        pending = text
+        debounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.flush() }
+        debounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(300), execute: item)
+    }
+
+    func flush(completion: ((Bool) -> Void)? = nil) {
+        debounce?.cancel()
+        debounce = nil
+        if let completion { waiters.append(completion) }
+        guard let text = pending else {
+            if inFlight == nil { finish(true) }
+            return
+        }
+        pending = nil
+        revision += 1
+        let current = revision
+        inFlight = current
+        write(text, current) { stored in
+            guard self.inFlight == current else { return }
+            self.inFlight = nil
+            if !stored && self.pending == nil { self.pending = text }
+            self.finish(stored && self.pending == nil)
+        }
+    }
+
+    private func finish(_ stored: Bool) {
+        let completions = waiters
+        waiters.removeAll()
+        completions.forEach { $0(stored) }
     }
 }
 

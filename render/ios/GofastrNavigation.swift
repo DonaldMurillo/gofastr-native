@@ -27,7 +27,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
     private var restoredRoutes = Set<String>()
     var ready: (() -> Void)?
 
-    init(screen: MobileScreen, host: MobileHost, reply: MobileReply) {
+    init(screen: MobileScreen, host: MobileHost, reply: MobileReply, restoreHistory: Bool = true) {
         self.host = host
         initial = NativeScreenController(screen, host: host, reply: reply)
         var identifiers = Set<String>()
@@ -35,7 +35,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
             !$0.id.isEmpty && $0.id.utf8.count <= 128 && identifiers.insert($0.id).inserted && MobileLocalRoute.validate($0.route) != nil
         }.prefix(MobileNavigationMetadata.maximumTabs))
         storageKey = "gofastr.native.navigation.v1." + host.backend.root()
-        if let data = UserDefaults.standard.data(forKey: storageKey), data.count <= 65536 {
+        if restoreHistory, let data = UserDefaults.standard.data(forKey: storageKey), data.count <= 65536 {
             metadata = try? JSONDecoder().decode(MobileNavigationMetadata.self, from: data)
         } else { metadata = nil }
         super.init(nibName: nil, bundle: nil)
@@ -89,6 +89,18 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         restoring = false
         ready = nil
         allRetainedScreens.forEach { $0.closeSession() }
+    }
+
+    // Invalidate restoration and selection callbacks before UIKit starts
+    // removing children. didShow must not put the old routes back on disk.
+    func purge() {
+        cancel()
+        host.navigationChanged = nil
+        UserDefaults.standard.removeObject(forKey: storageKey)
+        delegate = nil
+        for navigation in navigations { navigation.delegate = nil }
+        setViewControllers([], animated: false)
+        navigations.removeAll()
     }
 
     private func restoreTab(_ index: Int) {
@@ -175,7 +187,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
     }
 
     func tabBarController(_ tabBarController: UITabBarController, shouldSelect viewController: UIViewController) -> Bool {
-        guard !restoring, !switching, !host.foreground.isActive, presentedViewController == nil,
+        guard !cancelled, !restoring, !switching, !host.foreground.isActive, presentedViewController == nil,
               let current = selectedViewController as? UINavigationController,
               current.presentedViewController == nil else { return false }
         let target = viewControllers?.firstIndex(of: viewController)
@@ -187,7 +199,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         }
         switching = true
         screen.prepareForNavigation { [weak self] safe in
-            guard let self else { return }
+            guard let self, !self.cancelled else { return }
             self.switching = false
             guard safe else { return }
             (viewController as? UINavigationController)?.topViewController.flatMap { $0 as? NativeScreenController }?.skipRefreshOnAppear = true
@@ -202,7 +214,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
     func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) { persist() }
 
     var canOpenRoute: Bool {
-        !restoring && !switching && !host.foreground.isActive && presentedViewController == nil &&
+        !cancelled && !restoring && !switching && !host.foreground.isActive && presentedViewController == nil &&
         activeNavigation?.presentedViewController == nil && (activeNavigation?.topViewController as? NativeScreenController)?.navigationBlocked == false
     }
 
@@ -212,7 +224,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         guard canOpenRoute, let source = activeNavigation?.topViewController as? NativeScreenController else { return }
         switching = true
         source.prepareForNavigation { [weak self] safe in
-            guard let self else { return }
+            guard let self, !self.cancelled else { return }
             guard safe else { self.switching = false; return }
             for (index, navigation) in self.navigations.enumerated() {
                 if let target = navigation.viewControllers.firstIndex(where: {
@@ -237,8 +249,9 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
                 return
             }
             source.setNavigationInFlight(true)
-            self.host.open(route) { [weak self] result in
-                guard let self else { return }
+            let host = self.host
+            host.open(route) { [weak self] result in
+                guard let self, !self.cancelled else { host.closeStale(result); return }
                 source.setNavigationInFlight(false)
                 self.switching = false
                 guard source.navigationStillSafe else {
@@ -262,7 +275,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
     }
 
     func persist() {
-        guard !restoring, tabModels.indices.contains(selectedIndex) else { return }
+        guard !cancelled, !restoring, tabModels.indices.contains(selectedIndex) else { return }
         var stacks: [String: [String]] = [:]
         for (index, tab) in tabModels.enumerated() {
             let controllers = navigations[index].viewControllers.compactMap { $0 as? NativeScreenController }.filter { $0.protectionReturnRoute == nil }

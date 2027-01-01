@@ -118,6 +118,28 @@ sheet block switching and deep-link departure. All tabs share the same host and
 single `MobileForegroundCoordinator`; existing Back/sheet settlement remains in
 `NativeScreenController`. A newer local edit cancels delayed route application.
 
+### Switching workspaces
+
+In a tabbed UIKit app, check the renderer contract before changing account or
+workspace state. After a successful switch return the navigation effect
+
+```go
+return nativeui.Result{Navigation: nativeui.ResetTabs()}, nil
+```
+
+The command host advertises `reset-tabs` on `navigation/v1`. The effect takes no
+route. It ends every tab stack, including the current one, and removes the
+saved tab selection and routes. UIKit immediately shows the loading screen
+without animating the old workspace, then opens the backend root and builds
+new stacks from its tabs and active selection. A failed open leaves the old
+content offscreen. A root without tabs opens in a navigation controller.
+
+Only issue this effect after resolving pending work and any unsaved edits
+that must survive. It does not delete account data or local drafts. Scope
+[composer keys](../../../docs/composer.md#saving-inline-drafts-on-uikit) to the workspace.
+
+### Tab visibility and restoration
+
 Set `nativeui.Tab.HideBarOnPush` on each tab whose child screens need the full
 height. UIKit reads this option from the initial tab definitions. It sets
 `hidesBottomBarWhenPushed` before pushing a controller or restoring a stack.

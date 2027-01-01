@@ -125,6 +125,8 @@ struct MobileComposerTrigger: Decodable, Equatable {
 struct MobileComposer: Decodable {
     let action: String
     let draftKey: String?
+    let initialText: String?
+    let persistDraft: Bool?
     let valueKey: String?
     let placeholder: String?
     let sendLabel: String?
@@ -577,6 +579,7 @@ final class MobileHost {
     let foreground: MobileForegroundCoordinator
     let bookmarkStore: MobileBookmarkStore
     var navigationChanged: (() -> Void)?
+    var resetTabs: (() -> Bool)?
     var openServiceRoute: ((String) -> Bool)?
     var mutationRevision = 0
     private(set) var filePresentationGeneration = 0
@@ -746,7 +749,8 @@ final class MobileHost {
         if #available(iOS 15.0, *) { Task { @MainActor in GofastrStoreKit.shared.start() } }
         let capabilities = advertisedCapabilities
         var operations = MobileComponentExtensions.operations()
-        operations["navigation/v1"] = ["deferred-open", "replace"]
+        operations["navigation/v1"] = ["deferred-open", "replace", "reset-tabs"]
+        operations["drafts/v1"] = ["composer"]
         operations["clipboard/v1"] = ["write", "read-image", "write-image", "read-files", "write-files"]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import", "bookmarks", "folder-import"] }
         if backend.fileStreams != nil { operations["photos/v1"] = ["pick-media"] }
@@ -857,8 +861,9 @@ final class MobileHost {
     }
 
     func open(_ route: String, values: [String: String] = [:], from source: String? = nil, replacing: Bool = false,
-              completion: @escaping (Result<MobileReply, Error>) -> Void) {
+              composerSource: String? = nil, completion: @escaping (Result<MobileReply, Error>) -> Void) {
         var fields: [String: Any] = ["kind": "open", "route": route, "values": values]
+        if let composerSource { fields["composerSource"] = composerSource }
         if let source, replacing || supportsRetainingOpen {
             fields[replacing ? "instance" : "retaining"] = source
         }
@@ -976,6 +981,7 @@ public final class GofastrNativeRenderer {
 
     init(host: MobileHost) {
         self.host = host
+        host.resetTabs = { [weak self] in self?.resetTabs() ?? false }
         host.openServiceRoute = { [weak self] route in
             guard let self, let url = URL(string: route) else { return false }
             return self.openURL(url)
@@ -1032,6 +1038,77 @@ public final class GofastrNativeRenderer {
         }
     }
 
+    private func resetTabs() -> Bool {
+        guard !stopped, !starting, let window, let tabs = window.rootViewController as? MobileTabController else { return false }
+        starting = true
+        pendingStartupRoute = nil
+        let launch = MobileLaunchViewController(theme: nil)
+        let navigation = UINavigationController(rootViewController: launch)
+        navigation.setNavigationBarHidden(true, animated: false)
+        // No cross-dissolve here: it would snapshot the previous account.
+        UIView.performWithoutAnimation {
+            var presented = tabs.presentedViewController
+            while let controller = presented {
+                (controller as? UINavigationController)?.viewControllers.forEach { ($0 as? NativeScreenController)?.closeSession() }
+                presented = controller.presentedViewController
+            }
+            tabs.dismiss(animated: false)
+            tabs.purge()
+            window.rootViewController = navigation
+        }
+        openRoot(in: window, navigation: navigation, launch: launch, restoreHistory: false) { [weak self] error in
+            self?.starting = false
+            self?.pendingStartupRoute = nil
+            launch.stopLoading()
+            launch.showFailure(error)
+        }
+        return true
+    }
+
+    private func openRoot(in window: UIWindow, navigation: UINavigationController, launch: MobileLaunchViewController,
+                          restoreHistory: Bool, failStartup: @escaping (Error) -> Void) {
+        let host = self.host
+        host.open(host.backend.root()) { result in
+            guard !self.stopped, window.rootViewController === navigation else {
+                host.closeStale(result)
+                launch.stopLoading()
+                return
+            }
+            guard case .success(let reply) = result, reply.error == nil, let model = reply.screen else { failStartup(MobileHost.failure(nil)); return }
+            self.saveLaunchTheme(model.theme)
+            launch.apply(theme: model.theme, window: window)
+            if model.tabs?.isEmpty == false {
+                let tabs = MobileTabController(screen: model, host: host, reply: reply, restoreHistory: restoreHistory)
+                self.restoringTabs = tabs
+                tabs.ready = { [weak self = self, weak window = window, weak tabs = tabs] in
+                    guard let self, let window, let tabs else { return }
+                    guard !self.stopped, self.restoringTabs === tabs else {
+                        tabs.cancel()
+                        return
+                    }
+                    self.restoringTabs = nil
+                    if self.host.privacyShielded || self.privacyLockPending || UIApplication.shared.applicationState == .background {
+                        tabs.retireProtectedScreens()
+                    }
+                    if !self.host.active {
+                        tabs.allRetainedScreens.forEach { $0.suspendReads() }
+                    }
+                    launch.stopLoading()
+                    self.installRootController(tabs, in: window)
+                    self.finishStartup()
+                }
+                tabs.restore()
+            } else {
+                launch.stopLoading()
+                navigation.setNavigationBarHidden(false, animated: false)
+                let controller = NativeScreenController(model, host: host, reply: reply)
+                if !self.host.active { controller.suspendReads() }
+                navigation.setViewControllers([controller], animated: false)
+                self.finishStartup()
+            }
+        }
+    }
+
     private func makeWindow(_ window: UIWindow) -> UIWindow {
         window.tintColor = MobileAppearance.accent
         self.window = window
@@ -1072,45 +1149,7 @@ public final class GofastrNativeRenderer {
                         guard case .success(let hello) = result, hello.error == nil else { failStartup(MobileHost.failure(nil)); return }
                         MobileNotificationRouter.shared.flushReplies()
                         host.publishVisibility(UIApplication.shared.applicationState != .background)
-                        host.open(host.backend.root()) { result in
-                            guard !self.stopped else {
-                                host.closeStale(result)
-                                launch.stopLoading()
-                                return
-                            }
-                            guard case .success(let reply) = result, reply.error == nil, let model = reply.screen else { failStartup(MobileHost.failure(nil)); return }
-                            self.saveLaunchTheme(model.theme)
-                            launch.apply(theme: model.theme, window: window)
-                            if model.tabs?.isEmpty == false {
-                                let tabs = MobileTabController(screen: model, host: host, reply: reply)
-                                self.restoringTabs = tabs
-                                tabs.ready = { [weak self = self, weak window = window, weak tabs = tabs] in
-                                    guard let self, let window, let tabs else { return }
-                                    guard !self.stopped, self.restoringTabs === tabs else {
-                                        tabs.cancel()
-                                        return
-                                    }
-                                    self.restoringTabs = nil
-                                    if self.host.privacyShielded || self.privacyLockPending || UIApplication.shared.applicationState == .background {
-                                        tabs.retireProtectedScreens()
-                                    }
-                                    if !self.host.active {
-                                        tabs.allRetainedScreens.forEach { $0.suspendReads() }
-                                    }
-                                    launch.stopLoading()
-                                    self.installRootController(tabs, in: window)
-                                    self.finishStartup()
-                                }
-                                tabs.restore()
-                            } else {
-                                launch.stopLoading()
-                                navigation.setNavigationBarHidden(false, animated: false)
-                                let controller = NativeScreenController(model, host: host, reply: reply)
-                                if !self.host.active { controller.suspendReads() }
-                                navigation.setViewControllers([controller], animated: false)
-                                self.finishStartup()
-                            }
-                        }
+                        self.openRoot(in: window, navigation: navigation, launch: launch, restoreHistory: true, failStartup: failStartup)
                     }
                 }
             case .failure(let error):
@@ -1424,6 +1463,22 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private let status = UILabel()
     private var contentScroll: UIScrollView?
     private var composerBar: MobileComposerBar?
+    private lazy var composerDraft = MobileComposerDraft { [weak self] text, revision, done in
+        guard let self, !self.ownerClosed, !self.privacyRevoked, let instance = self.instance else { done(false); return }
+        self.host.command(["kind": "composer-draft", "revision": revision, "instance": instance,
+                           "values": ["text": text]]) { [weak self] result in
+            guard case .success(let reply) = result, reply.error == nil, reply.revision == revision else {
+                done(false)
+                if let self, self.liveVisible, !self.ownerClosed {
+                    let message = "The composer draft could not be stored or cleared."
+                    self.showAnnouncementToast(message)
+                    self.announceFailure(message)
+                }
+                return
+            }
+            done(true)
+        }
+    }
     private var composerRefreshRefused = false
     private var composerTriggerTray: MobileComposerTriggerTray?
     private weak var activeTriggerSheet: MobileComposerTriggerSheetController?
@@ -1826,6 +1881,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        composerDraft.flush()
         hideAnnouncementToast(animated: false)
         discardQueuedViewActions()
         if busy, let navigation = navigationController, navigation.topViewController !== self {
@@ -2143,7 +2199,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                                 completion: @escaping (Result<MobileReply, Error>) -> Void) -> Bool {
         guard let source = instance else { return false }
         let current = revision
-        host.open(screen.route, values: values) { [weak self, host] result in
+        host.open(screen.route, values: values, composerSource: screen.composer?.persistDraft == true ? source : nil) { [weak self, host] result in
             guard let self, current == self.revision, self.instance == source else {
                 host.closeStale(result, keeping: source)
                 return
@@ -3460,6 +3516,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func closeSession() {
         guard !privacyRevoked, !ownerClosed else { return }
+        composerDraft.flush()
         ownerClosed = true
         host.foreground.cancelFileStream(ownedBy: self)
         clearSecureFields()
@@ -3566,6 +3623,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func suspendReads(preservePermissionPrompts: Bool = false) {
         discardQueuedViewActions()
         guard isViewLoaded else { return }
+        composerDraft.flush()
         remaskSecureFields()
         cancelWatch()
         componentRefreshGeneration.cancel()
@@ -3616,8 +3674,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func checkpointForBackground(completion: @escaping (Bool) -> Void) {
-        guard isViewLoaded, screen.form != nil else { completion(true); return }
-        checkpointEditor(completion: completion)
+        guard isViewLoaded else { completion(true); return }
+        composerDraft.flush { [weak self] stored in
+            guard let self, self.screen.form != nil else { completion(stored); return }
+            self.checkpointEditor { completion(stored && $0) }
+        }
     }
 
     private func checkpointEditor(completion: @escaping (Bool) -> Void) {
@@ -4056,7 +4117,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard !listLoading else { return }
             listLoading = true
             cancelWatch()
-            host.open(screen.route, values: [:]) { [weak self, host] result in
+            host.open(screen.route, composerSource: screen.composer?.persistDraft == true ? currentInstance : nil) { [weak self, host] result in
                 guard let self, current == self.revision, self.instance == currentInstance else {
                     host.closeStale(result, keeping: currentInstance)
                     return
@@ -4235,7 +4296,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     // when hidden, before adopting the new model or closing its predecessor.
     private func acceptsComposer(_ composer: MobileComposer?) -> Bool {
         let original = composerBar?.draftKey ?? screen.composer?.draftKey ?? ""
-        guard original == (composer?.draftKey ?? "") else {
+        let persisted = screen.composer?.persistDraft == true
+        guard original == (composer?.draftKey ?? ""), persisted == (composer?.persistDraft == true) else {
             refuseComposerRefresh()
             return false
         }
@@ -4587,6 +4649,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             sheet.update(trigger: trigger, items: trigger.items ?? [])
         }
+        if composer.persistDraft == true {
+            bar.onDraftChange = { [weak self] text in self?.composerDraft.changed(text) }
+            bar.onDraftLeave = { [weak self] in self?.composerDraft.flush() }
+        }
         bar.onHeightChange = { [weak self] in
             self?.handleComposerHeightChange()
         }
@@ -4704,12 +4770,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let sentEdit = bar.editID
         let sentRevision = bar.editRevision
         let valueKey = composer.valueKey?.isEmpty == false ? composer.valueKey! : "body"
+        composerDraft.flush()
         bar.setSending(true)
         perform(composer.action, extraValues: [valueKey: trimmed, "_gfw_composer_edit": sentEdit ?? ""]) { [weak self, weak bar] succeeded in
             guard let self, let bar, self.composerBar === bar else { return }
             bar.setSending(false)
             if succeeded, bar.editRevision == sentRevision {
                 bar.finishSend(of: sentEdit)
+                if sentEdit == nil, composer.persistDraft == true {
+                    self.composerDraft.changed("")
+                    self.composerDraft.flush()
+                }
                 if sentEdit == nil, self.screen.composer?.autoScroll == true {
                     self.composerAutoScrollPending = true
                 }
@@ -5891,6 +5962,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
         if instance != nil {
             switch navigation.kind {
+            case "reset-tabs":
+                guard !ownerClosed, !privacyRevoked, let source = instance else { return }
+                let reset = host.resetTabs?() == true
+                receipt("navigation", request: request, ids: effectIDs, outcome: reset ? "completed" : "failed", source: source)
+                if !reset { showFailure(MobileHost.failure(nil)) }
             case "push", "sheet", "replace":
                 guard let route = navigation.route, let submitted, let source = submitted.source else { return }
                 let original = submitted.revision
@@ -6136,6 +6212,8 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     var onTriggerPopoverUpdate: ((MobileComposerTriggerEngine.Match?, [MobileComposerTriggerItem]) -> Void)?
     var onTriggerSheetRequest: ((MobileComposerTriggerEngine.Match, [MobileComposerTriggerItem]) -> Void)?
     var onTriggerSheetUpdate: (([MobileComposerTrigger]) -> Void)?
+    var onDraftChange: ((String) -> Void)?
+    var onDraftLeave: (() -> Void)?
     var onHeightChange: (() -> Void)?
 
     private let hairline = UIView()
@@ -6389,7 +6467,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             spinner.centerYAnchor.constraint(equalTo: sendSlot.centerYAnchor)
         ])
 
-        update(model)
+        update(model, mounting: true)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -6510,7 +6588,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         updatingAttributedText = false
     }
 
-    func update(_ model: MobileComposer) {
+    func update(_ model: MobileComposer, mounting: Bool = false) {
         guard draftKey == (model.draftKey ?? "") else { setUnavailable(); return }
         let previousLayout = usesCardLayout
         let previousMultiline = isMultiline
@@ -6575,6 +6653,9 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         }
         updateHeaderInteractivity()
         allowsEmpty = model.allowEmpty == true
+        if mounting, isMultiline, let seed = model.initialText, !seed.isEmpty {
+            setBuffer(NSAttributedString(string: seed, attributes: defaultTypingAttributes))
+        }
         syncEdit(model.edit)
 
         // Place sendSlot in singleLineRow (classic pill) or trailingActionsStack (card layout).
@@ -7244,6 +7325,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             placeholderLabel.isHidden = preview.length > 0
             updateSendButtonState()
             updateTextViewHeight(notify: true)
+            draftChanged()
             return true
         } else {
             let current = textField.attributedText ?? NSAttributedString(string: textField.text ?? "", attributes: defaultTypingAttributes)
@@ -7483,8 +7565,18 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         evaluateTriggers(allowSideEffects: false)
     }
 
+    private func draftChanged() {
+        guard editID == nil, textView.markedTextRange == nil else { return }
+        onDraftChange?(currentSerializedText)
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        onDraftLeave?()
+    }
+
     func textViewDidChange(_ textView: UITextView) {
         guard !updatingAttributedText else { return }
+        draftChanged()
         editRevision += 1
         stopDictationIfActive()
         // An IME can commit text past the limit. Keep it editable and disable Send until it fits.

@@ -759,3 +759,48 @@ func TestRuntimeRequestInstanceMatchesOpenAndActions(t *testing.T) {
 		t.Fatalf("actionInstances = %v ForAction = %v, want [%s] [false]", actionInstances, actionForAction, open1.Instance)
 	}
 }
+
+func TestRuntimeResetTabs(t *testing.T) {
+	nav := ResetTabs()
+	app, err := New("/", Route{Path: "/", Screen: func(context.Context, Request) (Screen, error) {
+		return Screen{Title: "Home", Text: "Accounts", Actions: []Action{{ID: "switch", Label: "Switch"}}}, nil
+	}, Actions: map[string]Handle{"switch": func(context.Context, Request) (Result, error) { return Result{Navigation: nav}, nil }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		advertise bool
+		route     string
+		ok        bool
+	}{{true, "", true}, {true, "/", false}, {false, "", false}} {
+		hello := serviceHello("uikit")
+		if tc.advertise {
+			hello.Operations = map[Capability][]string{CapabilityNavigation: {"reset-tabs"}}
+		}
+		conn := connectServiceFixture(t, rt, hello)
+		opened := presentationCommand(t, rt, Command{Connection: conn, Kind: "open", Route: "/"})
+		nav.Route = tc.route
+		cmd := Command{Connection: conn, Instance: opened.Instance, Kind: "action", RequestID: "switch-1", Action: "switch"}
+		r := presentationCommand(t, rt, cmd)
+		if r.Error == nil {
+			cmd.Kind = "complete"
+			r = presentationCommand(t, rt, cmd)
+		}
+		if !tc.ok {
+			if r.Error == nil {
+				t.Fatalf("invalid reset accepted: %+v", tc)
+			}
+			continue
+		}
+		if r.Error != nil || r.Response == nil || r.Response.Screen != nil || r.Response.Navigation == nil || *r.Response.Navigation != *ResetTabs() || r.EffectIDs["navigation"] == "" {
+			t.Fatalf("reset: %+v", r)
+		}
+		if replay := presentationCommand(t, rt, cmd); replay.EffectIDs["navigation"] != r.EffectIDs["navigation"] {
+			t.Fatal("completion generated a second reset")
+		}
+	}
+}

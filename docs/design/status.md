@@ -32,6 +32,10 @@
   JVM, WebView and UIKit Swift tests; Android emulator and physical phone
   verification remain NOT RUN.
 
+- UIKit can [reset retained tabs](../../render/ios/docs/components.md#switching-workspaces)
+  after a workspace switch and [save inline composer drafts](../composer.md#saving-inline-drafts-on-uikit)
+  through the Go runtime draft store. Simulator and hardware checks NOT RUN.
+
 - **Merge gate, PR review gate, and native capability parity matrix**
   (`cmd/mergegate`, `scripts/pr-review-findings.sh`, `nativeui`,
   `cmd/gofastr-native/internal/inspectcmd`):

@@ -246,13 +246,32 @@ func changedComposer() *ActionError {
 	return commandFailure("conflict", "The message destination changed. Reopen this screen before sending.")
 }
 
+func (c *Composer) validDraftText(text string) bool {
+	return uitext.Multiline(text, 4*MaxComposerLength) && utf8.RuneCountInString(text) <= c.MaxLength
+}
+
+func (c *Composer) supportsPersistence(contract Contract) bool {
+	return c.PersistDraft && contract.Renderer == "uikit" && contract.OperationSupport(CapabilityDrafts, "composer") == SupportAvailable
+}
+
+func validateComposerDraft(screen Screen) error {
+	composer := screen.Composer
+	if composer.DraftKey != "" && !behavior.SafeToken(composer.DraftKey) {
+		return errors.New("nativeui: invalid composer draft key")
+	}
+	if composer.PersistDraft && (composer.DraftKey == "" || screen.Protection != nil) {
+		return errors.New("nativeui: persistent composer drafts require a draft key and an unprotected screen")
+	}
+	if (composer.InitialText != "" || composer.PersistDraft) && (!composer.Multiline || !composer.validDraftText(composer.InitialText)) {
+		return errors.New("nativeui: composer drafts require multiline text within maxLength")
+	}
+	return nil
+}
+
 func validateComposerConfig(screen Screen, actions map[string]Handle) error {
 	composer := screen.Composer
 	if !behavior.SafeToken(composer.Action) || actions[composer.Action] == nil {
 		return definitionPart("composer", errors.New("nativeui: composer requires a declared route action"))
-	}
-	if composer.DraftKey != "" && !behavior.SafeToken(composer.DraftKey) {
-		return definitionPart("composer", errors.New("nativeui: invalid composer draft key"))
 	}
 	if !behavior.SafeToken(composer.ValueKey) || composer.ValueKey == "row" || composer.ValueKey == "_csrf" || composer.ValueKey == "_gfw_selection" || composer.ValueKey == ComposerEditValueKey || composer.ValueKey == ComposerDraftValueKey {
 		return definitionPart("composer", errors.New("nativeui: invalid composer value key"))
@@ -265,6 +284,9 @@ func validateComposerConfig(screen Screen, actions map[string]Handle) error {
 	}
 	if composer.MaxLength < 0 || composer.MaxLength > MaxComposerLength {
 		return definitionPart("composer", fmt.Errorf("nativeui: composer maxLength must be 0..%d", MaxComposerLength))
+	}
+	if err := validateComposerDraft(screen); err != nil {
+		return definitionPart("composer", err)
 	}
 	if screen.List != nil && composer.Action == screen.List.ReorderAction {
 		return definitionPart("composer", errors.New("nativeui: composer action cannot be the list reorder action"))
