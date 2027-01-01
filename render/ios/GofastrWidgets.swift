@@ -167,6 +167,9 @@ struct MobileWidgetSnapshot: Codable {
 }
 
 struct MobileWidgetRequest: Codable {
+    static let defaultFilename = "gofastr-widget-v1.json"
+    static let defaultSlotEntityID = "$default"
+
     let operation: String
     let kind: String?
     let snapshot: MobileWidgetSnapshot?
@@ -175,6 +178,13 @@ struct MobileWidgetRequest: Codable {
         self.operation = operation
         self.kind = kind
         self.snapshot = snapshot
+    }
+
+    static func filename(forKind kind: String?) -> String {
+        guard let kind, !kind.isEmpty, kind != defaultSlotEntityID, MobileWidgetSnapshot.token(kind) else {
+            return defaultFilename
+        }
+        return "gofastr-widget-v1-\(kind).json"
     }
 
     func validate() throws {
@@ -208,9 +218,10 @@ import WidgetKit
 /// Stores bounded public summaries in the app group. WidgetKit consumes only
 /// these validated JSON files; the widget extension never starts the Go runtime.
 final class MobileWidgetStore {
-    static let filename = "gofastr-widget-v1.json"
+    static let filename = MobileWidgetRequest.defaultFilename
     static let indexFilename = "gofastr-widget-index-v1.json"
     static let configurableKind = "dev.gofastr.configurable"
+    static let defaultSlotEntityID = MobileWidgetRequest.defaultSlotEntityID
     static let maxKinds = 8
 
     private let appGroup: String
@@ -227,10 +238,7 @@ final class MobileWidgetStore {
     }
 
     static func filename(forKind kind: String?) -> String {
-        guard let kind, !kind.isEmpty, kind != "summary", MobileWidgetSnapshot.token(kind) else {
-            return filename
-        }
-        return "gofastr-widget-v1-\(kind).json"
+        MobileWidgetRequest.filename(forKind: kind)
     }
 
     static func readIndex(in directory: URL) -> [MobileWidgetSlotEntry] {

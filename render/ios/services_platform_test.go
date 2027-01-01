@@ -594,8 +594,8 @@ func TestWidgetSwiftContract(t *testing.T) {
 	}
 	_, bgBody, hasBG := strings.Cut(string(nativeSrc), "func runBackgroundAppIntent(")
 	bgBlock, _, _ := strings.Cut(bgBody, "private func openLocalRoute(")
-	if !hasBG || !strings.Contains(bgBlock, "host.queue.async") || strings.Contains(bgBlock, "DispatchQueue.global") {
-		t.Fatalf("runBackgroundAppIntent must serialize dispatch on host.queue without DispatchQueue.global")
+	if !hasBG || !strings.Contains(bgBlock, "host.queue.async") || strings.Contains(bgBlock, "DispatchQueue.global") || !strings.Contains(bgBlock, "MobileResponse.acceptsBackgroundDispatch(") {
+		t.Fatalf("runBackgroundAppIntent must serialize dispatch on host.queue and validate MobileResponse")
 	}
 	widgetExt, err := WidgetSources.ReadFile("widget-extension/GofastrWidgetExtension.swift")
 	if err != nil || !strings.Contains(string(widgetExt), "GofastrGeneratedControlsBundle().body") {
@@ -1739,6 +1739,12 @@ enum WebLinkChecks {
         }
         precondition(lookups == ["/notes/1?tag=work%20now", "/", "/notes/1", "/missing"])
         precondition(!MobileUniversalLink.open(cases[0].0, allowedHosts: []) { _ in preconditionFailure("an opt-out build attempted to route a link") })
+        precondition(MobileResponse.acceptsBackgroundDispatch(#"{"version":1,"announcement":"Added."}"#))
+        precondition(!MobileResponse.acceptsBackgroundDispatch(#"{"version":1,"service":{"id":"s1"}}"#))
+        precondition(!MobileResponse.acceptsBackgroundDispatch(#"{"version":1,"navigation":{"kind":"push","route":"/next"}}"#))
+        precondition(!MobileResponse.acceptsBackgroundDispatch(#"{"version":1,"share":"hi"}"#))
+        precondition(!MobileResponse.acceptsBackgroundDispatch(#"{"version":2}"#))
+        precondition(!MobileResponse.acceptsBackgroundDispatch("not-json"))
     }
 }
 `
@@ -2022,6 +2028,9 @@ import Foundation
         let state = try JSONEncoder().encode(MobileWidgetState(published: false))
         precondition(String(data: state, encoding: .utf8) == "{\"published\":false}")
         precondition(requests[0].kind == "notes" && requests[0].snapshot?.actions?.first?.id == "new" && requests[0].snapshot?.accessory?.progress == 0.5)
+        precondition(MobileWidgetRequest.filename(forKind: nil) == "gofastr-widget-v1.json")
+        precondition(MobileWidgetRequest.filename(forKind: "summary") == "gofastr-widget-v1-summary.json")
+        precondition(MobileWidgetRequest.filename(forKind: MobileWidgetRequest.defaultSlotEntityID) == "gofastr-widget-v1.json")
         let qa = MobileQuickActionsRequest(operation: "publish", items: [MobileQuickActionItem(id: "new", title: "New", icon: "add", route: "/notes/new")])
         try qa.validate()
         let sp = MobileSpotlightRequest(operation: "publish", domain: "notes", items: [MobileSpotlightItem(id: "n1", title: "Shopping", keywords: ["milk"], route: "/notes/1")])
@@ -2049,6 +2058,16 @@ import Foundation
         precondition(runSpot(sp2, nil, nil, nil)["status"] as? String == "completed")
         let clearOk = runSpot(MobileSpotlightRequest(operation: "clear", domain: "notes", items: nil), nil, nil, nil)
         precondition(clearOk["status"] as? String == "completed" && store.readItems(domain: "notes").isEmpty)
+        precondition(MobileSpotlightStore.filename(forDomain: nil) == "gofastr-entities-v1.json")
+        precondition(MobileSpotlightStore.filename(forDomain: "default") == "gofastr-entities-v1-default.json")
+        precondition(MobileSpotlightStore.spotlightDomainIdentifier(forDomain: nil, bundleIdentifier: "dev.app") != MobileSpotlightStore.spotlightDomainIdentifier(forDomain: "default", bundleIdentifier: "dev.app"))
+        let emptyDom = MobileSpotlightRequest(operation: "publish", domain: nil, items: [MobileSpotlightItem(id: "d1", title: "Default", route: "/empty")])
+        let namedDef = MobileSpotlightRequest(operation: "publish", domain: "default", items: [MobileSpotlightItem(id: "d1", title: "Named", route: "/named")])
+        precondition(runSpot(emptyDom, nil, nil, nil)["status"] as? String == "completed")
+        precondition(runSpot(namedDef, nil, nil, nil)["status"] as? String == "completed")
+        precondition(store.routeForIdentifier("|d1") == "/empty" && store.routeForIdentifier("default|d1") == "/named")
+        precondition(runSpot(MobileSpotlightRequest(operation: "clear", domain: "default", items: nil), nil, nil, nil)["status"] as? String == "completed")
+        precondition(store.readItems(domain: "default").isEmpty && store.routeForIdentifier("|d1") == "/empty")
     }
 }
 `

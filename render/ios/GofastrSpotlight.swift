@@ -70,9 +70,20 @@ final class MobileSpotlightStore {
         self.directoryOverride = directory
     }
 
-    static func filename(forDomain domain: String?) -> String {
-        let key = (domain ?? "").isEmpty ? "default" : domain!
-        return "gofastr-entities-v1-\(key).json"
+    static func filename(forDomain domain: String?) -> String? {
+        guard let domain, !domain.isEmpty else {
+            return "gofastr-entities-v1.json"
+        }
+        guard MobileWidgetSnapshot.token(domain) else { return nil }
+        return "gofastr-entities-v1-\(domain).json"
+    }
+
+    static func spotlightDomainIdentifier(forDomain domain: String?, bundleIdentifier: String? = Bundle.main.bundleIdentifier) -> String {
+        let base = (bundleIdentifier ?? "dev.gofastr") + ".spotlight"
+        guard let domain, !domain.isEmpty, MobileWidgetSnapshot.token(domain) else {
+            return base
+        }
+        return base + ".domain." + domain
     }
 
     private static var writeOptions: Data.WritingOptions {
@@ -100,8 +111,8 @@ final class MobileSpotlightStore {
     }
 
     func readItems(domain: String?) -> [MobileSpotlightItem] {
-        guard let directory = storageDirectory() else { return [] }
-        let file = directory.appendingPathComponent(Self.filename(forDomain: domain), isDirectory: false)
+        guard let directory = storageDirectory(), let name = Self.filename(forDomain: domain) else { return [] }
+        let file = directory.appendingPathComponent(name, isDirectory: false)
         guard let handle = try? FileHandle(forReadingFrom: file) else { return [] }
         defer { try? handle.close() }
         guard let data = try? handle.read(upToCount: Self.maxPayloadBytes + 1),
@@ -115,10 +126,12 @@ final class MobileSpotlightStore {
     }
 
     func routeForIdentifier(_ identifier: String) -> String? {
-        let parts = identifier.split(separator: "|", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return nil }
-        let domain = parts[0] == "default" ? nil : parts[0]
-        let itemID = parts[1]
+        guard let sep = identifier.firstIndex(of: "|") else { return nil }
+        let rawDomain = String(identifier[..<sep])
+        let itemID = String(identifier[identifier.index(after: sep)...])
+        guard !itemID.isEmpty else { return nil }
+        if !rawDomain.isEmpty, !MobileWidgetSnapshot.token(rawDomain) { return nil }
+        let domain: String? = rawDomain.isEmpty ? nil : rawDomain
         return readItems(domain: domain).first(where: { $0.id == itemID })?.route
     }
 
@@ -138,9 +151,10 @@ final class MobileSpotlightStore {
                 try request.validate()
                 guard let directory = self.storageDirectory() else { throw MobileSpotlightFailure.unavailable }
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let domainKey = (request.domain ?? "").isEmpty ? "default" : request.domain!
-                let file = directory.appendingPathComponent(Self.filename(forDomain: request.domain), isDirectory: false)
-                let csDomain = (Bundle.main.bundleIdentifier ?? "dev.gofastr") + ".spotlight." + domainKey
+                let domainKey = (request.domain ?? "").isEmpty ? "" : request.domain!
+                guard let name = Self.filename(forDomain: request.domain) else { throw MobileSpotlightFailure.invalid }
+                let file = directory.appendingPathComponent(name, isDirectory: false)
+                let csDomain = Self.spotlightDomainIdentifier(forDomain: request.domain)
 
                 switch request.operation {
                 case "publish":

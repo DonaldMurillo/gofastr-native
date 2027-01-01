@@ -528,6 +528,15 @@ extension MobileResponse {
         return screen
     }
 
+    /// Reports whether `encoded` is a valid version-1 response whose work
+    /// completed headlessly without requesting unhandled UI or device effects.
+    static func acceptsBackgroundDispatch(_ encoded: String) -> Bool {
+        guard let response = try? JSONDecoder().decode(Self.self, from: Data(encoded.utf8)),
+              response.version == 1 else { return false }
+        return response.service == nil && response.presentation == nil && response.files == nil
+            && response.share == nil && response.navigation == nil && response.composerInsert == nil
+    }
+
     /// The failure reported when a versioned-only foreground task reaches a
     /// backend without the mobile command protocol.
     func unsupportedFailure(legacy: Bool) -> MobileFailure? {
@@ -1269,8 +1278,8 @@ public final class GofastrNativeRenderer {
                 ok = false
             } else {
                 do {
-                    _ = try host.backend.dispatch(route, action, encodedValues)
-                    ok = true
+                    let encoded = try host.backend.dispatch(route, action, encodedValues)
+                    ok = MobileResponse.acceptsBackgroundDispatch(encoded)
                 } catch {
                     ok = false
                 }

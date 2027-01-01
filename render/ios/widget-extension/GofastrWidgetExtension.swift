@@ -302,10 +302,10 @@ struct GofastrWidgetSlotQuery: EntityQuery {
     private func availableSlots() -> [GofastrWidgetSlotEntity] {
         let entries = GofastrWidgetConfiguration.slotEntries()
         if entries.isEmpty {
-            return [GofastrWidgetSlotEntity(id: "summary", title: "Default summary")]
+            return [GofastrWidgetSlotEntity(id: MobileWidgetStore.defaultSlotEntityID, title: "Default summary")]
         }
         return entries.map {
-            GofastrWidgetSlotEntity(id: $0.kind.isEmpty ? "summary" : $0.kind, title: $0.title)
+            GofastrWidgetSlotEntity(id: $0.kind.isEmpty ? MobileWidgetStore.defaultSlotEntityID : $0.kind, title: $0.title)
         }
     }
 }
@@ -326,11 +326,13 @@ private struct GofastrConfigurableWidgetProvider: AppIntentTimelineProvider {
     }
 
     func snapshot(for configuration: GofastrSelectWidgetKindIntent, in context: Context) async -> GofastrWidgetEntry {
-        GofastrWidgetEntry(date: Date(), snapshot: GofastrWidgetConfiguration.snapshot(kind: configuration.slot?.id))
+        let slot = configuration.slot?.id == MobileWidgetStore.defaultSlotEntityID ? nil : configuration.slot?.id
+        return GofastrWidgetEntry(date: Date(), snapshot: GofastrWidgetConfiguration.snapshot(kind: slot))
     }
 
     func timeline(for configuration: GofastrSelectWidgetKindIntent, in context: Context) async -> Timeline<GofastrWidgetEntry> {
-        let entry = GofastrWidgetEntry(date: Date(), snapshot: GofastrWidgetConfiguration.snapshot(kind: configuration.slot?.id))
+        let slot = configuration.slot?.id == MobileWidgetStore.defaultSlotEntityID ? nil : configuration.slot?.id
+        let entry = GofastrWidgetEntry(date: Date(), snapshot: GofastrWidgetConfiguration.snapshot(kind: slot))
         return Timeline(entries: [entry], policy: .never)
     }
 }
