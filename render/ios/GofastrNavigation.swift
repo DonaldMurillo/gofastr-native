@@ -124,9 +124,12 @@ private final class MobileTabMenuPopoverController: UITableViewController, UIPop
                 pill.layer.cornerRadius = 10
                 pill.setContentHuggingPriority(.required, for: .horizontal)
                 pill.setContentCompressionResistancePriority(.required, for: .horizontal)
+                let tightWidth = pill.widthAnchor.constraint(equalToConstant: 20)
+                tightWidth.priority = .defaultHigh
                 NSLayoutConstraint.activate([
                     pill.heightAnchor.constraint(equalToConstant: 20),
                     pill.widthAnchor.constraint(greaterThanOrEqualToConstant: 20),
+                    tightWidth,
                     badgeLabel.centerXAnchor.constraint(equalTo: pill.centerXAnchor),
                     badgeLabel.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
                     badgeLabel.leadingAnchor.constraint(greaterThanOrEqualTo: pill.leadingAnchor, constant: 6),
