@@ -111,7 +111,7 @@ func InspectProfiles() []InspectProfile {
 	notifOps := []string{"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"}
 
 	uikit := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
-		"photos", "browser", "open-url", "app-settings", "contacts", "notifications", "notification-actions", "quick-actions", "spotlight", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review"}, controls, viewCaps)...)
+		"photos", "browser", "open-url", "app-settings", "keep-awake", "contacts", "notifications", "notification-actions", "quick-actions", "spotlight", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review"}, controls, viewCaps)...)
 	setSupport(uikit, "unavailable", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "system-handoff", "widgets", "widget-actions")
 
 	android := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live",
@@ -171,6 +171,7 @@ func InspectProfiles() []InspectProfile {
 			string(nativeui.CapabilityTextToSpeech):  {string(speech.Speak)},
 			string(nativeui.CapabilityStoreReview):   {storereview.RequestReview},
 			string(nativeui.CapabilityAppSettings):   {settings.OpenApp},
+			string(nativeui.CapabilityKeepAwake):     {keepawake.Set},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
 			string(nativeui.CapabilityNavigation):        {"deferred-open", "replace"},

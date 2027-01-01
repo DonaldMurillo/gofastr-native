@@ -14,6 +14,26 @@ service continuation cannot trigger the handoff. If iOS accepts the request,
 the result contains `AppSettings.HandedOff` and the action can complete before
 the user returns. Check the relevant permission separately after returning.
 
+## Keep-awake
+
+Check `contract.OperationSupport(nativeui.CapabilityKeepAwake, keepawake.Set)`
+for `nativeui.SupportAvailable`. UIKit advertises `set` under `keep-awake/v1`
+on iOS and iPadOS native hosts, reports `unavailable` on Mac Catalyst, and
+never advertises or executes it in the iOS WebView bridge.
+
+An explicit foreground screen action with `keepawake.Request{Enabled: true}`
+disables `UIApplication.shared.isIdleTimerDisabled` while that screen owns the
+foreground, and `Enabled: false` releases that screen’s ownership. Multiple
+active owners are tracked independently so releasing one owner keeps the screen
+awake until every owner releases. When the first owner activates keep-awake, the
+controller records the host application’s prior `isIdleTimerDisabled` state and
+restores it once no owners remain, avoiding clearing an external host override.
+Leaving the screen, presenting a modal sheet, switching tabs, closing or
+retiring the screen, resigning active, entering the background, resetting tabs,
+or stopping the renderer releases ownership so the device is never left
+permanently awake. Physical-device idle-timer verification remains pending real
+hardware (`VerifyRealDevice`).
+
 ## Snapshots and speech
 
 UIKit advertises [network status](../../../docs/network-status.md) and

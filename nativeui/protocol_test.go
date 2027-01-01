@@ -229,7 +229,7 @@ func TestCapabilityMatrixCoversEveryBuiltinCapability(t *testing.T) {
 		}
 	}
 	keepAwake, ok := CapabilityInfo(CapabilityKeepAwake)
-	if !ok || keepAwake.Verification != VerifyRealDevice || slices.Contains(keepAwake.Renderers, "uikit") {
+	if !ok || keepAwake.Verification != VerifyRealDevice || !slices.Contains(keepAwake.Renderers, "uikit") || slices.Contains(keepAwake.Renderers, "webview") {
 		t.Fatalf("keep-awake spec mismatch: %+v ok=%v", keepAwake, ok)
 	}
 	if len(RealDeviceCapabilities()) == 0 {

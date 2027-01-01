@@ -58,6 +58,7 @@ final class MobileForegroundCoordinator {
     private var active: MobileForegroundTask?
     private weak var owner: UIViewController?
     private var focus: MobileForegroundFocus?
+    var onModalPresentation: ((UIViewController) -> Void)?
     private(set) var clipboardGeneration = 0
     private let fileExtensionQueue = DispatchQueue(label: "gofastr.native.file-extensions", qos: .userInitiated)
 
@@ -163,7 +164,8 @@ final class MobileForegroundCoordinator {
     }
 
     @discardableResult
-    private func present(_ task: MobileForegroundTask, from source: UIViewController, focus: MobileForegroundFocus) -> Bool {
+    private func present(_ task: MobileForegroundTask, from source: UIViewController, focus: MobileForegroundFocus, releasesScreenOverrides: Bool = false) -> Bool {
+        if releasesScreenOverrides { onModalPresentation?(source) }
         self.focus = focus
         owner = source
         active = task
@@ -183,7 +185,7 @@ final class MobileForegroundCoordinator {
         _ = anchor
         let task = MobilePresentationTask(model, identifier: identifier, source: source, focus: focus, respond: respond)
         #endif
-        return present(task, from: source, focus: focus)
+        return present(task, from: source, focus: focus, releasesScreenOverrides: true)
     }
 
     @discardableResult
@@ -216,7 +218,7 @@ final class MobileForegroundCoordinator {
                                                fileStreams: fileStreams, scratchDirectory: fileScratchDirectory(),
                                                presenter: mediaPickerPresenter,
                                                videoMetadataProber: mediaVideoMetadataProber,
-                                               respond: { result in respond(result, nil) }), from: source, focus: focus)
+                                               respond: { result in respond(result, nil) }), from: source, focus: focus, releasesScreenOverrides: true)
             #else
             _ = mediaPick
             _ = mediaPickSupported
@@ -234,7 +236,7 @@ final class MobileForegroundCoordinator {
                                                   fileStreams: fileStreams, scratchDirectory: fileScratchDirectory(),
                                                   presenter: folderPickerPresenter,
                                                   scopeAccess: folderScopeAccess ?? MobileFileAccess.defaultSecurityScopeAccess,
-                                                  respond: { result in respond(result, nil) }), from: source, focus: focus)
+                                                  respond: { result in respond(result, nil) }), from: source, focus: focus, releasesScreenOverrides: true)
             #else
             _ = folderPick
             _ = folderImportSupported
@@ -249,13 +251,14 @@ final class MobileForegroundCoordinator {
                 respond(MobileFileResult(status: .unsupported), nil)
                 return true
             }
-            return present(adapter, from: source, focus: focus)
+            return present(adapter, from: source, focus: focus, releasesScreenOverrides: true)
         }
+        let presentsPicker = model.reopenBookmark == nil && model.listBookmarks == nil && model.forgetBookmark == nil
         return present(MobileFileTask(model, identifier: identifier, source: source, focus: focus,
                                       fileStreams: fileStreams, bookmarkStore: bookmarkStore,
                                       bookmarksSupported: bookmarksSupported,
                                       scratchDirectory: fileScratchDirectory(),
-                                      respondWithRollback: respond), from: source, focus: focus)
+                                      respondWithRollback: respond), from: source, focus: focus, releasesScreenOverrides: presentsPicker)
     }
 
     func reject(_ identifier: String, message: String) {

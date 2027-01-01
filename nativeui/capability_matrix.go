@@ -57,7 +57,7 @@ var capabilityMatrix = map[Capability]CapabilitySpec{
 	CapabilityHaptics:                {Capability: CapabilityHaptics, Renderers: mobileWebRenderers, Verification: VerifyRealDevice, RealDeviceReason: "tactile actuators do not exist in simulators or emulators"},
 	CapabilityIAP:                    {Capability: CapabilityIAP, Renderers: mobileWebRenderers, Verification: VerifyRealDevice, RealDeviceReason: "StoreKit and Play Billing purchase sheets and receipts require device or sandbox store verification"},
 	CapabilityIncomingShares:         {Capability: CapabilityIncomingShares, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "OS share-sheet extension launches and App Group/intent handoffs require a physical device"},
-	CapabilityKeepAwake:              {Capability: CapabilityKeepAwake, Renderers: []string{"android", "gpu", "win32"}, Verification: VerifyRealDevice, RealDeviceReason: "simulators and headless runners do not enforce OS display auto-lock timers"},
+	CapabilityKeepAwake:              {Capability: CapabilityKeepAwake, Renderers: []string{"android", "gpu", "uikit", "win32"}, Verification: VerifyRealDevice, RealDeviceReason: "simulators and headless runners do not enforce OS display auto-lock timers"},
 	CapabilityLifecycle:              {Capability: CapabilityLifecycle, Renderers: mobileRenderers, Verification: VerifyEmulator},
 	CapabilityListReorder:            {Capability: CapabilityListReorder, Renderers: allRenderers, Verification: VerifyEmulator},
 	CapabilityLive:                   {Capability: CapabilityLive, Renderers: []string{"android", "gpu", "gtk", "tui", "uikit", "webview", "win32"}, Verification: VerifyUnit},

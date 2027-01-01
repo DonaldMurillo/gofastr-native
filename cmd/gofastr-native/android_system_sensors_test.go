@@ -899,7 +899,7 @@ func TestAndroidKeepAwakeWiring(t *testing.T) {
 	assertContainsAll(t, "Services.java", readAndroidSource(t, "Services.java"), `host.keepAwake.perform(scope,request.getJSONObject("keepAwake"))`)
 	for _, p := range inspectcmd.InspectProfiles() {
 		sup, ops := p.Caps["keep-awake/v1"] == "available", p.Operations["keep-awake/v1"]
-		if p.Renderer == "android" || p.Name == "win32" || p.Name == "windows-gpu" {
+		if p.Renderer == "android" || p.Name == "uikit" || p.Name == "win32" || p.Name == "windows-gpu" {
 			if !sup || len(ops) != 1 || ops[0] != keepawake.Set {
 				t.Errorf("%s profile lacks keep-awake set: %+v", p.Name, p)
 			}

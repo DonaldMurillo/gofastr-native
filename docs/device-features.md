@@ -15,6 +15,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Device and battery information | `ServiceRequest.DeviceInfo`, `AppEvents.SubscribeBattery` | Build metadata, battery snapshots and foreground changes | Device and battery snapshots |
 | Locale and time zone | `deviceinfo.ReadLocale`, `AppEvents.SubscribeLocale` | Activity language and system time zone snapshots and foreground changes | Unavailable |
 | [Thermal status](deviceinfo.md#thermal-status-on-android) | `deviceinfo.ReadThermal`, `AppEvents.SubscribeThermal` | Pressure snapshot and foreground changes on API 29 and later | Unavailable |
+| Keep-awake | `ServiceRequest.KeepAwake` | [Foreground window flag](android.md#keep-awake) (`keep-awake/v1`) | [`UIApplication.isIdleTimerDisabled`](../render/ios/docs/services.md#keep-awake) (`keep-awake/v1`, UIKit only) |
 | Status-bar icons | `ServiceRequest.StatusBar` | [Foreground screen override](android.md#status-bar-appearance) (`status-bar/v1`) | Unavailable |
 | Store review | `ServiceRequest.StoreReview` | [Foreground store handoff](store-review.md) when an app store is installed (`store-review/v1`) | `SKStoreReviewController` [foreground handoff](store-review.md) (`store-review/v1`, UIKit only) |
 | In-app browser | `ServiceRequest.Browser` | [Custom Tabs](android.md#in-app-browsing) when a provider is installed (`browser/v1`) | SFSafariViewController (`browser/v1`) |
