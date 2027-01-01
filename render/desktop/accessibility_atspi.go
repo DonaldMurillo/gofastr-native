@@ -300,10 +300,17 @@ func atspiInterfaces(e accElement) []string {
 	if e.Role.selectionContainer() {
 		out = append(out, atspiSelection)
 	}
-	if e.Role == accSliderRole || e.Role == accProgressRole {
+	if e.Role.hasRange() {
 		out = append(out, atspiValue)
 	}
 	return out
+}
+
+func atspiValueChange(old, next *accElement) (any, bool) {
+	if next.Role == accProgressRole {
+		return next.RangeValue, old.RangeValue != next.RangeValue || next.progressMaxChanged(old)
+	}
+	return next.Value, old.Value != next.Value
 }
 
 // atspiValueInfo gives the bounds, increment and current numeric value.
@@ -932,10 +939,8 @@ func (t *atspiTree) diff(next accSnapshot, active bool) []atspiEvent {
 					emit(n, "Announcement", "", 1, 0, after) // 1: polite
 				}
 			}
-		} else if e.Role == accProgressRole && (old.RangeValue != e.RangeValue || old.Max != e.Max) {
-			emit(n, "PropertyChange", "accessible-value", 0, 0, e.RangeValue)
-		} else if old.Value != e.Value {
-			emit(n, "PropertyChange", "accessible-value", 0, 0, e.Value)
+		} else if value, changed := atspiValueChange(old, e); changed {
+			emit(n, "PropertyChange", "accessible-value", 0, 0, value)
 		}
 		state := func(minor string, before, after bool) {
 			if before != after {

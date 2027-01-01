@@ -6,7 +6,8 @@
   fields, secure text fields, sliders, progress, rich text, tables, grids,
   sectioned lists and list reordering on macOS and Linux as well as Windows.
   The macOS and Linux accessibility adapters identify protected text and
-  report read-only progress. Linux renderer tests passed. Desktop test
+  report read-only progress. The macOS adapter also accepts slider
+  increment and decrement actions. Linux renderer tests passed. Desktop test
   binaries cross-compiled for macOS and Windows. Native GUI and screen
   reader checks were NOT RUN.
 
