@@ -118,14 +118,9 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 	// The simulator reads entitlements from this section. They stay out of the
 	// ad hoc signature, because macOS refuses to start a process whose ad hoc
 	// signature claims restricted ones such as keychain-access-groups.
-	if !t.device && (a.Push || a.AppGroup != "" || a.SecureStorage || len(a.IOSAssociatedDomains()) != 0) {
-		entitlements := filepath.Join(iosWork, "SimulatorLinked.entitlements")
-		if err := r.do("embed simulator entitlements", func() error {
-			return writeRendered("templates/ios/DeviceFeatures.entitlements.tmpl", entitlements, a)
-		}); err != nil {
-			return "", err
-		}
-		args = append(args, "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements", "-Xlinker", entitlements)
+	args, err = appendSimulatorEntitlements(r, a, iosWork, t, args)
+	if err != nil {
+		return "", err
 	}
 	if err := r.run("compile the Swift host and link the Go framework", "xcrun", args...); err != nil {
 		return "", err
@@ -143,6 +138,19 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		return "", err
 	}
 	return appDir, nil
+}
+
+func appendSimulatorEntitlements(r *runner, a app, iosWork string, t iosTarget, args []string) ([]string, error) {
+	if t.device || (!a.Push && a.AppGroup == "" && !a.SecureStorage && len(a.IOSAssociatedDomains()) == 0) {
+		return args, nil
+	}
+	entitlements := filepath.Join(iosWork, "SimulatorLinked.entitlements")
+	if err := r.do("embed simulator entitlements", func() error {
+		return writeRendered("templates/ios/DeviceFeatures.entitlements.tmpl", entitlements, a)
+	}); err != nil {
+		return nil, err
+	}
+	return append(args, "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements", "-Xlinker", entitlements), nil
 }
 
 func addIOSResources(r *runner, a app, work, appDir, sdk string, t iosTarget) error {

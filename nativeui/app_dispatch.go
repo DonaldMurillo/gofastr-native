@@ -126,23 +126,8 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: passkey requests require a non-committing action")
 		}
 	}
-	if hasWidgetActions(result.Service) {
-		definition, err := availableAction(screen, action, request.Values)
-		if err != nil || definition.Commit {
-			return Response{}, errors.New("nativeui: widget actions require a non-committing action")
-		}
-	}
-	if result.Service != nil && result.Service.QuickActions != nil {
-		definition, err := availableAction(screen, action, request.Values)
-		if err != nil || definition.Commit {
-			return Response{}, errors.New("nativeui: quick actions require a non-committing action")
-		}
-	}
-	if result.Service != nil && result.Service.Spotlight != nil {
-		definition, err := availableAction(screen, action, request.Values)
-		if err != nil || definition.Commit {
-			return Response{}, errors.New("nativeui: spotlight indexing requires a non-committing action")
-		}
+	if err := checkNonCommittingSurfaces(screen, action, request.Values, result.Service); err != nil {
+		return Response{}, err
 	}
 	if result.Service != nil && result.Service.BluetoothLE != nil {
 		definition, err := availableAction(screen, action, request.Values)
@@ -292,38 +277,8 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		if result.Service.BluetoothLE != nil && requiresExplicit {
 			return Response{}, errors.New("nativeui: Bluetooth LE requires an explicit action that preserves the screen and editor")
 		}
-		if hasWidgetActions(result.Service) && (result.Saved != nil || result.ClearDraft) {
-			return Response{}, errors.New("nativeui: widget actions require an action that preserves the editor")
-		}
-		if result.Service.Widget != nil && result.Service.Widget.Snapshot != nil {
-			if _, err := app.Resolve(result.Service.Widget.Snapshot.Route); err != nil {
-				return Response{}, err
-			}
-			for _, action := range result.Service.Widget.Snapshot.Actions {
-				if _, err := app.Resolve(action.Route); err != nil {
-					return Response{}, err
-				}
-			}
-		}
-		if result.Service.QuickActions != nil {
-			if result.Saved != nil || result.ClearDraft {
-				return Response{}, errors.New("nativeui: quick actions require an action that preserves the editor")
-			}
-			for _, item := range result.Service.QuickActions.Items {
-				if _, err := app.Resolve(item.Route); err != nil {
-					return Response{}, err
-				}
-			}
-		}
-		if result.Service.Spotlight != nil {
-			if result.Saved != nil || result.ClearDraft {
-				return Response{}, errors.New("nativeui: spotlight indexing requires an action that preserves the editor")
-			}
-			for _, item := range result.Service.Spotlight.Items {
-				if _, err := app.Resolve(item.Route); err != nil {
-					return Response{}, err
-				}
-			}
+		if err := app.validateSurfaceService(result); err != nil {
+			return Response{}, err
 		}
 		if result.Service.NFC != nil && requiresExplicit {
 			return Response{}, errors.New("nativeui: NFC requires an explicit action that preserves the screen and editor")
@@ -519,4 +474,67 @@ func snapshotService(service *ServiceRequest) (*ServiceRequest, error) {
 		snapshot.Share.StreamFiles = slices.Clone(source.StreamFiles)
 	}
 	return snapshot, nil
+}
+
+func checkNonCommittingSurfaces(screen Screen, action string, values map[string]string, service *ServiceRequest) error {
+	if service == nil {
+		return nil
+	}
+	if hasWidgetActions(service) {
+		if def, err := availableAction(screen, action, values); err != nil || def.Commit {
+			return errors.New("nativeui: widget actions require a non-committing action")
+		}
+	}
+	if service.QuickActions != nil {
+		if def, err := availableAction(screen, action, values); err != nil || def.Commit {
+			return errors.New("nativeui: quick actions require a non-committing action")
+		}
+	}
+	if service.Spotlight != nil {
+		if def, err := availableAction(screen, action, values); err != nil || def.Commit {
+			return errors.New("nativeui: spotlight indexing requires a non-committing action")
+		}
+	}
+	return nil
+}
+
+func (app *App) validateSurfaceService(result Result) error {
+	preservesEditor := result.Saved == nil && !result.ClearDraft
+	if hasWidgetActions(result.Service) && !preservesEditor {
+		return errors.New("nativeui: widget actions require an action that preserves the editor")
+	}
+	if w := result.Service.Widget; w != nil && w.Snapshot != nil {
+		if _, err := app.Resolve(w.Snapshot.Route); err != nil {
+			return err
+		}
+		for _, a := range w.Snapshot.Actions {
+			if _, err := app.Resolve(a.Route); err != nil {
+				return err
+			}
+		}
+	}
+	if qa := result.Service.QuickActions; qa != nil {
+		if !preservesEditor {
+			return errors.New("nativeui: quick actions require an action that preserves the editor")
+		}
+		if err := app.resolveRoutes(len(qa.Items), func(i int) string { return qa.Items[i].Route }); err != nil {
+			return err
+		}
+	}
+	if sp := result.Service.Spotlight; sp != nil {
+		if !preservesEditor {
+			return errors.New("nativeui: spotlight indexing requires an action that preserves the editor")
+		}
+		return app.resolveRoutes(len(sp.Items), func(i int) string { return sp.Items[i].Route })
+	}
+	return nil
+}
+
+func (app *App) resolveRoutes(n int, routeAt func(int) string) error {
+	for i := range n {
+		if _, err := app.Resolve(routeAt(i)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

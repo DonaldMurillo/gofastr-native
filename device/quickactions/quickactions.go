@@ -58,17 +58,8 @@ func (request Request) Validate() error {
 		}
 		seen := map[string]bool{}
 		for _, item := range request.Items {
-			if item.ID == "" || !uitext.Token(item.ID, 64) || seen[item.ID] {
-				return errors.New("quickactions: invalid or duplicate item id")
-			}
-			if strings.TrimSpace(item.Title) == "" || !uitext.Plain(item.Title, 64) || !uitext.Plain(item.Subtitle, 128) {
-				return errors.New("quickactions: invalid item text")
-			}
-			if item.Icon != "" && !ValidIcon(item.Icon) {
-				return errors.New("quickactions: invalid item icon")
-			}
-			if !uitext.LocalRoute(item.Route) {
-				return errors.New("quickactions: invalid item route")
+			if err := validateItem(item, seen); err != nil {
+				return err
 			}
 			seen[item.ID] = true
 		}
@@ -85,6 +76,22 @@ func (request Request) Validate() error {
 	default:
 		return errors.New("quickactions: unsupported operation")
 	}
+}
+
+func validateItem(item Item, seen map[string]bool) error {
+	if item.ID == "" || !uitext.Token(item.ID, 64) || seen[item.ID] {
+		return errors.New("quickactions: invalid or duplicate item id")
+	}
+	if strings.TrimSpace(item.Title) == "" || !uitext.Plain(item.Title, 64) || !uitext.Plain(item.Subtitle, 128) {
+		return errors.New("quickactions: invalid item text")
+	}
+	if item.Icon != "" && !ValidIcon(item.Icon) {
+		return errors.New("quickactions: invalid item icon")
+	}
+	if !uitext.LocalRoute(item.Route) {
+		return errors.New("quickactions: invalid item route")
+	}
+	return nil
 }
 
 // Accept checks completed outcomes against the requested change.

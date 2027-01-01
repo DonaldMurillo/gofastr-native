@@ -265,48 +265,67 @@ func validateEntities(list []Entity) (map[string]Entity, error) {
 func validateControls(list []Control, intents map[string]Intent) error {
 	seen := map[string]bool{}
 	for _, c := range list {
-		if !validID(c.ID) || seen[c.ID] || !label(c.Title) || (c.DisplayName != "" && !label(c.DisplayName)) || !uitext.Plain(c.Description, 512) {
-			return fmt.Errorf("appintents: invalid control %q", c.ID)
-		}
-		if c.ValueLabel != "" && !label(c.ValueLabel) {
-			return fmt.Errorf("appintents: invalid control value label %q", c.ID)
-		}
-		if c.SystemImage != "" && !validSymbol(c.SystemImage) {
-			return fmt.Errorf("appintents: invalid control symbol %q", c.ID)
-		}
-		switch c.Kind {
-		case ControlButton:
-			if c.StateKey != "" {
-				return fmt.Errorf("appintents: button control %q cannot set StateKey", c.ID)
-			}
-			if (c.IntentID == "") == (c.TargetRoute == "") {
-				return fmt.Errorf("appintents: button control %q requires either IntentID or TargetRoute", c.ID)
-			}
-		case ControlToggle:
-			if !validID(c.StateKey) {
-				return fmt.Errorf("appintents: toggle control %q requires a valid StateKey", c.ID)
-			}
-		default:
-			return fmt.Errorf("appintents: invalid control kind %q", c.Kind)
-		}
-		if c.TargetRoute != "" && !uitext.LocalRoute(c.TargetRoute) {
-			return fmt.Errorf("appintents: invalid control target route %q", c.ID)
-		}
-		if c.IntentID != "" {
-			intent, ok := intents[c.IntentID]
-			if !ok {
-				return fmt.Errorf("appintents: control %q references unknown intent %q", c.ID, c.IntentID)
-			}
-			if c.Kind == ControlButton && intent.effectiveMode() == ModeBackground {
-				return fmt.Errorf("appintents: button control %q cannot target background intent %q", c.ID, c.IntentID)
-			}
-			for _, p := range intent.Parameters {
-				if !p.Optional {
-					return fmt.Errorf("appintents: control %q cannot target intent %q with required parameter %q", c.ID, c.IntentID, p.ID)
-				}
-			}
+		if err := validateControl(c, seen, intents); err != nil {
+			return err
 		}
 		seen[c.ID] = true
+	}
+	return nil
+}
+
+func validateControl(c Control, seen map[string]bool, intents map[string]Intent) error {
+	if !validID(c.ID) || seen[c.ID] || !label(c.Title) || (c.DisplayName != "" && !label(c.DisplayName)) || !uitext.Plain(c.Description, 512) {
+		return fmt.Errorf("appintents: invalid control %q", c.ID)
+	}
+	if c.ValueLabel != "" && !label(c.ValueLabel) {
+		return fmt.Errorf("appintents: invalid control value label %q", c.ID)
+	}
+	if c.SystemImage != "" && !validSymbol(c.SystemImage) {
+		return fmt.Errorf("appintents: invalid control symbol %q", c.ID)
+	}
+	if err := validateControlKind(c); err != nil {
+		return err
+	}
+	if c.TargetRoute != "" && !uitext.LocalRoute(c.TargetRoute) {
+		return fmt.Errorf("appintents: invalid control target route %q", c.ID)
+	}
+	return validateControlIntentRef(c, intents)
+}
+
+func validateControlKind(c Control) error {
+	switch c.Kind {
+	case ControlButton:
+		if c.StateKey != "" {
+			return fmt.Errorf("appintents: button control %q cannot set StateKey", c.ID)
+		}
+		if (c.IntentID == "") == (c.TargetRoute == "") {
+			return fmt.Errorf("appintents: button control %q requires either IntentID or TargetRoute", c.ID)
+		}
+	case ControlToggle:
+		if !validID(c.StateKey) {
+			return fmt.Errorf("appintents: toggle control %q requires a valid StateKey", c.ID)
+		}
+	default:
+		return fmt.Errorf("appintents: invalid control kind %q", c.Kind)
+	}
+	return nil
+}
+
+func validateControlIntentRef(c Control, intents map[string]Intent) error {
+	if c.IntentID == "" {
+		return nil
+	}
+	intent, ok := intents[c.IntentID]
+	if !ok {
+		return fmt.Errorf("appintents: control %q references unknown intent %q", c.ID, c.IntentID)
+	}
+	if c.Kind == ControlButton && intent.effectiveMode() == ModeBackground {
+		return fmt.Errorf("appintents: button control %q cannot target background intent %q", c.ID, c.IntentID)
+	}
+	for _, p := range intent.Parameters {
+		if !p.Optional {
+			return fmt.Errorf("appintents: control %q cannot target intent %q with required parameter %q", c.ID, c.IntentID, p.ID)
+		}
 	}
 	return nil
 }
@@ -475,53 +494,66 @@ func (i Intent) validateTarget(enums map[string]map[string]bool, entities map[st
 
 func validateParamType(p Parameter, enums map[string]map[string]bool, entities map[string]Entity) error {
 	switch p.kind() {
+	case ParamString, ParamBool, ParamInt:
+		return validateScalarParam(p)
+	case ParamEnum:
+		return validateEnumParam(p, enums)
+	case ParamEntity:
+		return validateEntityParam(p, entities)
+	default:
+		return fmt.Errorf("unsupported parameter type %q", p.Type)
+	}
+}
+
+func validateScalarParam(p Parameter) error {
+	if p.EnumID != "" || p.EntityID != "" {
+		return fmt.Errorf("%s parameter cannot set EnumID or EntityID", p.kind())
+	}
+	if p.Default == "" {
+		return nil
+	}
+	switch p.kind() {
 	case ParamString:
-		if p.EnumID != "" || p.EntityID != "" {
-			return errors.New("string parameter cannot set EnumID or EntityID")
-		}
-		if p.Default != "" && !uitext.Plain(p.Default, 256) {
+		if !uitext.Plain(p.Default, 256) {
 			return errors.New("invalid string default")
 		}
 	case ParamBool:
-		if p.EnumID != "" || p.EntityID != "" {
-			return errors.New("bool parameter cannot set EnumID or EntityID")
-		}
-		if p.Default != "" && p.Default != "true" && p.Default != "false" {
+		if p.Default != "true" && p.Default != "false" {
 			return errors.New("bool default must be true or false")
 		}
 	case ParamInt:
-		if p.EnumID != "" || p.EntityID != "" {
-			return errors.New("int parameter cannot set EnumID or EntityID")
+		if _, err := strconv.ParseInt(p.Default, 10, 64); err != nil {
+			return errors.New("invalid int default")
 		}
-		if p.Default != "" {
-			if _, err := strconv.ParseInt(p.Default, 10, 64); err != nil {
-				return errors.New("invalid int default")
-			}
+	}
+	return nil
+}
+
+func validateEnumParam(p Parameter, enums map[string]map[string]bool) error {
+	if p.EntityID != "" || !validID(p.EnumID) {
+		return errors.New("enum parameter requires valid EnumID")
+	}
+	if enums == nil {
+		return nil
+	}
+	cases, ok := enums[p.EnumID]
+	if !ok {
+		return fmt.Errorf("unknown enum %q", p.EnumID)
+	}
+	if p.Default != "" && !cases[p.Default] {
+		return fmt.Errorf("unknown enum default %q", p.Default)
+	}
+	return nil
+}
+
+func validateEntityParam(p Parameter, entities map[string]Entity) error {
+	if p.EnumID != "" || !validID(p.EntityID) || p.Default != "" {
+		return errors.New("entity parameter requires valid EntityID and no default")
+	}
+	if entities != nil {
+		if _, ok := entities[p.EntityID]; !ok {
+			return fmt.Errorf("unknown entity %q", p.EntityID)
 		}
-	case ParamEnum:
-		if p.EntityID != "" || !validID(p.EnumID) {
-			return errors.New("enum parameter requires valid EnumID")
-		}
-		if enums != nil {
-			cases, ok := enums[p.EnumID]
-			if !ok {
-				return fmt.Errorf("unknown enum %q", p.EnumID)
-			}
-			if p.Default != "" && !cases[p.Default] {
-				return fmt.Errorf("unknown enum default %q", p.Default)
-			}
-		}
-	case ParamEntity:
-		if p.EnumID != "" || !validID(p.EntityID) || p.Default != "" {
-			return errors.New("entity parameter requires valid EntityID and no default")
-		}
-		if entities != nil {
-			if _, ok := entities[p.EntityID]; !ok {
-				return fmt.Errorf("unknown entity %q", p.EntityID)
-			}
-		}
-	default:
-		return fmt.Errorf("unsupported parameter type %q", p.Type)
 	}
 	return nil
 }

@@ -111,11 +111,15 @@ func validateLiveActivity(la *LiveActivity) error {
 	if la.AlertRevision != "" && !uitext.Token(la.AlertRevision, 64) {
 		return errors.New("nativeui: invalid liveActivity alertRevision")
 	}
-	if len(la.Actions) > 2 {
+	return validateLiveActivityActions(la.Actions)
+}
+
+func validateLiveActivityActions(actions []LiveActivityAction) error {
+	if len(actions) > 2 {
 		return errors.New("nativeui: liveActivity allows at most 2 actions")
 	}
 	seenActions := map[string]bool{}
-	for _, action := range la.Actions {
+	for _, action := range actions {
 		if !uitext.Token(action.ID, 64) || seenActions[action.ID] {
 			return errors.New("nativeui: invalid or duplicate liveActivity action id")
 		}

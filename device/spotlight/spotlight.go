@@ -57,22 +57,8 @@ func (request Request) Validate() error {
 		}
 		seen := map[string]bool{}
 		for _, item := range request.Items {
-			if item.ID == "" || !uitext.Token(item.ID, 64) || seen[item.ID] {
-				return errors.New("spotlight: invalid or duplicate item id")
-			}
-			if strings.TrimSpace(item.Title) == "" || !uitext.Plain(item.Title, 128) || !uitext.Plain(item.Subtitle, 256) {
-				return errors.New("spotlight: invalid item text")
-			}
-			if len(item.Keywords) > MaxKeywords {
-				return errors.New("spotlight: too many keywords")
-			}
-			for _, kw := range item.Keywords {
-				if strings.TrimSpace(kw) == "" || !uitext.Plain(kw, 48) {
-					return errors.New("spotlight: invalid keyword")
-				}
-			}
-			if !uitext.LocalRoute(item.Route) {
-				return errors.New("spotlight: invalid item route")
+			if err := validateItem(item, seen); err != nil {
+				return err
 			}
 			seen[item.ID] = true
 		}
@@ -89,6 +75,27 @@ func (request Request) Validate() error {
 	default:
 		return errors.New("spotlight: unsupported operation")
 	}
+}
+
+func validateItem(item Item, seen map[string]bool) error {
+	if item.ID == "" || !uitext.Token(item.ID, 64) || seen[item.ID] {
+		return errors.New("spotlight: invalid or duplicate item id")
+	}
+	if strings.TrimSpace(item.Title) == "" || !uitext.Plain(item.Title, 128) || !uitext.Plain(item.Subtitle, 256) {
+		return errors.New("spotlight: invalid item text")
+	}
+	if len(item.Keywords) > MaxKeywords {
+		return errors.New("spotlight: too many keywords")
+	}
+	for _, kw := range item.Keywords {
+		if strings.TrimSpace(kw) == "" || !uitext.Plain(kw, 48) {
+			return errors.New("spotlight: invalid keyword")
+		}
+	}
+	if !uitext.LocalRoute(item.Route) {
+		return errors.New("spotlight: invalid item route")
+	}
+	return nil
 }
 
 // Accept checks completed outcomes against the requested change.
