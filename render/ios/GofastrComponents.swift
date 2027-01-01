@@ -1150,13 +1150,17 @@ struct MobileScreenLocalization: Decodable, Equatable {
         return Locale(identifier: raw)
     }
 
-    var isRTL: Bool {
+    var resolvedDirection: String? {
         if let dir = direction?.lowercased() {
-            if dir == "rtl" { return true }
-            if dir == "ltr" { return false }
+            if dir == "rtl" { return "rtl" }
+            if dir == "ltr" { return "ltr" }
         }
-        guard let raw = locale?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return false }
-        return Locale.Language(identifier: raw).characterDirection == .rightToLeft
+        guard let raw = locale?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        return Locale.Language(identifier: raw).characterDirection == .rightToLeft ? "rtl" : "ltr"
+    }
+
+    var isRTL: Bool {
+        resolvedDirection == "rtl"
     }
 
     func text(_ key: String, fallback: String) -> String {

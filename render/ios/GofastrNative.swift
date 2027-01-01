@@ -1972,10 +1972,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if navigationItem.prompt != screen.prompt { navigationItem.prompt = screen.prompt }
         let backTitle = screen.localization?.strings?["back"]
         if navigationItem.backButtonTitle != backTitle { navigationItem.backButtonTitle = backTitle }
-        if let screenLoc = screen.localization {
-            let semantic: UISemanticContentAttribute = screenLoc.isRTL ? .forceRightToLeft : .forceLeftToRight
-            if view.semanticContentAttribute != semantic { view.semanticContentAttribute = semantic }
+        let semantic: UISemanticContentAttribute
+        switch screen.localization?.resolvedDirection {
+        case "rtl": semantic = .forceRightToLeft
+        case "ltr": semantic = .forceLeftToRight
+        default: semantic = .unspecified
         }
+        if view.semanticContentAttribute != semantic { view.semanticContentAttribute = semantic }
         let titleMode: UINavigationItem.LargeTitleDisplayMode = screen.largeTitle == true ? .always : .never
         if navigationItem.largeTitleDisplayMode != titleMode { navigationItem.largeTitleDisplayMode = titleMode }
         let selectionState: Bool? = screen.list?.selection != nil ? selectionMode : nil
