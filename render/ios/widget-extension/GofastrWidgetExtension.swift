@@ -158,7 +158,7 @@ private struct GofastrLiveLeadingBadge: View {
     }()
 
     var body: some View {
-        let wantsAppIcon = state.leadingIcon.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "app-icon"
+        let wantsAppIcon = state.leadingIcon.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "app"
         if wantsAppIcon, let icon = Self.bundledIcon {
             icon
                 .resizable()
