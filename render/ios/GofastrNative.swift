@@ -1798,6 +1798,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     let keepAwakeOwner = UUID()
+    var keepAwakeController: MobileKeepAwakeController { host.keepAwake }
 
     deinit {
         let keepAwake = host.keepAwake
@@ -6152,7 +6153,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     && (self.navigationController == nil || self.navigationController?.topViewController === self)
                     && UIApplication.shared.applicationState == .active
             }, allowAudioRouteSelection: host.supportsAudioRouteSelection, passkeysConfiguration: host.backend.passkeys,
-               keepAwakeController: host.keepAwake,
                composerImagePasteToken: isImagePaste ? pasteToken : nil, openRoute: { [weak host] route in
                 host?.openServiceRoute?(route) ?? false
             }, respond: { [weak self] result in

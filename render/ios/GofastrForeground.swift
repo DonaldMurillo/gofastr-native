@@ -269,7 +269,6 @@ final class MobileForegroundCoordinator {
               isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
               allowAudioRouteSelection: Bool = true,
               passkeysConfiguration: MobilePasskeysConfiguration = .disabled,
-              keepAwakeController: MobileKeepAwakeController? = nil,
               composerImagePasteToken: Int? = nil,
               openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
@@ -277,7 +276,6 @@ final class MobileForegroundCoordinator {
                                           admittedAction: admittedAction, isForegroundActive: isForegroundActive,
                                           allowAudioRouteSelection: allowAudioRouteSelection,
                                           passkeysConfiguration: passkeysConfiguration,
-                                          keepAwakeController: keepAwakeController,
                                           composerImagePasteToken: composerImagePasteToken,
                                           queue: serviceRunnerQueue, clipboardAdapter: clipboardAdapter)
         return present(MobileServiceTask(model, identifier: identifier, source: source, focus: focus,

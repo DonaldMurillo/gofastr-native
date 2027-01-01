@@ -230,7 +230,8 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             return
         }
         if let keepAwake = request.keepAwake {
-            guard let presenter, let controller = keepAwakeController else {
+            guard let presenter,
+                  let controller = keepAwakeController ?? (presenter as? NativeScreenController)?.keepAwakeController else {
                 finish(token, MobileServiceResult(status: "cancelled", message: "The screen left the foreground."))
                 return
             }
