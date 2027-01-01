@@ -9,6 +9,24 @@
   Go tests cover declaration validation, Swift generation and routing.
   Simulator, device, Siri and accessibility checks NOT RUN.
 
+- **Merge gate, PR review gate, and native capability parity matrix**
+  (`cmd/mergegate`, `scripts/pr-review-findings.sh`, `nativeui`,
+  `cmd/gofastr-native/internal/inspectcmd`):
+  `cmd/mergegate` now refuses merges while any reviewer has an active
+  `CHANGES_REQUESTED` review (paginated across all review pages, cleared only
+  by `APPROVED` or `DISMISSED`) and mirrors the hardened shell/heredoc parser.
+  `scripts/pr-review-findings.sh --gate` collects paginated line comments,
+  review bodies, issue comments, unresolved threads, active
+  `CHANGES_REQUESTED` reviews, unaddressed review-summary must-fix items, and
+  bot quota/skip zero-coverage gaps. `nativeui.CapabilityMatrix()` maps every
+  built-in capability to its implementing renderers and verification tier
+  (`unit`, `simulator-or-emulator`, `real-device-required`), cross-checked
+  against renderer declarations in `cmd/gofastr-native` tests, and
+  `gofastr-native inspect` now lists required hardware capabilities as
+  `Pending real-device check` in text and JSON reports. Verified with
+  `GOWORK=off go test ./cmd/mergegate ./nativeui ./cmd/gofastr-native/... ./internal/repocheck`.
+  Physical device checks for `real-device-required` capabilities remain NOT RUN.
+
 - UIKit and Android can [replace a finished form](../mobile-runtime.md#leaving-a-completed-form)
   and load an action destination once. UIKit shows progress during slow
   actions without changing the title. Long grouped labels wrap beside switches.

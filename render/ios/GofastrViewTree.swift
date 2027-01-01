@@ -55,6 +55,8 @@ final class MobileViewTreeHost: UIView {
     private var rootMounted: MountedNode?
     private var mountedByID: [String: MountedNode] = [:]
     private var motionNodes: [MountedNode] = []
+    private var draggableNodes: [MountedNode] = []
+    private var dragHandleBindings: [ObjectIdentifier: (handleView: UIView, sourceView: UIView, recognizer: MobileDragSourcePanRecognizer)] = [:]
     private var slotHostsByID: [String: MobileComponentViews] = [:]
     private var mountedSlotIDs = Set<String>()
     private var dropZones: [(id: String, view: UIView, zone: MobileViewDropZone, highlightView: UIView, bannerLabel: UILabel, disabled: Bool)] = []
@@ -77,10 +79,16 @@ final class MobileViewTreeHost: UIView {
     }
 
     private var dispatchingTextInput: DispatchedTextInput?
+    private weak var actionAnchorView: UIView?
 
     func takeDispatchedTextInput() -> DispatchedTextInput? {
         defer { dispatchingTextInput = nil }
         return dispatchingTextInput
+    }
+
+    func takeActionAnchorView() -> UIView? {
+        defer { actionAnchorView = nil }
+        return actionAnchorView
     }
     /// Keeps overlays closed while a returning screen reads itself again, so a
     /// menu its last action closed does not flash open.
@@ -200,6 +208,7 @@ final class MobileViewTreeHost: UIView {
     private let dragPuckLabel = UILabel()
     private let dragPuckBadge = UILabel()
     private let dragSnapshotView = UIImageView()
+    private var dragSnapshotOffset: CGPoint = .zero
     private weak var dragHiddenSourceView: UIView?
     private var dragHiddenSourceAlpha: CGFloat = 1
     private weak var dragExtractedView: UIView?
@@ -369,6 +378,7 @@ final class MobileViewTreeHost: UIView {
         seenOneShotAnimIDs.removeAll()
         mountedByID.removeAll()
         motionNodes.removeAll()
+        draggableNodes.removeAll()
         interactiveHoldViews.removeAll()
         dropZones.removeAll()
         accessibleWrappers.removeAll()
@@ -416,6 +426,7 @@ final class MobileViewTreeHost: UIView {
                     }
                 }
             }
+            syncDragHandles()
             syncOverlayLayers()
             restoreReadingPlace(readingPlace)
             if let picked = pickedUpID, mountedByID[picked] == nil { pickedUpID = nil }
@@ -423,6 +434,7 @@ final class MobileViewTreeHost: UIView {
             // A held drag survives the refresh and reads the place under the finger again.
             if let src = activeDragSource { retrackDrag(src) }
         } else {
+            clearDragHandles()
             rootMounted?.rootView.removeFromSuperview()
             rootMounted = nil
             rootRenderedView = nil
@@ -443,6 +455,7 @@ final class MobileViewTreeHost: UIView {
 
     func dispose() {
         cancelDrag()
+        clearDragHandles()
         boardEnd()
         pendingPlacement = nil
         pickedUpID = nil
@@ -462,6 +475,7 @@ final class MobileViewTreeHost: UIView {
         seenOneShotAnimIDs.removeAll()
         mountedByID.removeAll()
         motionNodes.removeAll()
+        draggableNodes.removeAll()
         dropZones.removeAll()
         accessibleWrappers.removeAll()
         mountedOverlays.removeAll()
@@ -651,6 +665,9 @@ final class MobileViewTreeHost: UIView {
         if node.gestures?.motion != nil {
             motionNodes.append(m)
         }
+        if node.gestures?.draggable != nil {
+            draggableNodes.append(m)
+        }
         if let layer = m.overlay {
             mountedOverlays.append(layer)
         }
@@ -782,12 +799,14 @@ final class MobileViewTreeHost: UIView {
         if let btn = inner as? UIButton {
             btn.addAction(UIAction { [weak self, weak mounted] _ in
                 if self?.isDragActiveOrCoolingDown == true { return }
+                self?.actionAnchorView = mounted?.rootView
                 mounted?.buttonAction?()
             }, for: .primaryActionTriggered)
         } else if node.kind == "switch", let row = inner as? UIStackView,
                   let toggle = row.arrangedSubviews.last as? UISwitch {
-            toggle.addAction(UIAction { [weak mounted] action in
+            toggle.addAction(UIAction { [weak self, weak mounted] action in
                 guard let sw = action.sender as? UISwitch else { return }
+                self?.actionAnchorView = mounted?.rootView
                 mounted?.switchAction?(sw.isOn)
             }, for: .valueChanged)
         }
@@ -918,26 +937,26 @@ final class MobileViewTreeHost: UIView {
                 let sent = input.map { DispatchedTextInput($0, text: text) }
                 self.dispatchingTextInput = sent
                 defer { self.dispatchingTextInput = nil }
-                if !self.sendValue(node.action, node: node, value: text) { sent?.reject() }
+                if !self.sendValue(node.action, node: node, value: text, anchor: m?.rootView) { sent?.reject() }
             }
             input.onChange = { [weak self, weak m, weak input] text in
                 guard let self, let node = m?.node else { return }
                 let sent = input.map { DispatchedTextInput($0, text: text) }
                 self.dispatchingTextInput = sent
                 defer { self.dispatchingTextInput = nil }
-                if !self.sendValue(node.changeAction, node: node, value: text) { sent?.reject() }
+                if !self.sendValue(node.changeAction, node: node, value: text, anchor: m?.rootView) { sent?.reject() }
             }
         case let slider as MobileViewSlider:
             slider.onCommit = { [weak self, weak m] value in
                 guard let self, let node = m?.node, node.disabled != true else { return }
                 self.runLocal(node.localMutation, control: MobileLocalValue(type: "number", number: value))
-                self.sendValue(node.action, node: node, value: mobileViewNumber(value))
+                self.sendValue(node.action, node: node, value: mobileViewNumber(value), anchor: m?.rootView)
             }
         case let picker as MobileViewPicker:
             picker.onPick = { [weak self, weak m] value in
                 guard let self, let node = m?.node, node.disabled != true else { return }
                 self.runLocal(node.localMutation, control: MobileLocalValue(type: "string", string: value))
-                self.sendValue(node.action, node: node, value: value)
+                self.sendValue(node.action, node: node, value: value, anchor: m?.rootView)
             }
         default:
             break
@@ -949,7 +968,10 @@ final class MobileViewTreeHost: UIView {
                 let action = node.dismissAction ?? ""
                 guard !action.isEmpty || node.dismissLocalMutation != nil else { return false }
                 self.runLocal(node.dismissLocalMutation)
-                if !action.isEmpty { self.onAction?(action, node.values ?? [:]) }
+                if !action.isEmpty {
+                    self.actionAnchorView = nil
+                    self.onAction?(action, node.values ?? [:])
+                }
                 return true
             }
         }
@@ -957,10 +979,11 @@ final class MobileViewTreeHost: UIView {
 
     /// Sends a control's action with its value merged into the node's values.
     @discardableResult
-    private func sendValue(_ action: String?, node: MobileViewNode, value: String) -> Bool {
+    private func sendValue(_ action: String?, node: MobileViewNode, value: String, anchor: UIView? = nil) -> Bool {
         guard active, let action, !action.isEmpty, node.disabled != true, let onAction else { return false }
         var values = node.values ?? [:]
         values["value"] = value
+        actionAnchorView = anchor
         onAction(action, values)
         return true
     }
@@ -1739,10 +1762,13 @@ final class MobileViewTreeHost: UIView {
             wrapper.onCancelHold = { [weak self] in
                 self?.cancelHold(for: nodeKey) ?? false
             }
-            wrapper.configureTouchActions(tap: g.onTap, hold: g.onHold, multiTap: g.onMultiTap) { [weak self] action, vals, haptic, local in
+            wrapper.configureTouchActions(tap: g.onTap, hold: g.onHold, multiTap: g.onMultiTap) { [weak self, weak wrapper] action, vals, haptic, local in
                 if let haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
                 self?.runLocal(local)
-                if !action.isEmpty { self?.onAction?(action, vals) }
+                if !action.isEmpty {
+                    self?.actionAnchorView = wrapper
+                    self?.onAction?(action, vals)
+                }
             }
         } else {
             wrapper.clearTouchActions()
@@ -2261,6 +2287,7 @@ final class MobileViewTreeHost: UIView {
         }
         runLocal(sw.localMutation)
         if !sw.action.isEmpty {
+            actionAnchorView = gr.mounted?.rootView ?? gr.view
             onAction?(sw.action, sw.values ?? [:])
         }
     }
@@ -2733,9 +2760,56 @@ final class MobileViewTreeHost: UIView {
         }
     }
 
+    private func syncDragHandles() {
+        var desired: [ObjectIdentifier: (handleView: UIView, sourceView: UIView, drag: MobileViewDragSource)] = [:]
+        for m in draggableNodes {
+            guard m.node.disabled != true,
+                  let drag = m.node.gestures?.draggable,
+                  let handleID = drag.handleId, !handleID.isEmpty,
+                  let handleMounted = mountedByID[handleID] else { continue }
+            let handleView = handleMounted.rootView
+            let sourceView = m.rootView
+            guard handleView !== sourceView, handleView.isDescendant(of: sourceView) else { continue }
+            desired[ObjectIdentifier(handleView)] = (handleView, sourceView, drag)
+        }
+        for (id, binding) in dragHandleBindings {
+            if let next = desired[id], next.sourceView === binding.sourceView {
+                binding.recognizer.source = next.drag
+                binding.recognizer.dragSourceView = next.sourceView
+                binding.recognizer.maximumNumberOfTouches = next.drag.multiTouchRemove == true ? 2 : 1
+                binding.handleView.isUserInteractionEnabled = true
+                (binding.handleView as? MobileInteractiveNodeView)?.hasDragHandleRecognizer = true
+                desired.removeValue(forKey: id)
+            } else {
+                binding.handleView.removeGestureRecognizer(binding.recognizer)
+                (binding.handleView as? MobileInteractiveNodeView)?.hasDragHandleRecognizer = false
+                dragHandleBindings.removeValue(forKey: id)
+            }
+        }
+        for (id, next) in desired {
+            let pan = MobileDragSourcePanRecognizer(source: next.drag, dragSourceView: next.sourceView, isHandle: true, target: self, action: #selector(handleDragPan(_:)))
+            pan.minimumNumberOfTouches = 1
+            pan.maximumNumberOfTouches = next.drag.multiTouchRemove == true ? 2 : 1
+            pan.cancelsTouchesInView = true
+            pan.delaysTouchesBegan = false
+            next.handleView.isUserInteractionEnabled = true
+            (next.handleView as? MobileInteractiveNodeView)?.hasDragHandleRecognizer = true
+            next.handleView.addGestureRecognizer(pan)
+            dragHandleBindings[id] = (next.handleView, next.sourceView, pan)
+        }
+    }
+
+    private func clearDragHandles() {
+        for (_, binding) in dragHandleBindings {
+            binding.handleView.removeGestureRecognizer(binding.recognizer)
+            (binding.handleView as? MobileInteractiveNodeView)?.hasDragHandleRecognizer = false
+        }
+        dragHandleBindings.removeAll()
+    }
+
     @objc private func handleDragPan(_ gr: MobileDragSourcePanRecognizer) {
         if gr.state == .began { activeDragRecognizer = gr }
-        handleDragGesture(src: gr.source, view: gr.view, state: gr.state, pt: gr.location(in: self), touches: gr.numberOfTouches)
+        handleDragGesture(src: gr.source, view: gr.dragSourceView ?? gr.view, state: gr.state, pt: gr.location(in: self), touches: gr.numberOfTouches)
     }
 
     @objc private func handleDragHold(_ gr: MobileDragSourceHoldRecognizer) {
@@ -2770,6 +2844,11 @@ final class MobileViewTreeHost: UIView {
             Self.fireHaptic(dragIsRemove ? "rigid" : "heavy")
             if src.snapshotSource == true, let srcView, srcView.bounds.width > 1, srcView.bounds.height > 1 {
                 let renderSize = srcView.bounds.size
+                let srcCenter = srcView.superview?.convert(srcView.center, to: self) ?? pt
+                let isWide = bounds.width > 0 && renderSize.width > bounds.width * 0.6
+                dragSnapshotOffset = isWide
+                    ? CGPoint(x: srcCenter.x - pt.x, y: srcCenter.y - pt.y - 8)
+                    : CGPoint(x: 0, y: -16)
                 let fmt = UIGraphicsImageRendererFormat()
                 fmt.opaque = false
                 fmt.scale = UIScreen.main.scale
@@ -2779,9 +2858,11 @@ final class MobileViewTreeHost: UIView {
                 }
                 dragSnapshotView.image = snap
                 dragSnapshotView.bounds = CGRect(origin: .zero, size: renderSize)
-                dragSnapshotView.center = CGPoint(x: pt.x, y: pt.y - 16)
+                dragSnapshotView.center = CGPoint(x: pt.x + dragSnapshotOffset.x, y: pt.y + dragSnapshotOffset.y)
                 dragSnapshotView.alpha = 1
-                dragSnapshotView.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+                dragSnapshotView.transform = isWide
+                    ? CGAffineTransform(scaleX: 0.98, y: 0.98)
+                    : CGAffineTransform(scaleX: 0.9, y: 0.9)
                 dragSnapshotView.layer.shadowColor = Self.color(hex: src.previewTintHex ?? "#F59E0B").cgColor
                 dragSnapshotView.isHidden = false
                 dragPuck.isHidden = true
@@ -2789,8 +2870,9 @@ final class MobileViewTreeHost: UIView {
                 if srcView.alpha > 0 { dragHiddenSourceAlpha = srcView.alpha }
                 srcView.alpha = 0
                 bringSubviewToFront(dragSnapshotView)
+                let liftScale: CGFloat = isWide ? 1.03 : 1.32
                 animateMotion(0.16, damping: 0.72, velocity: 0.6) {
-                    self.dragSnapshotView.transform = CGAffineTransform(scaleX: 1.32, y: 1.32)
+                    self.dragSnapshotView.transform = CGAffineTransform(scaleX: liftScale, y: liftScale)
                 }
             } else {
                 dragSnapshotView.isHidden = true
@@ -2867,7 +2949,7 @@ final class MobileViewTreeHost: UIView {
             }
         case .changed:
             if src.snapshotSource == true && !dragSnapshotView.isHidden {
-                dragSnapshotView.center = CGPoint(x: pt.x, y: pt.y - 16)
+                dragSnapshotView.center = CGPoint(x: pt.x + dragSnapshotOffset.x, y: pt.y + dragSnapshotOffset.y)
             } else {
                 dragPuck.center = CGPoint(x: pt.x, y: pt.y - puckOffsetY)
             }
@@ -2920,6 +3002,7 @@ final class MobileViewTreeHost: UIView {
                 ? dragExtractedView?.superview?.convert(dragExtractedView?.center ?? pt, to: self)
                 : nil
             activeDragSource = nil
+            dragSnapshotOffset = .zero
             dragIsRemove = false
             dragTapCount = 1
             hoveredDropID = nil
@@ -3188,7 +3271,7 @@ final class MobileViewTreeHost: UIView {
         hoveredDropID = hit
         let isHoldBubble = (src.holdDelayMs ?? 0) > 0 || !(src.extractFromId ?? "").isEmpty
         if src.snapshotSource == true && !dragSnapshotView.isHidden {
-            dragSnapshotView.center = CGPoint(x: point.x, y: point.y - 16)
+            dragSnapshotView.center = CGPoint(x: point.x + dragSnapshotOffset.x, y: point.y + dragSnapshotOffset.y)
         } else {
             dragPuck.center = CGPoint(x: point.x, y: point.y - (isHoldBubble ? 26 : 22))
         }
@@ -4138,9 +4221,13 @@ class MobileScrollView: UIScrollView {
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === panGestureRecognizer,
-           hitsDrawingSurface(at: gestureRecognizer.location(in: self)) {
-            return false
+        if gestureRecognizer === panGestureRecognizer {
+            let point = gestureRecognizer.location(in: self)
+            let delta = panGestureRecognizer.translation(in: self)
+            let start = CGPoint(x: point.x - delta.x, y: point.y - delta.y)
+            if hitsDrawingSurface(at: point) || hitsDragHandle(at: start) {
+                return false
+            }
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
@@ -4149,6 +4236,17 @@ class MobileScrollView: UIScrollView {
         var hit = hitTest(point, with: nil)
         while let view = hit, view !== self {
             if view is MobileDrawOverlayView {
+                return true
+            }
+            hit = view.superview
+        }
+        return false
+    }
+
+    func hitsDragHandle(at point: CGPoint) -> Bool {
+        var hit = hitTest(point, with: nil)
+        while let view = hit, view !== self {
+            if (view.gestureRecognizers ?? []).contains(where: { ($0 as? MobileDragSourcePanRecognizer)?.isHandle == true }) {
                 return true
             }
             hit = view.superview
@@ -4169,6 +4267,7 @@ private final class MobileInteractiveNodeView: UIView {
     var shouldIgnoreTap: (() -> Bool)?
     var hasVisualBackground = false
     var hasDragRecognizer = false
+    var hasDragHandleRecognizer = false
     var hasMotionRecognizer = false
     var hasScrubRecognizer = false
     var hasSwipeRecognizer = false
@@ -4190,7 +4289,7 @@ private final class MobileInteractiveNodeView: UIView {
         while let v = cur, v !== ancestor {
             if v is UIControl || v is UIScrollView { return true }
             if let node = v as? MobileInteractiveNodeView,
-               node.tapAction != nil || node.holdAction != nil || node.multiTapAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer || node.hasScrubRecognizer || node.hasSwipeRecognizer {
+               node.tapAction != nil || node.holdAction != nil || node.multiTapAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer || node.hasScrubRecognizer || node.hasSwipeRecognizer || node.hasDragHandleRecognizer {
                 return true
             }
             if !(v.gestureRecognizers ?? []).isEmpty { return true }
@@ -4201,7 +4300,7 @@ private final class MobileInteractiveNodeView: UIView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        if tapAction != nil || holdAction != nil || multiTapAction != nil || hasDragRecognizer || hasMotionRecognizer || hasScrubRecognizer || hasSwipeRecognizer {
+        if tapAction != nil || holdAction != nil || multiTapAction != nil || hasDragRecognizer || hasMotionRecognizer || hasScrubRecognizer || hasSwipeRecognizer || hasDragHandleRecognizer {
             if let h = hit, h !== self, Self.isInteractiveDescendant(h, stopAt: self) {
                 return h
             }
@@ -4890,11 +4989,23 @@ private final class MobileWrapperAccessibilityElement: UIAccessibilityElement {
     }
 }
 
-private final class MobileDragSourcePanRecognizer: UIPanGestureRecognizer {
-    let source: MobileViewDragSource
-    init(source: MobileViewDragSource, target: Any?, action: Selector?) {
+final class MobileDragSourcePanRecognizer: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+    var source: MobileViewDragSource
+    weak var dragSourceView: UIView?
+    let isHandle: Bool
+
+    init(source: MobileViewDragSource, dragSourceView: UIView? = nil, isHandle: Bool = false, target: Any?, action: Selector?) {
         self.source = source
+        self.dragSourceView = dragSourceView
+        self.isHandle = isHandle
         super.init(target: target, action: action)
+        if isHandle { delegate = self }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard isHandle else { return false }
+        if otherGestureRecognizer is UIScreenEdgePanGestureRecognizer { return false }
+        return otherGestureRecognizer is UIPanGestureRecognizer || otherGestureRecognizer is MobileDragSourceHoldRecognizer
     }
 }
 

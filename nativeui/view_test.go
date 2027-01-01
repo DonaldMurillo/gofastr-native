@@ -339,6 +339,7 @@ func TestExtendedViewFieldBounds(t *testing.T) {
 		{"hold delay above range", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", HoldDelayMs: 3001}}), "invalid draggable holdDelayMs"},
 		{"hold delay negative", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", HoldDelayMs: -1}}), "invalid draggable holdDelayMs"},
 		{"hold delay too large", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", HoldDelayMs: 4000}}), "invalid draggable holdDelayMs"},
+		{"handle target invalid", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", HandleID: "bad id"}}), "invalid draggable handleId"},
 		{"extract target invalid", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", ExtractFromID: "bad id"}}), "invalid draggable extractFromId"},
 		{"move label blank", Box().Draggable("item", DragMoveLabels(" ", "", "")), "invalid draggable moveLabel"},
 		{"cancel label long", Box().Draggable("item", DragMoveLabels("", strings.Repeat("a", 121), "")), "invalid draggable cancelLabel"},
@@ -358,22 +359,22 @@ func TestExtendedViewFieldBounds(t *testing.T) {
 
 func TestDragHoldDelayAndExtractBoundsAndWire(t *testing.T) {
 	for _, ms := range []int{0, 50, 3000} {
-		if err := validateViewTree(Box().Draggable("item", DragHoldDelay(ms), DragExtractFrom("art")), map[string]Handle{}, nil); err != nil {
+		if err := validateViewTree(Box().Draggable("item", DragHoldDelay(ms), DragHandle("grip"), DragExtractFrom("art")), map[string]Handle{}, nil); err != nil {
 			t.Errorf("HoldDelayMs %d: %v", ms, err)
 		}
 	}
-	raw, err := json.Marshal(DragSource{Payload: "item", HoldDelayMs: 220, ExtractFromID: "art"})
+	raw, err := json.Marshal(DragSource{Payload: "item", HoldDelayMs: 220, HandleID: "grip", ExtractFromID: "art"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := string(raw), `{"payload":"item","holdDelayMs":220,"extractFromId":"art"}`; got != want {
+	if got, want := string(raw), `{"payload":"item","holdDelayMs":220,"handleId":"grip","extractFromId":"art"}`; got != want {
 		t.Errorf("wire = %s, want %s", got, want)
 	}
 	raw, err = json.Marshal(DragSource{Payload: "item"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), "holdDelayMs") || strings.Contains(string(raw), "extractFromId") {
+	if strings.Contains(string(raw), "holdDelayMs") || strings.Contains(string(raw), "handleId") || strings.Contains(string(raw), "extractFromId") {
 		t.Errorf("unset fields must be omitted: %s", raw)
 	}
 }

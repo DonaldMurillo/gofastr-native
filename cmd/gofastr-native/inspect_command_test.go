@@ -1019,6 +1019,87 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 					t.Errorf("extra cap %s", k)
 				}
 			}
+			for k, support := range p.Caps {
+				if support != "available" && support != "fallback" {
+					continue
+				}
+				spec, ok := nativeui.CapabilityInfo(nativeui.Capability(k))
+				if !ok {
+					t.Errorf("%s missing from nativeui.CapabilityMatrix", k)
+					continue
+				}
+				if !slices.Contains(spec.Renderers, p.Renderer) {
+					t.Errorf("profile %s (%s) advertises %s=%s, but CapabilityMatrix lists %v", p.Name, p.Renderer, k, support, spec.Renderers)
+				}
+			}
 		})
+	}
+	rendererSources := map[string][]string{
+		"uikit":   {"render/ios/GofastrNative.swift", "render/ios/GofastrServiceRunner.swift", "extension/photos/gofastr-native.extension.json"},
+		"android": {"render/android/GofastrActivity.java", "render/android/BluetoothLE.java", "render/android/MotionSensors.java", "render/android/SystemHandoff.java", "extension/photos/gofastr-native.extension.json"},
+		"webview": {"render/webview/webview.js", "render/webview/services.js", "render/webview/files.js", "mobilehost/android/WebViewServices.java"},
+		"appkit":  {"render/macos/GofastrMac.swift"},
+		"win32":   {"render/windows/windows.go", "render/nativeframe/model.go", "render/nativeframe/services.go", "render/internal/winhost/services_windows.go"},
+		"gpu":     {"render/desktop/screens.go", "render/nativeframe/model.go", "render/nativeframe/services.go"},
+		"gtk":     {"render/linux/linux.go", "render/linux/services_policy.go", "render/nativeframe/model.go"},
+		"tui":     {"render/tui/tui.go", "render/tui/protocol.go"},
+	}
+	sourceBlob := map[string]string{}
+	for r, paths := range rendererSources {
+		var b strings.Builder
+		for _, p := range paths {
+			b.WriteString(read(p))
+			b.WriteByte('\n')
+		}
+		sourceBlob[r] = b.String()
+	}
+	capToConst := map[string]string{}
+	for k, v := range consts {
+		capToConst[v] = k
+	}
+	for _, spec := range nativeui.CapabilityMatrix() {
+		capStr := string(spec.Capability)
+		constName := capToConst[capStr]
+		for _, r := range spec.Renderers {
+			profilesForRenderer := map[string][]string{
+				"uikit": {"uikit"}, "android": {"android"}, "webview": {"webview", "android-webview"},
+				"appkit": {"appkit"}, "win32": {"win32"}, "gpu": {"gpu", "windows-gpu", "linux-gpu-portal"}, "gtk": {"gtk"},
+			}[r]
+			found := false
+			for _, pn := range profilesForRenderer {
+				if _, ok := decls[pn][capStr]; ok {
+					found = true
+					break
+				}
+			}
+			if !found {
+				blob := sourceBlob[r]
+				found = strings.Contains(blob, capStr) || (constName != "" && strings.Contains(blob, constName))
+			}
+			if !found {
+				t.Errorf("CapabilityMatrix claims %s supports %s, but renderer sources omit it", r, spec.Capability)
+			}
+		}
+	}
+}
+
+func TestInspectFlagsPendingRealDeviceChecks(t *testing.T) {
+	protocolFixture(t)
+	var out, errOut strings.Builder
+	if code := inspectcmd.Run(t.Context(), []string{"--pkg", "./fixture", "--profile", "uikit", "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("inspect exit=%d stderr=%s", code, errOut.String())
+	}
+	var report inspectcmd.InspectReport
+	if err := json.Unmarshal([]byte(out.String()), &report); err != nil {
+		t.Fatalf("decode report: %v\n%s", err, out.String())
+	}
+	got := map[string]string{}
+	for _, c := range report.PendingRealDeviceChecks {
+		got[c.Capability] = c.Status
+	}
+	for _, wantCap := range []string{"iap/v1", "privacy/v1", "scanner/v1", "speech-recognition/v1", "text-to-speech/v1"} {
+		if got[wantCap] != "Pending real-device check" {
+			t.Errorf("pending check for %s = %q, want Pending real-device check (all=%v)", wantCap, got[wantCap], got)
+		}
 	}
 }

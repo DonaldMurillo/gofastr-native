@@ -60,6 +60,9 @@ func TestWhatACommandMerges(t *testing.T) {
 		"gh pr merge https://github.com/" + native + "/pull/5 --merge": nativeFive,
 		"GH_REPO=" + native + " gh pr merge 5":                         nativeFive,
 		"export GH_REPO=" + native + "\ngh pr merge 5":                 nativeFive,
+		"GH_REPO=" + native + " sh -c 'gh pr merge 5'":                 nativeFive,
+		"sh -c 'cd /w/tally'; gh pr merge 5":                           five,
+		"cat <<EOF\n$(gh pr merge 5)\nEOF":                             five,
 		"git commit -m \"$(cat <<'EOF'\nfix: don't lose state\n1) a (b\nEOF\n)\" && gh pr merge 5": five,
 		"gh pr comment 5 --body \"$(cat <<'EOF'\nIt isn't \\` blocked\nEOF\n)\"\ngh pr merge 5":    five,
 		"(cd /w/tally && git status); gh pr merge 5":                                               five,
@@ -159,6 +162,7 @@ func ready5() fake {
 		base + "/pulls/5": `{"labels":[{"name":"ready-to-merge"}],"head":{"sha":"abc","ref":"a/b","repo":{"full_name":"someone/fork"}}}`,
 		activity:          `[{"after":"new","timestamp":"2026-01-02T11:00:00Z"},{"after":"abc","timestamp":"2026-01-02T10:00:00Z"},{"after":"abc","timestamp":"2026-01-02T09:00:00Z"}]`,
 		base + "/issues/5/events?per_page=100&page=1": `[{"event":"labeled","label":{"name":"ready-to-merge"},"created_at":"2026-01-02T10:01:00Z"}]`,
+		base + "/pulls/5/reviews?per_page=100&page=1": `[]`,
 		"graphql": "",
 	}
 }
@@ -223,6 +227,7 @@ func TestPullRequestState(t *testing.T) {
 	const base = "repos/" + here
 	threads := base + "/pulls/5/ccr/review_threads"
 	events := base + "/issues/5/events?per_page=100&page="
+	reviews := base + "/pulls/5/reviews?per_page=100&page="
 	labels := func(names string) string {
 		return `{"labels":[{"name":"` + strings.ReplaceAll(names, " ", `"},{"name":"`) + `"}],"head":{"sha":"abc","ref":"a/b","repo":{"full_name":"someone/fork"}}}`
 	}
@@ -250,6 +255,16 @@ func TestPullRequestState(t *testing.T) {
 		{name: "open threads", set: fake{"graphql": "false\ntrue\nfalse\n"}, want: "2 review threads"},
 		{name: "open thread over REST", drop: "graphql", set: fake{threads: "true\nfalse\n"}, want: "1 review threads"},
 		{name: "resolved over REST", drop: "graphql", set: fake{threads: "true\n"}},
+		{name: "changes requested active", set: fake{reviews + "1": `[{"state":"CHANGES_REQUESTED","user":{"login":"alice"}}]`}, want: "active CHANGES_REQUESTED review from alice"},
+		{name: "commented does not clear changes requested", set: fake{reviews + "1": `[{"state":"CHANGES_REQUESTED","user":{"login":"alice"}},{"state":"COMMENTED","user":{"login":"alice"}}]`}, want: "active CHANGES_REQUESTED review from alice"},
+		{name: "approved clears changes requested", set: fake{reviews + "1": `[{"state":"CHANGES_REQUESTED","user":{"login":"alice"}},{"state":"APPROVED","user":{"login":"alice"}}]`}},
+		{name: "dismissed clears changes requested", set: fake{reviews + "1": `[{"state":"CHANGES_REQUESTED","user":{"login":"alice"}},{"state":"DISMISSED","user":{"login":"alice"}}]`}},
+		{name: "changes requested cleared on page two", set: fake{
+			reviews + "1": "[" + strings.Repeat(`{"state":"COMMENTED","user":{"login":"bob"}},`, 99) + `{"state":"CHANGES_REQUESTED","user":{"login":"alice"}}]`,
+			reviews + "2": `[{"state":"APPROVED","user":{"login":"alice"}}]`}},
+		{name: "changes requested added on page two", set: fake{
+			reviews + "1": "[" + strings.Repeat(`{"state":"COMMENTED","user":{"login":"bob"}},`, 100)[:len(strings.Repeat(`{"state":"COMMENTED","user":{"login":"bob"}},`, 100))-1] + "]",
+			reviews + "2": `[{"state":"CHANGES_REQUESTED","user":{"login":"alice"}}]`}, want: "active CHANGES_REQUESTED review from alice"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := ready5()
@@ -403,6 +418,8 @@ import ("fmt"; "os"; "strings")
 func main() {
 	if a := strings.Join(os.Args[1:], " "); a == "api repos/DonaldMurillo/gofastr/pulls/5" {
 		fmt.Print("{\"labels\":[{\"name\":\"agent-working\"}]}")
+	} else if a == "api repos/DonaldMurillo/gofastr/pulls/5/reviews?per_page=100&page=1" {
+		fmt.Print("[]")
 	} else if !strings.HasPrefix(a, "api graphql") {
 		os.Exit(1)
 	}
@@ -476,5 +493,63 @@ func TestEveryHarnessRunsTheGate(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(root, "scripts", "merge-gate.sh")); err != nil || runtime.GOOS != "windows" && info.Mode()&0o100 == 0 {
 		t.Errorf("scripts/merge-gate.sh is not executable: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(root, "scripts", "pr-review-findings.sh")); err != nil || runtime.GOOS != "windows" && info.Mode()&0o100 == 0 {
+		t.Errorf("scripts/pr-review-findings.sh is not executable: %v", err)
+	}
+}
+
+func TestPRReviewFindingsGate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell gate script")
+	}
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not on PATH")
+	}
+	scriptPath, err := filepath.Abs(filepath.Join("..", "..", "scripts", "pr-review-findings.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	fakeGH := filepath.Join(binDir, "gh")
+	if err := os.WriteFile(fakeGH, []byte(`#!/usr/bin/env bash
+case "$*" in
+  *"pulls/9 --jq"*) printf '%s|%s\n' "${HEAD_SHA-abc1234567}" "${PR_AUTHOR-author}" ;;
+  *"pulls/9/comments"*) printf '%s\n' "${LINE_COMMENTS:-[]}" ;;
+  *"pulls/9/reviews"*) printf '%s\n' "${REVIEWS:-[]}" ;;
+  *"issues/9/comments"*) printf '%s\n' "${ISSUE_COMMENTS:-[]}" ;;
+  *"graphql"*) printf '%s' "${OPEN_THREADS:-}" ;;
+  *) exit 1 ;;
+esac
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		env      []string
+		wantExit int
+		wantOut  string
+	}{
+		{"clean approved", []string{"9", "--gate"}, []string{`REVIEWS=[{"user":{"login":"alice","type":"User"},"state":"APPROVED","commit_id":"abc1234567","body":"lgtm"}]`}, 0, "GATE: all review threads resolved."},
+		{"active changes requested", []string{"9", "--gate"}, []string{`REVIEWS=[{"user":{"login":"alice","type":"User"},"state":"CHANGES_REQUESTED","commit_id":"abc1234567","body":"fix bug"},{"user":{"login":"alice","type":"User"},"state":"COMMENTED","commit_id":"abc1234567","body":"note"}]`}, 1, "active CHANGES_REQUESTED"},
+		{"bot quota notice blocks", []string{"9", "--gate"}, []string{`ISSUE_COMMENTS=[{"user":{"login":"review-bot","type":"Bot"},"created_at":"2026-01-01T00:00:00Z","body":"Review limit reached"}]`}, 1, "0 substantive reviews cover"},
+		{"unreviewed head without skip notice blocks", []string{"9", "--gate"}, nil, 1, "0 substantive reviews cover current head"},
+		{"author self comment does not satisfy review coverage", []string{"9", "--gate"}, []string{`REVIEWS=[{"user":{"login":"author","type":"User"},"state":"COMMENTED","commit_id":"abc1234567","body":"fixed"}]`, `LINE_COMMENTS=[{"user":{"login":"author","type":"User"},"commit_id":"abc1234567","path":"a.go","line":1,"body":"reply"}]`}, 1, "0 substantive reviews cover current head"},
+		{"stale approval does not cover new head", []string{"9", "--gate"}, []string{`HEAD_SHA=def7890123`, `REVIEWS=[{"user":{"login":"alice","type":"User"},"state":"APPROVED","commit_id":"abc1234567","body":"lgtm"}]`, `ISSUE_COMMENTS=[{"user":{"login":"review-bot","type":"Bot"},"created_at":"2026-01-01T00:00:00Z","body":"Review limit reached"}]`}, 1, "0 substantive reviews cover"},
+		{"stale must-fix summary ignored on new head", []string{"9", "--gate"}, []string{`HEAD_SHA=def7890123`, `REVIEWS=[{"user":{"login":"alice","type":"User"},"state":"APPROVED","commit_id":"def7890123","body":"lgtm"}]`, `ISSUE_COMMENTS=[{"user":{"login":"gofastr-agent-review","type":"Bot"},"created_at":"2026-01-01T00:00:00Z","body":"<!-- gofastr-agent-review summary -->\n### Must be fixed\nChanges requested on abc1234"}]`}, 0, "GATE: all review threads resolved."},
+		{"gofastr summary skip notice blocks", []string{"9", "--gate"}, []string{`ISSUE_COMMENTS=[{"user":{"login":"gofastr-agent-review","type":"Bot"},"created_at":"2026-01-01T00:00:00Z","body":"<!-- gofastr-agent-review summary -->\n### Summary\nReview skipped for abc1234: usage limit reached"}]`}, 1, "0 substantive reviews cover"},
+		{"missing head sha fails closed", []string{"9", "--gate"}, []string{`HEAD_SHA=`}, 1, "could not determine pull request head SHA"},
+		{"allow unreviewed override", []string{"9", "--gate", "--allow-unreviewed"}, []string{`ISSUE_COMMENTS=[{"user":{"login":"review-bot","type":"Bot"},"created_at":"2026-01-01T00:00:00Z","body":"Review limit reached"}]`}, 0, "GATE: all review threads resolved."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("bash", append([]string{scriptPath}, tc.args...)...)
+			cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd.Env = append(cmd.Env, tc.env...)
+			out, _ := cmd.CombinedOutput()
+			if cmd.ProcessState.ExitCode() != tc.wantExit || !strings.Contains(string(out), tc.wantOut) {
+				t.Fatalf("exit=%d want=%d\n%s", cmd.ProcessState.ExitCode(), tc.wantExit, out)
+			}
+		})
 	}
 }

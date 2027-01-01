@@ -1543,6 +1543,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let action: String
         let extraValues: [String: String]
         var sentInput: MobileViewTreeHost.DispatchedTextInput? = nil
+        var popoverAnchor: MobilePopoverAnchor = .none
     }
     private static let maxQueuedViewActions = 128
     private var queuedViewActions: [QueuedViewAction] = []
@@ -1574,6 +1575,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         var foregroundGeneration: Int
         let committing: Bool
         let imagePasteToken: Int?
+        let popoverAnchor: MobilePopoverAnchor
         var confirmed = false
     }
     private var submission: Submission?
@@ -1919,21 +1921,29 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         func item(_ action: MobileAction) -> UIBarButtonItem {
             let image = symbol(action)
-            let button = UIBarButtonItem(title: image == nil ? action.label : nil,
+            weak var button: UIBarButtonItem?
+            let item = UIBarButtonItem(title: image == nil ? action.label : nil,
                 image: image,
-                primaryAction: UIAction { [weak self] _ in self?.perform(action.id) })
-            button.style = action.primary == true ? .done : .plain
-            button.accessibilityLabel = action.label
-            button.accessibilityIdentifier = "native.action.\(action.id)"
-            return button
+                primaryAction: UIAction { [weak self] _ in
+                    self?.perform(action.id, popoverAnchor: .barButtonItem(button))
+                })
+            button = item
+            item.style = action.primary == true ? .done : .plain
+            item.accessibilityLabel = action.label
+            item.accessibilityIdentifier = "native.action.\(action.id)"
+            return item
         }
         var trailing: [UIBarButtonItem] = []
         if let primary = plan.primary { trailing.append(item(primary)) }
         if !plan.overflow.isEmpty {
+            weak var moreItem: UIBarButtonItem?
             let actions = plan.overflow.map { action in
-                UIAction(title: action.label, image: symbol(action), identifier: UIAction.Identifier("native.action.\(action.id)")) { [weak self] _ in self?.perform(action.id) }
+                UIAction(title: action.label, image: symbol(action), identifier: UIAction.Identifier("native.action.\(action.id)")) { [weak self] _ in
+                    self?.perform(action.id, popoverAnchor: .barButtonItem(moreItem))
+                }
             }
             let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: actions))
+            moreItem = more
             more.accessibilityLabel = "More actions"
             more.accessibilityIdentifier = "native.action.more"
             trailing.append(more)
@@ -3368,7 +3378,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let moves = canReorderList ? list.availableMoves(forRowID: row.id) : []
         guard !row.actions.isEmpty || !moves.isEmpty else { return }
         let actions = MobileRowActionsController(row: row, moves: moves)
-        actions.invoke = { [weak self] action in self?.performRowAction(identifier, action: action) }
+        actions.invoke = { [weak self, weak anchor] action in self?.performRowAction(identifier, action: action, anchor: anchor) }
         actions.invokeMove = { [weak self] move in _ = self?.performReorder(move) }
         let menu = UINavigationController(rootViewController: actions)
         menu.modalPresentationStyle = .popover
@@ -3377,10 +3387,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         present(menu, animated: true)
     }
 
-    private func performRowAction(_ identifier: String, action: String) {
+    private func performRowAction(_ identifier: String, action: String, anchor: UIView? = nil) {
         guard !navigationBlocked, !listLoading, let row = screen.list?.row(id: identifier), row.disabled != true,
               row.actions.contains(where: { $0.id == action }) else { return }
-        perform(action, extraValues: ["row": identifier])
+        perform(action, extraValues: ["row": identifier], popoverAnchor: .view(anchor))
     }
 
     private func swipeActions(_ indexPath: IndexPath, leading: Bool) -> UISwipeActionsConfiguration? {
@@ -3392,8 +3402,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 guard let self, !self.navigationBlocked, !self.listLoading,
                       let current = self.screen.list?.row(id: row.id), current.disabled != true,
                       current.actions.contains(where: { $0.id == action.id && $0.role == action.role && $0.fullSwipe == action.fullSwipe }) else { finish(false); return }
+                let anchor = self.table?.cellForRow(at: indexPath)
                 finish(true)
-                self.performRowAction(row.id, action: action.id)
+                self.performRowAction(row.id, action: action.id, anchor: anchor)
             }
         }
         let configuration = UISwipeActionsConfiguration(actions: actions)
@@ -4541,11 +4552,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard let self, self.composerBar === bar else { return }
             self.sendComposerText(text)
         }
-        bar.onAction = { [weak self] actionID in
-            self?.perform(actionID)
+        bar.onAction = { [weak self, weak bar] actionID in
+            self?.perform(actionID, popoverAnchor: .view(bar?.takeActionAnchorView() ?? bar))
         }
-        bar.onMenuAction = { [weak self] actionID, values in
-            self?.performViewAction(actionID, extraValues: values)
+        bar.onMenuAction = { [weak self, weak bar] actionID, values in
+            self?.performViewAction(actionID, extraValues: values, popoverAnchor: .view(bar?.takeActionAnchorView() ?? bar))
         }
         bar.onImagePaste = { [weak self, weak bar] action, values in
             guard let self, let bar, self.composerBar === bar, self.canAcceptComposerImagePaste,
@@ -5169,14 +5180,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func performViewAction(_ action: String, extraValues: [String: String] = [:]) {
+    private func performViewAction(_ action: String, extraValues: [String: String] = [:], popoverAnchor: MobilePopoverAnchor? = nil) {
         let sentInput = viewTreeHost?.takeDispatchedTextInput() ?? composerBar?.takeDispatchedHeaderTextInput()
+        let anchor = popoverAnchor ?? .view(viewTreeHost?.takeActionAnchorView() ?? composerBar?.takeActionAnchorView())
         if busy && screen.view != nil && screen.form == nil && !privacyRevoked && host.active &&
            !operationUnconfirmed && !host.foreground.isActive && presentedViewController == nil &&
            !listLoading && editor?.pending != true && editor?.unknown != true {
             if queuedViewActions.count < Self.maxQueuedViewActions {
                 queuedViewActions.append(QueuedViewAction(action: action, extraValues: extraValues))
                 queuedViewActions[queuedViewActions.count - 1].sentInput = sentInput
+                queuedViewActions[queuedViewActions.count - 1].popoverAnchor = anchor
                 sentInput?.markQueued()
             } else {
                 sentInput?.reject()
@@ -5184,15 +5197,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             return
         }
-        var next = QueuedViewAction(action: action, extraValues: extraValues)
-        next.sentInput = sentInput
+        let next = QueuedViewAction(action: action, extraValues: extraValues, sentInput: sentInput, popoverAnchor: anchor)
         performQueued(next)
     }
 
     /// Runs a view action. One that cannot start or fails puts a dropped node back.
     private func performQueued(_ next: QueuedViewAction) {
         let input = next.sentInput
-        perform(next.action, extraValues: next.extraValues) { [weak self] accepted in
+        perform(next.action, extraValues: next.extraValues, popoverAnchor: next.popoverAnchor) { [weak self] accepted in
             if !accepted { self?.viewTreeHost?.actionRejected() }
             if accepted {
                 input?.accept()
@@ -5223,7 +5235,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         return groups
     }
 
-    func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, composerImagePasteToken: Int? = nil, componentsFlushed: Bool = false, completion: ((Bool) -> Void)? = nil) {
+    func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, composerImagePasteToken: Int? = nil, popoverAnchor: MobilePopoverAnchor = .none, componentsFlushed: Bool = false, completion: ((Bool) -> Void)? = nil) {
         let modalBlocking = presentedViewController != nil && !(allowDuringTriggerSheet && presentedViewController === activeTriggerSheet)
         guard !navigationBlocked, !listLoading, !modalBlocking else { completion?(false); return }
         if composerRefreshRefused, screen.composer?.action == action { completion?(false); return }
@@ -5250,6 +5262,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     self.perform(action, extraValues: extraValues, numberLocale: numberLocale,
                                  allowDuringTriggerSheet: allowDuringTriggerSheet,
                                  composerImagePasteToken: composerImagePasteToken,
+                                 popoverAnchor: popoverAnchor,
                                  componentsFlushed: true, completion: completion)
                 }
                 return
@@ -5279,7 +5292,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let actionGeneration = host.foregroundGeneration
         submission = Submission(target: target, revision: current, source: instance,
                                 foregroundGeneration: actionGeneration, committing: commits,
-                                imagePasteToken: composerImagePasteToken)
+                                imagePasteToken: composerImagePasteToken,
+                                popoverAnchor: popoverAnchor)
         setBusy(true)
         let (submitted, numbers) = formSubmission(locale: numberLocale)
         let settlementNumbers = host.supportsDraftNumbers || commits ? numbers : [:]
@@ -5774,7 +5788,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 return
             }
             setBusy(true)
-            if !host.foreground.show(presentation, identifier: presentationID, from: self, respond: { [weak self] choice, selected in
+            let anchor = submission?.popoverAnchor ?? .none
+            if !host.foreground.show(presentation, identifier: presentationID, from: self, anchor: anchor, respond: { [weak self] choice, selected in
                 self?.respond(presentationID, choice: choice, selected: selected)
             }) {
                 setBusy(false)
@@ -5874,7 +5889,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         if let share = response.share {
             let sheet = UIActivityViewController(activityItems: [share], applicationActivities: nil)
-            sheet.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItems?.last
+            if let popover = sheet.popoverPresentationController {
+                (submission?.popoverAnchor ?? .none).apply(to: popover, fallback: self)
+            }
             sheet.completionWithItemsHandler = { [weak self] _, completed, _, error in
                 self?.receipt("share", request: request, ids: effectIDs, outcome: error != nil ? "failed" : completed ? "completed" : "cancelled")
             }
@@ -6138,6 +6155,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     private let pill = UIView()
     private let cardStack = UIStackView()
     private let headerHost = MobileViewTreeHost()
+    private weak var actionAnchorView: UIView?
     private let singleLineRow = UIStackView()
     private let textField = UITextField()
     private let textViewContainer = UIView()
@@ -6628,6 +6646,12 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         headerHost.takeDispatchedTextInput()
     }
 
+    func takeActionAnchorView() -> UIView? {
+        if let view = headerHost.takeActionAnchorView() { return view }
+        defer { actionAnchorView = nil }
+        return actionAnchorView
+    }
+
     private func updateHeaderInteractivity() {
         let enabled = !isDisabled && !sending && !isBusy
         headerHost.isUserInteractionEnabled = enabled
@@ -6718,12 +6742,13 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
                         UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
                     }
                     let attrs: UIMenuElement.Attributes = item.disabled == true ? .disabled : []
-                    return UIAction(title: item.label, image: itemImage, attributes: attrs) { [weak self] _ in
+                    return UIAction(title: item.label, image: itemImage, attributes: attrs) { [weak self, weak button] _ in
                         guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true, item.disabled != true else { return }
                         if let prefix = item.activateTrigger, !prefix.isEmpty {
                             self.activateTrigger(prefix: prefix)
                         } else if let actionID = item.action, !actionID.isEmpty {
                             self.stopDictationIfActive()
+                            self.actionAnchorView = button
                             self.onMenuAction?(actionID, item.values ?? [:])
                         }
                     }
@@ -6741,9 +6766,10 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
                     self.toggleDictation(actionID: action.id, config: dictate)
                 }, for: .touchUpInside)
             } else {
-                button.addAction(UIAction { [weak self] _ in
+                button.addAction(UIAction { [weak self, weak button] _ in
                     guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true else { return }
                     self.stopDictationIfActive()
+                    self.actionAnchorView = button
                     self.onAction?(action.id)
                 }, for: .touchUpInside)
             }
