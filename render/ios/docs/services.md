@@ -18,7 +18,8 @@ the user returns. Check the relevant permission separately after returning.
 
 Check `contract.OperationSupport(nativeui.CapabilityKeepAwake, keepawake.Set)`
 for `nativeui.SupportAvailable`. UIKit advertises `set` under `keep-awake/v1`
-for native hosts only; the iOS WebView bridge does not advertise or execute it.
+on iOS and iPadOS native hosts, reports `unavailable` on Mac Catalyst, and
+never advertises or executes it in the iOS WebView bridge.
 
 An explicit foreground screen action with `keepawake.Request{Enabled: true}`
 disables `UIApplication.shared.isIdleTimerDisabled` while that screen owns the
@@ -39,23 +40,26 @@ Check `contract.OperationSupport(nativeui.CapabilityScreenOrientation, string(op
 for `nativeui.SupportAvailable`. On iOS 16 and later, UIKit advertises the
 subset of `portrait`, `landscape`, and `reset` permitted by the app bundle’s
 `UISupportedInterfaceOrientations` (and `UISupportedInterfaceOrientations~ipad`
-on iPad). Mac Catalyst and apps without supported orientation declarations
-report `screen-orientation/v1` as `unavailable`, and the iOS WebView bridge
-never advertises or executes it.
+on iPad). Mac Catalyst, iPadOS apps without `UIRequiresFullScreen = true`
+(where iPadOS rejects geometry orientation locks), and apps without supported
+orientation declarations report `screen-orientation/v1` as `unavailable`, and the
+iOS WebView bridge never advertises or executes it.
 
 An explicit, non-committing foreground screen action applies the requested
 orientation mask through the UIKit controller hierarchy
 (`MobileNavigationController`, `MobileTabController`, `NativeScreenController`),
 calls `setNeedsUpdateOfSupportedInterfaceOrientations()`, and dispatches
-`UIWindowScene.requestGeometryUpdate(.iOS(interfaceOrientations:))`. If iPad
-is running in Split View, Slide Over, or Stage Manager (non-fullscreen scene)
-or if the app does not declare the requested orientation, UIKit reports
-`unsupported`. If UIKit rejects a geometry update via its error handler, the
-controller rolls back its override mask. Leaving the screen, presenting a modal
-sheet, switching tabs, closing or retiring the screen, resigning active,
-entering the background, resetting tabs, or stopping the renderer restores the
-app’s declared orientation mask. Physical-device rotation verification remains
-pending real hardware (`VerifyRealDevice`).
+`UIWindowScene.requestGeometryUpdate(.iOS(interfaceOrientations:))`. Card modal
+sheets (`.pageSheet` / `.formSheet`), non-fullscreen iPad multitasking scenes
+(Split View, Slide Over, Stage Manager), and undeclared orientations report
+`unsupported`. If a fullscreen iPad window is resized out of fullscreen, an
+active override is released back to the declared mask. If UIKit rejects a
+geometry update via its error handler, the controller removes that pending
+override without restoring any previously rejected mask. Leaving the screen,
+presenting a modal sheet, switching tabs, closing or retiring the screen,
+resigning active, entering the background, resetting tabs, or stopping the
+renderer restores the app’s declared orientation mask. Physical-device rotation
+verification remains pending real hardware (`VerifyRealDevice`).
 
 ## Snapshots and speech
 

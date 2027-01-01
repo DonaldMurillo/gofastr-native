@@ -2112,15 +2112,19 @@ func TestKeepAwakeWiring(t *testing.T) {
 	assertNativeOnlyDispatch(t, "keep-awake/v1", "if let keepAwake = request.keepAwake")
 	requireTokenMap(t, map[string][]string{
 		"GofastrServiceRunner.swift": {
-			`"keep-awake/v1": "available"`,
+			`"keep-awake/v1": keepAwakeOperations.isEmpty ? "unavailable" : "available"`,
 			"|| request.keepAwake != nil",
-			"controller.perform(keepAwake, owner: owner, canApply: canApply)",
+			"MobileKeepAwakeEnvironment.supportsKeepAwake",
+			"private func releasePresentingScreenOverrides()",
 		},
 		"GofastrNative.swift": {
 			`operations["keep-awake/v1"] = ["set"]`,
 			"UIApplication.shared.isIdleTimerDisabled",
 			"host.keepAwake.releaseAll()",
-			"host.keepAwake.release(owner: keepAwakeOwner)",
+			"func releaseScreenOverrides()",
+			"override func present(_ viewControllerToPresent: UIViewController",
+			"coordinator.isInteractive",
+			"UIScene.willDeactivateNotification",
 			"self.foreground.onModalPresentation",
 			"var keepAwakeController: MobileKeepAwakeController { host.keepAwake }",
 		},
@@ -2159,6 +2163,9 @@ enum KeepAwakeChecks {
         competing.appSettings = MobileAppSettingsRequest(operation: "open-app")
         precondition((try? competing.validate()) == nil)
 
+        precondition(MobileKeepAwakeController.advertisedOperations(supportsKeepAwake: true) == ["set"])
+        precondition(MobileKeepAwakeController.advertisedOperations(supportsKeepAwake: false).isEmpty)
+
         var idleDisabled = false
         var writes: [Bool] = []
         let controller = MobileKeepAwakeController(
@@ -2168,6 +2175,9 @@ enum KeepAwakeChecks {
 
         let cancelled = controller.perform(enableReq.keepAwake!, owner: "screen-a", canApply: false)
         precondition(cancelled.status == "cancelled" && !idleDisabled && writes.isEmpty && !controller.hasActiveOwners)
+
+        let catalyst = controller.perform(enableReq.keepAwake!, owner: "screen-a", canApply: true, supportsKeepAwake: false)
+        precondition(catalyst.status == "unsupported" && !idleDisabled && writes.isEmpty && !controller.hasActiveOwners)
 
         let okEnableA = controller.perform(enableReq.keepAwake!, owner: "screen-a", canApply: true)
         precondition(okEnableA.status == "completed" && idleDisabled && writes == [true] && controller.activeOwnerCount == 1)
@@ -2191,6 +2201,18 @@ enum KeepAwakeChecks {
         precondition(underExternal.status == "completed" && idleDisabled && writes.isEmpty)
         controller.releaseAll()
         precondition(idleDisabled && writes.isEmpty && !controller.hasActiveOwners)
+
+        // If external host already disabled idle timer, then releases it while our owner is active,
+        // re-asserting keep-awake must reset baseline to false so releasing all owners does not leave the device permanently awake.
+        idleDisabled = true
+        writes.removeAll()
+        _ = controller.perform(enableReq.keepAwake!, owner: "screen-ext-a", canApply: true)
+        precondition(idleDisabled && writes.isEmpty)
+        idleDisabled = false
+        _ = controller.perform(enableReq.keepAwake!, owner: "screen-ext-b", canApply: true)
+        precondition(idleDisabled && writes == [true])
+        controller.releaseAll()
+        precondition(!idleDisabled && !controller.hasActiveOwners && writes == [true, false])
 
         // Lifecycle suspend / stop releases all owners and restores baseline.
         idleDisabled = false
@@ -2243,6 +2265,9 @@ func TestScreenOrientationWiring(t *testing.T) {
 			"UIWindowScene.GeometryPreferences.iOS",
 			"requestGeometryUpdate",
 			"setNeedsUpdateOfSupportedInterfaceOrientations",
+			"UIRequiresFullScreen",
+			"isFullScreenPresenter",
+			"recheckFullScreenEligibility",
 		},
 		"GofastrComponents.swift": {`"screen-orientation/v1"`},
 	}, "%s is missing screen-orientation wiring")
@@ -2273,6 +2298,12 @@ enum ScreenOrientationChecks {
         precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: badOp).validate()) == nil)
         let commitReq = Data(#"{"id":"orientation","commit":true,"orientation":{"operation":"landscape"}}"#.utf8)
         precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: commitReq).validate()) == nil)
+
+        precondition(MobileOrientationMask.supportsGeometryUpdate(isPad: false, isCatalyst: false, ios16OrNewer: true, requiresFullScreen: false))
+        precondition(!MobileOrientationMask.supportsGeometryUpdate(isPad: false, isCatalyst: false, ios16OrNewer: false, requiresFullScreen: false))
+        precondition(!MobileOrientationMask.supportsGeometryUpdate(isPad: false, isCatalyst: true, ios16OrNewer: true, requiresFullScreen: true))
+        precondition(!MobileOrientationMask.supportsGeometryUpdate(isPad: true, isCatalyst: false, ios16OrNewer: true, requiresFullScreen: false))
+        precondition(MobileOrientationMask.supportsGeometryUpdate(isPad: true, isCatalyst: false, ios16OrNewer: true, requiresFullScreen: true))
 
         let iphoneInfo: [String: Any] = ["UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"]]
         let iphoneDeclared = MobileOrientationMask.declaredMask(infoDictionary: iphoneInfo, isPad: false)
@@ -2348,6 +2379,14 @@ enum ScreenOrientationChecks {
         precondition(controller.isOwned(by: "s2") && controller.effectiveMask(declared: iphoneDeclared) == .landscape)
         rejectSecond?()
         precondition(!controller.hasOverride && controller.effectiveMask(declared: iphoneDeclared) == iphoneDeclared)
+
+        // Resizing out of fullscreen restores declared mask; staying fullscreen retains override.
+        appliedMasks.removeAll()
+        _ = controller.perform(landscapeReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })
+        controller.recheckFullScreenEligibility(isFullScreenScene: true, declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })
+        precondition(controller.hasOverride && appliedMasks == [.landscape])
+        controller.recheckFullScreenEligibility(isFullScreenScene: false, declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })
+        precondition(!controller.hasOverride && appliedMasks == [.landscape, iphoneDeclared])
 
         // Release on screen departure and reset restore declared mask.
         appliedMasks.removeAll()
