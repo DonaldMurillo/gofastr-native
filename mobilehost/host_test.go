@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1316,11 +1317,17 @@ func TestStopDrainsLongRequestWithOneShutdownOwner(t *testing.T) {
 
 func TestStopCancelsOutstandingBridgeRequestsBeforeClosingStorage(t *testing.T) {
 	entered := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+	finishCleanup := sync.OnceFunc(func() { close(release) })
+	defer finishCleanup()
 	finished := make(chan struct{})
 	_, _, host := lifecycleHostMode(t, func(app *framework.App) {
 		app.Router().Get("/watch", http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 			close(entered)
 			<-request.Context().Done()
+			close(canceled)
+			<-release
 			close(finished)
 		}))
 		app.OnStop(func() error {
@@ -1344,7 +1351,20 @@ func TestStopCancelsOutstandingBridgeRequestsBeforeClosingStorage(t *testing.T) 
 	case <-ctx.Done():
 		t.Fatal("bridge request did not reach the app")
 	}
-	mustErr(t, host.Stop(ctx))
+	stopped := make(chan error, 1)
+	go func() { stopped <- host.Stop(ctx) }()
+	select {
+	case <-canceled:
+	case <-ctx.Done():
+		t.Fatal("shutdown did not cancel the handler")
+	}
+	select {
+	case err := <-stopped:
+		t.Fatalf("shutdown returned during handler cleanup: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	finishCleanup()
+	mustErr(t, <-stopped)
 	select {
 	case encodedReply := <-replyDone:
 		var reply BridgeReply
@@ -1353,5 +1373,26 @@ func TestStopCancelsOutstandingBridgeRequestsBeforeClosingStorage(t *testing.T) 
 		}
 	case <-ctx.Done():
 		t.Fatal("shutdown left a bridge call waiting")
+	}
+}
+
+func TestHandlerDrainHonorsCancellationAndRejectsLateWork(t *testing.T) {
+	host := new(Host)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls := 0
+	tracked := host.trackHandlers(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if err := host.OnStop(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("drain with a running handler = %v", err)
+		}
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	tracked.ServeHTTP(httptest.NewRecorder(), req)
+	mustErr(t, host.OnStop(ctx))
+	late := httptest.NewRecorder()
+	tracked.ServeHTTP(late, req)
+	if late.Code != http.StatusServiceUnavailable || calls != 1 {
+		t.Fatalf("after shutdown: status %d, handler calls %d", late.Code, calls)
 	}
 }
