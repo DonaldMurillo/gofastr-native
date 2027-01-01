@@ -25,6 +25,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
     private var cancelled = false
     private var switching = false
     private var restoredRoutes = Set<String>()
+    private var appliedTabMetadataGeneration = 0
     var ready: (() -> Void)?
 
     init(screen: MobileScreen, host: MobileHost, reply: MobileReply, restoreHistory: Bool = true) {
@@ -60,6 +61,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
             return navigation
         }
         viewControllers = navigations
+        appliedTabMetadataGeneration = initial.tabMetadataGeneration
         customizableViewControllers = []
         selectedIndex = tabModels.firstIndex { $0.id == screen.activeTab } ?? 0
         if let chrome {
@@ -95,8 +97,9 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         }
     }
 
-    func syncTabs(_ tabs: [MobileTab]?) {
-        guard let tabs, !tabs.isEmpty else { return }
+    func syncTabs(_ tabs: [MobileTab]?, generation: Int) {
+        guard let tabs, !tabs.isEmpty, generation > appliedTabMetadataGeneration else { return }
+        appliedTabMetadataGeneration = generation
         let byID = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (index, model) in tabModels.enumerated() where index < navigations.count {
             if let updated = byID[model.id] {

@@ -791,8 +791,8 @@ func TestTabBadgeSwiftContract(t *testing.T) {
 	t.Parallel()
 	requireTokenMap(t, map[string][]string{
 		"GofastrComponents.swift": {"struct MobileTab: Decodable, Equatable", "let badge: String?", "let badgeColor: String?"},
-		"GofastrNavigation.swift": {"func syncTabs(_ tabs: [MobileTab]?)", "item.badgeValue = badge", "item.badgeColor = MobileViewTreeHost.color(hex: hex)"},
-		"GofastrNative.swift":     {"private func syncTabBadges()", "tabController.syncTabs(tabs)"},
+		"GofastrNavigation.swift": {"func syncTabs(_ tabs: [MobileTab]?, generation: Int)", "generation > appliedTabMetadataGeneration", "item.badgeValue = badge", "item.badgeColor = MobileViewTreeHost.color(hex: hex)"},
+		"GofastrNative.swift":     {"private func syncTabBadges()", "tabController.syncTabs(tabs, generation: tabMetadataGeneration)", "func nextTabMetadataGeneration() -> Int"},
 	}, "%s lost Tab.Badge wiring")
 	wire := mustVal(json.Marshal(nativeui.Tab{
 		ID: "chat", Label: "Chat", Route: "/chat", Badge: "3", BadgeColor: "#6366F1",
