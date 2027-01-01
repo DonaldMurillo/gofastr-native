@@ -177,45 +177,49 @@ func TestDemoOrientationUsesAdvertisedActionsAndKeepsDraft(t *testing.T) {
 }
 
 func TestDemoKeepAwakeThroughBinding(t *testing.T) {
-	mustErr(t, Start(t.TempDir()))
-	t.Cleanup(func() { _ = Stop() })
-	send := demoCommand(t)
-	hello := nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "android", Capabilities: map[nativeui.Capability]nativeui.Support{
-		nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
-	}}
-	connect := func() nativeui.Reply {
-		connection := send(nativeui.Command{Kind: "hello", Hello: &hello}).Connection
-		return send(nativeui.Command{Kind: "open", Connection: connection, Route: "/features/device"})
-	}
-	if old := connect(); len(old.Screen.Actions) != 2 {
-		t.Fatalf("host without keep-awake got actions: %+v", old.Screen.Actions)
-	}
-	hello.Capabilities[nativeui.CapabilityKeepAwake] = nativeui.SupportAvailable
-	hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityKeepAwake: {keepawake.Set}}
-	opened := connect()
-	mustErrIf(t, len(opened.Screen.Actions) != 4 || opened.ServiceID != "", "keep-awake did not discover both explicit actions: %+v", opened)
-	for _, action := range []struct {
-		id      string
-		enabled bool
-		message string
-	}{
-		{"keep-awake", true, "Keep-awake requested."},
-		{"allow-sleep", false, "Keep-awake released."},
-	} {
-		command := nativeui.Command{Kind: "action", Connection: opened.Connection, Instance: opened.Instance, Revision: 1, RequestID: action.id, Action: action.id}
-		send(command)
-		command.Kind = "complete"
-		admitted := send(command)
-		if admitted.ServiceID == "" || admitted.Response.Service == nil || admitted.Response.Service.KeepAwake == nil || admitted.Response.Service.KeepAwake.Enabled != action.enabled {
-			t.Fatalf("%s issued a different request: %+v", action.id, admitted)
-		}
-		command.Kind, command.ServiceID, command.RequestID = "service-result", admitted.ServiceID, action.id+"-result"
-		command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted}
-		if observed := send(command); observed.Response.Announcement != action.message {
-			t.Fatalf("%s acknowledgement: %+v", action.id, observed)
-		}
-		command.Kind = "complete"
-		send(command)
+	for _, renderer := range []string{"android", "uikit"} {
+		t.Run(renderer, func(t *testing.T) {
+			mustErr(t, Start(t.TempDir()))
+			t.Cleanup(func() { _ = Stop() })
+			send := demoCommand(t)
+			hello := nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: renderer, Capabilities: map[nativeui.Capability]nativeui.Support{
+				nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+			}}
+			connect := func() nativeui.Reply {
+				connection := send(nativeui.Command{Kind: "hello", Hello: &hello}).Connection
+				return send(nativeui.Command{Kind: "open", Connection: connection, Route: "/features/device"})
+			}
+			if old := connect(); len(old.Screen.Actions) != 2 {
+				t.Fatalf("host without keep-awake got actions: %+v", old.Screen.Actions)
+			}
+			hello.Capabilities[nativeui.CapabilityKeepAwake] = nativeui.SupportAvailable
+			hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityKeepAwake: {keepawake.Set}}
+			opened := connect()
+			mustErrIf(t, len(opened.Screen.Actions) != 4 || opened.ServiceID != "", "keep-awake did not discover both explicit actions: %+v", opened)
+			for _, action := range []struct {
+				id      string
+				enabled bool
+				message string
+			}{
+				{"keep-awake", true, "Keep-awake requested."},
+				{"allow-sleep", false, "Keep-awake released."},
+			} {
+				command := nativeui.Command{Kind: "action", Connection: opened.Connection, Instance: opened.Instance, Revision: 1, RequestID: action.id, Action: action.id}
+				send(command)
+				command.Kind = "complete"
+				admitted := send(command)
+				if admitted.ServiceID == "" || admitted.Response.Service == nil || admitted.Response.Service.KeepAwake == nil || admitted.Response.Service.KeepAwake.Enabled != action.enabled {
+					t.Fatalf("%s issued a different request: %+v", action.id, admitted)
+				}
+				command.Kind, command.ServiceID, command.RequestID = "service-result", admitted.ServiceID, action.id+"-result"
+				command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted}
+				if observed := send(command); observed.Response.Announcement != action.message {
+					t.Fatalf("%s acknowledgement: %+v", action.id, observed)
+				}
+				command.Kind = "complete"
+				send(command)
+			}
+		})
 	}
 }
 

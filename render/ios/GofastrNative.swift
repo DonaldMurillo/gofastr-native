@@ -589,6 +589,10 @@ final class MobileHost {
     let backend: GofastrNativeBackend
     let foreground: MobileForegroundCoordinator
     let bookmarkStore: MobileBookmarkStore
+    let keepAwake = MobileKeepAwakeController(
+        readIdleTimerDisabled: { UIApplication.shared.isIdleTimerDisabled },
+        writeIdleTimerDisabled: { UIApplication.shared.isIdleTimerDisabled = $0 }
+    )
     var navigationChanged: (() -> Void)?
     var resetTabs: (() -> Bool)?
     var openServiceRoute: ((String) -> Bool)?
@@ -790,6 +794,7 @@ final class MobileHost {
         if GofastrServiceRunner.microphoneRecordingAvailable { operations["audio/v1"]?.insert("record", at: 0) }
         operations["store-review/v1"] = ["request"]
         operations["app-settings/v1"] = ["open-app"]
+        operations["keep-awake/v1"] = ["set"]
         if capabilities["system-handoff/v1"] == "available" { operations["system-handoff/v1"] = GofastrServiceRunner.handoffOperations }
         if viewport == nil { viewport = MobileViewport.current(in: nil) }
         let negotiation = MobileHelloNegotiation(capabilities: capabilities, operations: operations)
@@ -1060,6 +1065,7 @@ public final class GofastrNativeRenderer {
         guard !stopped, !starting, let window, let tabs = window.rootViewController as? MobileTabController else { return false }
         starting = true
         pendingStartupRoute = nil
+        host.keepAwake.releaseAll()
         let launch = MobileLaunchViewController(theme: nil)
         let navigation = UINavigationController(rootViewController: launch)
         navigation.setNavigationBarHidden(true, animated: false)
@@ -1361,6 +1367,7 @@ public final class GofastrNativeRenderer {
         host.interruptedServiceID = preservePermissionPrompts ? host.foreground.activeServiceID : nil
         host.active = false
         host.foregroundGeneration += 1
+        host.keepAwake.releaseAll()
         host.foreground.suspendAR(preservePermissionPrompt: preservePermissionPrompts)
         retainedScreens.forEach { $0.remaskSecureFields() }
         if !preservePermissionPrompts { host.foreground.suspendPrint() }
@@ -1514,6 +1521,7 @@ public final class GofastrNativeRenderer {
         stopped = true
         host.active = false
         host.foregroundGeneration += 1
+        host.keepAwake.releaseAll()
         retainedScreens.forEach { $0.suspendReads() }
         if let tabs = restoringTabs {
             restoringTabs = nil
@@ -1789,7 +1797,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    let keepAwakeOwner = UUID()
+
     deinit {
+        let keepAwake = host.keepAwake
+        let owner = keepAwakeOwner
+        if Thread.isMainThread {
+            keepAwake.release(owner: owner)
+        } else {
+            DispatchQueue.main.async { keepAwake.release(owner: owner) }
+        }
         announcementToastHideWork?.cancel()
         for observer in keyboardObservers {
             NotificationCenter.default.removeObserver(observer)
@@ -2010,6 +2027,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             navigation.navigationBar.isUserInteractionEnabled = true
         }
         liveVisible = false
+        host.keepAwake.release(owner: keepAwakeOwner)
         remaskSecureFields()
         if isBeingRemovedFromHierarchy {
             clearSecureFields()
@@ -3709,6 +3727,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         guard !privacyRevoked, !ownerClosed else { return }
         composerDraft.flush()
         ownerClosed = true
+        host.keepAwake.release(owner: keepAwakeOwner)
         host.foreground.cancelFileStream(ownedBy: self)
         clearSecureFields()
         mediaRefreshGeneration.cancel()
@@ -3735,6 +3754,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func retireProtectedScreen() {
         guard protectionReturnRoute != nil, !privacyRevoked else { return }
         privacyRevoked = true
+        host.keepAwake.release(owner: keepAwakeOwner)
         discardQueuedViewActions()
         clearSecureFields()
         host.foreground.cancel(ownedBy: self)
@@ -6132,6 +6152,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     && (self.navigationController == nil || self.navigationController?.topViewController === self)
                     && UIApplication.shared.applicationState == .active
             }, allowAudioRouteSelection: host.supportsAudioRouteSelection, passkeysConfiguration: host.backend.passkeys,
+               keepAwakeController: host.keepAwake,
                composerImagePasteToken: isImagePaste ? pasteToken : nil, openRoute: { [weak host] route in
                 host?.openServiceRoute?(route) ?? false
             }, respond: { [weak self] result in
@@ -6250,6 +6271,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                             settle(self, context.isCancelled ? "cancelled" : "completed")
                         }
                     } else {
+                        self.host.keepAwake.release(owner: self.keepAwakeOwner)
                         let sheet = UINavigationController(rootViewController: controller)
                         sheet.sheetPresentationController?.detents = [.medium(), .large()]
                         sheet.sheetPresentationController?.prefersGrabberVisible = true
@@ -6300,6 +6322,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             } else if navigation.kind == "push" {
                 navigationController?.pushViewController(destination, animated: true)
             } else {
+                host.keepAwake.release(owner: keepAwakeOwner)
                 let sheet = UINavigationController(rootViewController: destination)
                 sheet.sheetPresentationController?.detents = [.medium(), .large()]
                 sheet.sheetPresentationController?.prefersGrabberVisible = true

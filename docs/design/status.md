@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- UIKit supports [keep-awake](../../render/ios/docs/services.md#keep-awake)
+  through `keep-awake/v1` (`set`) using `UIApplication.shared.isIdleTimerDisabled`
+  with multi-owner tracking, prior-state restoration, and release on screen
+  departure, modal cover, backgrounding, or renderer stop. The iOS WebView bridge
+  remains isolated. Go tests, CLI inspection profile checks, and macOS Swift
+  contract/compile checks cover the implementation; physical-device auto-lock
+  verification is NOT RUN (`real-device-required`).
 - UIKit can [open the current app’s settings](../../render/ios/docs/services.md#open-this-apps-settings)
   through `app-settings/v1` and `open-app`. The handoff requires a foreground
   action and reports whether iOS accepted the launch. A live Settings handoff

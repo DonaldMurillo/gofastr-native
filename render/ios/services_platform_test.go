@@ -22,6 +22,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/handoff"
+	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
@@ -2102,6 +2103,113 @@ import Foundation
         precondition(store.routeForIdentifier("|d1") == "/empty" && store.routeForIdentifier("default|d1") == "/named")
         precondition(runSpot(MobileSpotlightRequest(operation: "clear", domain: "default", items: nil), nil, nil, nil)["status"] as? String == "completed")
         precondition(store.readItems(domain: "default").isEmpty && store.routeForIdentifier("|d1") == "/empty")
+    }
+}
+`
+
+func TestKeepAwakeWiring(t *testing.T) {
+	assertNativeOnlyDispatch(t, "keep-awake/v1", "if let keepAwake = request.keepAwake")
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"keep-awake/v1": "available"`,
+			"|| request.keepAwake != nil",
+			"controller.perform(keepAwake, owner: owner, canApply: canApply)",
+		},
+		"GofastrNative.swift": {
+			`operations["keep-awake/v1"] = ["set"]`,
+			"UIApplication.shared.isIdleTimerDisabled",
+			"host.keepAwake.releaseAll()",
+			"host.keepAwake.release(owner: keepAwakeOwner)",
+			"keepAwakeController: host.keepAwake",
+		},
+		"GofastrComponents.swift": {`"keep-awake/v1"`},
+	}, "%s is missing keep-awake wiring")
+}
+
+func TestKeepAwakeSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	enableReq := nativeui.ServiceRequest{ID: "display", KeepAwake: &keepawake.Request{Enabled: true}}
+	disableReq := nativeui.ServiceRequest{ID: "display", KeepAwake: &keepawake.Request{Enabled: false}}
+	runFoundationChecks(t, "keepawake-checks", "", keepAwakeSwiftChecks, "keep-awake checks do not compile", "keep-awake contract regression", nil,
+		writeJSON(t, dir, "enable.json", enableReq), writeJSON(t, dir, "disable.json", disableReq))
+}
+
+const keepAwakeSwiftChecks = `
+@main
+enum KeepAwakeChecks {
+    static func main() throws {
+        let enableReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let disableReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        try enableReq.validate()
+        try disableReq.validate()
+        precondition(enableReq.keepAwake?.enabled == true)
+        precondition(disableReq.keepAwake?.enabled == false)
+
+        let missingEnabled = Data(#"{"id":"display","keepAwake":{}}"#.utf8)
+        precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: missingEnabled)) == nil)
+
+        var competing = enableReq
+        competing.appSettings = MobileAppSettingsRequest(operation: "open-app")
+        precondition((try? competing.validate()) == nil)
+
+        var idleDisabled = false
+        var writes: [Bool] = []
+        let controller = MobileKeepAwakeController(
+            readIdleTimerDisabled: { idleDisabled },
+            writeIdleTimerDisabled: { value in idleDisabled = value; writes.append(value) }
+        )
+
+        let cancelled = controller.perform(enableReq.keepAwake!, owner: "screen-a", canApply: false)
+        precondition(cancelled.status == "cancelled" && !idleDisabled && writes.isEmpty && !controller.hasActiveOwners)
+
+        let okEnableA = controller.perform(enableReq.keepAwake!, owner: "screen-a", canApply: true)
+        precondition(okEnableA.status == "completed" && idleDisabled && writes == [true] && controller.activeOwnerCount == 1)
+
+        let okEnableB = controller.perform(enableReq.keepAwake!, owner: "screen-b", canApply: true)
+        precondition(okEnableB.status == "completed" && idleDisabled && writes == [true] && controller.activeOwnerCount == 2)
+
+        controller.release(owner: "screen-a")
+        precondition(idleDisabled && writes == [true] && controller.activeOwnerCount == 1 && controller.isActive(for: "screen-b"))
+
+        let okDisableB = controller.perform(disableReq.keepAwake!, owner: "screen-b", canApply: true)
+        precondition(okDisableB.status == "completed" && !idleDisabled && writes == [true, false] && !controller.hasActiveOwners)
+
+        let noopDisable = controller.perform(disableReq.keepAwake!, owner: "screen-b", canApply: true)
+        precondition(noopDisable.status == "completed" && !idleDisabled && writes == [true, false])
+
+        // Preserve external host keep-awake state when it was already true.
+        idleDisabled = true
+        writes.removeAll()
+        let underExternal = controller.perform(enableReq.keepAwake!, owner: "screen-c", canApply: true)
+        precondition(underExternal.status == "completed" && idleDisabled && writes.isEmpty)
+        controller.releaseAll()
+        precondition(idleDisabled && writes.isEmpty && !controller.hasActiveOwners)
+
+        // Lifecycle suspend / stop releases all owners and restores baseline.
+        idleDisabled = false
+        writes.removeAll()
+        _ = controller.perform(enableReq.keepAwake!, owner: "screen-d", canApply: true)
+        _ = controller.perform(enableReq.keepAwake!, owner: "screen-e", canApply: true)
+        precondition(idleDisabled && controller.activeOwnerCount == 2)
+        controller.releaseAll()
+        precondition(!idleDisabled && writes == [true, false] && !controller.hasActiveOwners)
+
+        // Re-assert if another subsystem re-enabled idle timer while an owner still holds keep-awake.
+        writes.removeAll()
+        _ = controller.perform(enableReq.keepAwake!, owner: "screen-f", canApply: true)
+        idleDisabled = false
+        _ = controller.perform(enableReq.keepAwake!, owner: "screen-g", canApply: true)
+        precondition(idleDisabled && writes == [true, true])
+        controller.releaseAll()
+        precondition(!idleDisabled && writes == [true, true, false])
+
+        var legacy = MobileHelloNegotiation(capabilities: ["keep-awake/v1": "available"], operations: ["keep-awake/v1": ["set"]])
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["keep-awake/v1"] == nil && legacy.operations.isEmpty)
+        var oldGo = MobileHelloNegotiation(capabilities: ["keep-awake/v1": "available"], operations: ["keep-awake/v1": ["set"]])
+        precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "keep-awake/v1""#))
+        precondition(oldGo.capabilities["keep-awake/v1"] == nil && oldGo.operations["keep-awake/v1"] == nil)
     }
 }
 `

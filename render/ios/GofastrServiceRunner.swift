@@ -15,6 +15,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private let allowAudioRouteSelection: Bool
     private let isForegroundActive: () -> Bool
     private let passkeysConfiguration: MobilePasskeysConfiguration
+    private let keepAwakeController: MobileKeepAwakeController?
     private let audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)?
     private let queue: DispatchQueue
     private let notifications: MobileNotificationCoordinator
@@ -57,6 +58,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
          isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
          allowAudioRouteSelection: Bool? = nil,
          passkeysConfiguration: MobilePasskeysConfiguration = .disabled,
+         keepAwakeController: MobileKeepAwakeController? = nil,
          composerImagePasteToken: Int? = nil,
          audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)? = nil,
          queue: DispatchQueue? = nil,
@@ -69,6 +71,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         self.composerImagePasteToken = composerImagePasteToken
         self.allowAudioRouteSelection = allowAudioRouteSelection ?? nativeServices
         self.passkeysConfiguration = passkeysConfiguration
+        self.keepAwakeController = keepAwakeController
         self.audioRoutePickerPresenterFactory = audioRoutePickerPresenterFactory
         self.queue = queue ?? DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
         self.notifications = notificationCoordinator
@@ -96,6 +99,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             "spotlight/v1": "available",
             "open-url/v1": "available",
             "app-settings/v1": "available",
+            "keep-awake/v1": "available",
             "system-handoff/v1": handoffOperations.isEmpty ? "unavailable" : "available",
             "ar/v1": "available",
             "audio/v1": "available",
@@ -156,7 +160,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         queue.async {
             let decoded = Result { () throws -> MobileServiceRequest in
                 let request = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(requestJSON.utf8))
-                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil {
+                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil || request.keepAwake != nil {
                     throw MobileServiceFailure.unsupported
                 }
                 if request.passkey != nil, !allowPasskeys {
@@ -216,13 +220,23 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.handoff != nil || request.print != nil || request.storeReview != nil || request.passkey != nil || request.audioRoute != nil {
+        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.handoff != nil || request.print != nil || request.storeReview != nil || request.passkey != nil || request.audioRoute != nil || request.keepAwake != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
         if !nativeServices, let notification = request.notification,
            !(notification.actions ?? []).isEmpty || notification.badgeCount != nil || notification.attachment != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
+            return
+        }
+        if let keepAwake = request.keepAwake {
+            guard let presenter, let controller = keepAwakeController else {
+                finish(token, MobileServiceResult(status: "cancelled", message: "The screen left the foreground."))
+                return
+            }
+            let owner: AnyHashable = (presenter as? NativeScreenController).map { AnyHashable($0.keepAwakeOwner) } ?? AnyHashable(ObjectIdentifier(presenter))
+            let canApply = canPresent && presenter.viewIfLoaded?.window != nil && presenter.presentedViewController == nil
+            finish(token, controller.perform(keepAwake, owner: owner, canApply: canApply))
             return
         }
         if let speech = request.speech, speech.isStatus {

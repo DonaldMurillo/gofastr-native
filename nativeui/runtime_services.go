@@ -330,7 +330,7 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 			return fail("unsupported", "Audio route selection is unavailable in this window.")
 		}
 	}
-	if def.KeepAwake != nil && (!rendererIn(r, "android", "win32", "gpu") || unavail(CapabilityKeepAwake, keepawake.Set)) {
+	if def.KeepAwake != nil && (!rendererIn(r, "android", "uikit", "win32", "gpu") || unavail(CapabilityKeepAwake, keepawake.Set)) {
 		return fail("unsupported", "This screen cannot request keep-awake.")
 	}
 	if def.Extension != nil && runtime.app.extensions != nil && runtime.app.extensions.RequiresExplicitAction(*def.Extension) && implicit {
