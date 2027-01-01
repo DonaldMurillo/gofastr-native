@@ -135,6 +135,13 @@ final class MobileWindowBrightnessController {
         userModifiedSinceApply = false
     }
 
+    func recheckFullScreenEligibility(isFullScreenScene: Bool,
+                                      readBrightness: () -> Double,
+                                      writeBrightness: (Double) -> Void) {
+        guard !isFullScreenScene, owner != nil else { return }
+        _ = restoreIfUnmodified(readBrightness: readBrightness, writeBrightness: writeBrightness)
+    }
+
     @discardableResult
     private func restoreIfUnmodified(readBrightness: () -> Double,
                                      writeBrightness: (Double) -> Void) -> Bool {

@@ -341,6 +341,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             return
         }
         if let storeReview = request.storeReview {
+            if canPresent { releasePresentingBrightness() }
             MobileStoreReviewCoordinator.perform(
                 storeReview,
                 nativeServices: nativeServices,
@@ -390,6 +391,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 guard let self, self.settlement.active == token,
                       let presenter = self.presenter, presenter.viewIfLoaded?.window != nil,
                       presenter.presentedViewController == nil else { return false }
+                self.releasePresentingBrightness()
                 self.controller = editor
                 presenter.present(editor, animated: true)
                 editor.presentationController?.delegate = self.dismissalDelegate
@@ -546,6 +548,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             let navigation = UINavigationController(rootViewController: activity)
             navigation.modalPresentationStyle = .formSheet
             navigation.isModalInPresentation = true
+            releasePresentingBrightness()
             controller = navigation
             presenter.present(navigation, animated: true)
             navigation.presentationController?.delegate = dismissalDelegate
@@ -570,6 +573,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                     self.finish(token, result)
                 }
                 let picker = scanner.makePicker()
+                releasePresentingBrightness()
                 imageScanner = scanner
                 controller = picker
                 presenter.present(picker, animated: true)
@@ -578,12 +582,14 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 let scanner = MobileScannerController(request: scan) { [weak self] result in self?.finish(token, result) }
                 let navigation = UINavigationController(rootViewController: scanner)
                 navigation.isModalInPresentation = true
+                releasePresentingBrightness()
                 controller = navigation
                 presenter.present(navigation, animated: true)
                 navigation.presentationController?.delegate = dismissalDelegate
             }
         }
         else if let signIn = request.authentication {
+            releasePresentingBrightness()
             let task = MobileAuthentication(anchor: window) { [weak self] result in
                 guard let self, self.settlement.active == token else { return }
                 self.authentication = nil
@@ -601,6 +607,18 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     /// request (not a continuation or deferred reply) while its screen is
     /// still in the foreground. Same meaning as MobileServiceExtensionContext.canPresent.
     private var canPresent: Bool { admittedAction && isForegroundActive() }
+
+    private func releasePresentingBrightness() {
+        guard let presenter else { return }
+        guard let controller = brightnessController ?? (presenter as? NativeScreenController)?.brightnessController else { return }
+        let owner: AnyHashable = (presenter as? NativeScreenController).map { AnyHashable($0.keepAwakeOwner) } ?? AnyHashable(ObjectIdentifier(presenter))
+        let window = presenter.viewIfLoaded?.window
+        controller.release(
+            owner: owner,
+            readBrightness: { MobileWindowBrightnessEnvironment.readBrightness(for: window) },
+            writeBrightness: { MobileWindowBrightnessEnvironment.writeBrightness($0, for: window) }
+        )
+    }
 
     private var clipboardForegroundActive: Bool {
         guard let presenter, let window = presenter.viewIfLoaded?.window,
@@ -635,6 +653,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         browser.dismissButtonStyle = request.dismissLabel == "close" ? .close : request.dismissLabel == "cancel" ? .cancel : .done
         browser.delegate = self
         browser.view.accessibilityIdentifier = "gofastr.browser"
+        releasePresentingBrightness()
         controller = browser
         presenter.present(browser, animated: true)
     }
@@ -661,6 +680,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         let keys = ["phone": CNContactPhoneNumbersKey, "email": CNContactEmailAddressesKey, "postal": CNContactPostalAddressesKey, "organization": CNContactOrganizationNameKey]
         picker.displayedPropertyKeys = (request.fields ?? []).compactMap { keys[$0] }
         picker.delegate = self
+        releasePresentingBrightness()
         controller = picker
         presenter.present(picker, animated: true)
         picker.presentationController?.delegate = dismissalDelegate
@@ -739,6 +759,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                             self?.finish(token, MobileServiceResult(status: error != nil ? "failed" : completed ? "completed" : "cancelled", message: error?.localizedDescription))
                         }
                     }
+                    self.releasePresentingBrightness()
                     self.controller = sheet
                     presenter.present(sheet, animated: true)
                     sheet.presentationController?.delegate = self.dismissalDelegate
@@ -757,12 +778,14 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
         let navigation = UINavigationController(rootViewController: audio)
         navigation.isModalInPresentation = true
+        releasePresentingBrightness()
         controller = navigation
         presenter.present(navigation, animated: true)
         navigation.presentationController?.delegate = dismissalDelegate
     }
 
     private func performAudioRoute(_ request: MobileAudioRouteSelectionRequest, token: UUID) {
+        if nativeServices && allowAudioRouteSelection && canPresent { releasePresentingBrightness() }
         let coordinator = MobileAudioRouteCoordinator()
         audioRouteCoordinator = coordinator
         let routePresenter = audioRoutePickerPresenterFactory?(presenter) ?? GofastrAudioRoutePickerPresenter(
@@ -805,11 +828,13 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         let placement = MobileARPlacementController(window: window) { [weak self] result in
             self?.finish(token, result)
         }
+        releasePresentingBrightness()
         controller = placement
         presenter.present(placement, animated: true)
     }
 
     private func performPasskeys(_ request: MobilePasskeyRequest, token: UUID) {
+        if nativeServices && canPresent { releasePresentingBrightness() }
         let passkeysSession = MobilePasskeysController(
             configuration: passkeysConfiguration,
             presenter: UIKitPasskeysPresenter(presenter: presenter),
@@ -827,6 +852,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func performPrint(_ request: MobilePrintRequest, token: UUID) {
+        if nativeServices && canPresent { releasePresentingBrightness() }
         let anchor = presenter?.viewIfLoaded
         let printSession = MobilePrintController(
             presenter: UIKitPrintPresenter(anchorView: anchor),

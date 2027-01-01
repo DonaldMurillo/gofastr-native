@@ -2483,18 +2483,21 @@ func TestWindowBrightnessWiring(t *testing.T) {
 			`"window-brightness/v1": windowBrightnessOperations.isEmpty ? "unavailable" : "available"`,
 			"|| request.brightness != nil",
 			"MobileWindowBrightnessEnvironment.advertisedOperations",
+			"private func releasePresentingBrightness()",
 		},
 		"GofastrNative.swift": {
 			`operations["window-brightness/v1"] = ["set", "reset"]`,
 			"UIScreen.brightnessDidChangeNotification",
 			"host.releaseAllBrightness(in: window)",
 			"host.releaseBrightness(owner: keepAwakeOwner, in: viewIfLoaded?.window)",
+			"host.recheckBrightnessFullScreen(in: viewIfLoaded?.window)",
 			"var brightnessController: MobileWindowBrightnessController { host.brightness }",
 		},
 		"GofastrWindowBrightness.swift": {
 			"window?.windowScene?.screen",
 			"externalBrightnessChanged",
 			"isFullScreenScene",
+			"recheckFullScreenEligibility",
 		},
 		"GofastrComponents.swift": {`"window-brightness/v1"`},
 	}, "%s is missing window-brightness wiring")
@@ -2569,6 +2572,21 @@ enum WindowBrightnessChecks {
         precondition(controller.isOwned(by: "s1") && hardwareBrightness == 0.8)
         controller.release(owner: "s1", readBrightness: read, writeBrightness: write)
         precondition(!controller.hasActiveOverride && hardwareBrightness == 0.72 && writes == [0.4, 0.8, 0.72])
+
+        // Resizing out of fullscreen restores unmodified baseline; staying fullscreen keeps override; user edits before resize are preserved.
+        writes.removeAll()
+        hardwareBrightness = 0.68
+        _ = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        controller.recheckFullScreenEligibility(isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        precondition(controller.hasActiveOverride && hardwareBrightness == 0.4 && writes == [0.4])
+        controller.recheckFullScreenEligibility(isFullScreenScene: false, readBrightness: read, writeBrightness: write)
+        precondition(!controller.hasActiveOverride && hardwareBrightness == 0.68 && writes == [0.4, 0.68])
+
+        writes.removeAll()
+        _ = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        hardwareBrightness = 0.85
+        controller.recheckFullScreenEligibility(isFullScreenScene: false, readBrightness: read, writeBrightness: write)
+        precondition(!controller.hasActiveOverride && hardwareBrightness == 0.85 && writes == [0.4])
 
         // User changes brightness via Control Center -> notification yields ownership; reset/release must NOT overwrite user preference.
         writes.removeAll()

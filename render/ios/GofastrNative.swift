@@ -646,6 +646,14 @@ final class MobileHost {
             writeBrightness: { MobileWindowBrightnessEnvironment.writeBrightness($0, for: window) }
         )
     }
+
+    func recheckBrightnessFullScreen(in window: UIWindow?) {
+        brightness.recheckFullScreenEligibility(
+            isFullScreenScene: MobileWindowBrightnessEnvironment.isFullScreenScene(window: window),
+            readBrightness: { MobileWindowBrightnessEnvironment.readBrightness(for: window) },
+            writeBrightness: { MobileWindowBrightnessEnvironment.writeBrightness($0, for: window) }
+        )
+    }
     var resetTabs: (() -> Bool)?
     var openServiceRoute: ((String) -> Bool)?
     var mutationRevision = 0
@@ -1994,6 +2002,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if host.brightness.hasActiveOverride {
+            host.recheckBrightnessFullScreen(in: viewIfLoaded?.window)
+        }
         sizeListHeader()
         sizeListFooter()
         attachComposerScrollObserverIfNeeded()
@@ -2108,7 +2119,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
-        coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.observeViewport() }
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            guard let self else { return }
+            self.observeViewport()
+            self.host.recheckBrightnessFullScreen(in: self.viewIfLoaded?.window)
+        }
     }
 
     /// Schedules a viewport report when the window's rounded size changed.
