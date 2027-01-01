@@ -514,7 +514,7 @@ func TestPRReviewFindingsGate(t *testing.T) {
 	fakeGH := filepath.Join(binDir, "gh")
 	if err := os.WriteFile(fakeGH, []byte(`#!/usr/bin/env bash
 case "$*" in
-  *"pulls/9 --jq"*) printf '%s\n' "abc1234567" ;;
+  *"pulls/9 --jq"*) printf '%s\n' "${HEAD_SHA-abc1234567}" ;;
   *"pulls/9/comments"*) printf '%s\n' "${LINE_COMMENTS:-[]}" ;;
   *"pulls/9/reviews"*) printf '%s\n' "${REVIEWS:-[]}" ;;
   *"issues/9/comments"*) printf '%s\n' "${ISSUE_COMMENTS:-[]}" ;;
@@ -534,6 +534,8 @@ esac
 		{"clean approved", []string{"9", "--gate"}, []string{`REVIEWS=[{"user":{"login":"alice","type":"User"},"state":"APPROVED","commit_id":"abc1234567","body":"lgtm"}]`}, 0, "GATE: all review threads resolved."},
 		{"active changes requested", []string{"9", "--gate"}, []string{`REVIEWS=[{"user":{"login":"alice","type":"User"},"state":"CHANGES_REQUESTED","commit_id":"abc1234567","body":"fix bug"},{"user":{"login":"alice","type":"User"},"state":"COMMENTED","commit_id":"abc1234567","body":"note"}]`}, 1, "active CHANGES_REQUESTED"},
 		{"bot quota notice blocks", []string{"9", "--gate"}, []string{`ISSUE_COMMENTS=[{"user":{"login":"review-bot","type":"Bot"},"created_at":"2026-01-01T00:00:00Z","body":"Review limit reached"}]`}, 1, "0 substantive reviews exist"},
+		{"stale approval does not cover new head", []string{"9", "--gate"}, []string{`HEAD_SHA=def7890123`, `REVIEWS=[{"user":{"login":"alice","type":"User"},"state":"APPROVED","commit_id":"abc1234567","body":"lgtm"}]`, `ISSUE_COMMENTS=[{"user":{"login":"review-bot","type":"Bot"},"created_at":"2026-01-01T00:00:00Z","body":"Review limit reached"}]`}, 1, "0 substantive reviews exist"},
+		{"missing head sha fails closed", []string{"9", "--gate"}, []string{`HEAD_SHA=`}, 1, "could not determine pull request head SHA"},
 		{"allow unreviewed override", []string{"9", "--gate", "--allow-unreviewed"}, []string{`ISSUE_COMMENTS=[{"user":{"login":"review-bot","type":"Bot"},"created_at":"2026-01-01T00:00:00Z","body":"Review limit reached"}]`}, 0, "GATE: all review threads resolved."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

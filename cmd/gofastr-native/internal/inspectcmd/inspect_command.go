@@ -867,16 +867,21 @@ func inspectPrint(report InspectReport, asJSON bool, stdout, stderr io.Writer) i
 		}
 		fmt.Fprintln(stdout)
 	}
-	if len(report.PendingRealDeviceChecks) > 0 {
-		fmt.Fprintln(stdout, "\npending real-device checks (unit/simulator runs cannot verify):")
-		for _, check := range report.PendingRealDeviceChecks {
-			fmt.Fprintf(stdout, "  %s: %s (%s)\n", check.Capability, check.Status, check.Reason)
-		}
-	}
+	inspectPrintPendingRealDevice(stdout, report.PendingRealDeviceChecks)
 	if report.Failure != nil {
 		fmt.Fprintf(stdout, "\nstopped: %s\n", report.Failure.describe())
 	}
 	return 0
+}
+
+func inspectPrintPendingRealDevice(out io.Writer, checks []RealDeviceCheck) {
+	if len(checks) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "\npending real-device checks (unit/simulator runs cannot verify):")
+	for _, check := range checks {
+		fmt.Fprintf(out, "  %s: %s (%s)\n", check.Capability, check.Status, check.Reason)
+	}
 }
 
 func pendingRealDeviceChecks(results []inspectResult) []RealDeviceCheck {
