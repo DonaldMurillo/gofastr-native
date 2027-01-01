@@ -14,19 +14,154 @@ private final class RootOnlyTabNavigationController: UINavigationController {
     }
 }
 
+private final class MobileTabMenuPopoverController: UITableViewController, UIPopoverPresentationControllerDelegate {
+    private let items: [MobileTabItem]
+    private let selectedRoute: String?
+    private let accent: UIColor?
+    private let onSelect: (MobileTabItem) -> Void
+
+    init(items: [MobileTabItem], selectedRoute: String?, accent: UIColor?, interfaceStyle: UIUserInterfaceStyle, maxWidth: CGFloat, onSelect: @escaping (MobileTabItem) -> Void) {
+        self.items = items
+        self.selectedRoute = selectedRoute
+        self.accent = accent
+        self.onSelect = onSelect
+        super.init(style: .plain)
+        modalPresentationStyle = .popover
+        overrideUserInterfaceStyle = interfaceStyle
+        let width = min(252, max(204, maxWidth - 32))
+        let height = CGFloat(min(items.count, 7)) * 46 + 8
+        preferredContentSize = CGSize(width: width, height: height)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        tableView.backgroundColor = .clear
+        tableView.rowHeight = 46
+        tableView.separatorColor = .separator
+        tableView.separatorInset = UIEdgeInsets(top: 0, left: 46, bottom: 0, right: 0)
+        tableView.isScrollEnabled = items.count > 7
+        tableView.tableHeaderView = UIView(frame: CGRect(x: 0, y: 0, width: 0, height: 4))
+        tableView.tableFooterView = UIView(frame: CGRect(x: 0, y: 0, width: 0, height: 4))
+    }
+
+    func adaptivePresentationStyle(for controller: UIPresentationController) -> UIModalPresentationStyle { .none }
+
+    func adaptivePresentationStyle(for controller: UIPresentationController, traitCollection: UITraitCollection) -> UIModalPresentationStyle { .none }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let item = items[indexPath.row]
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = .clear
+        cell.selectionStyle = .default
+        let isSelected = item.push != true && item.route == selectedRoute
+        let badge = (item.badge?.isEmpty == false) ? item.badge : nil
+        cell.accessibilityIdentifier = "native.tab.menu.\(item.id)"
+        cell.accessibilityLabel = badge.map { "\(item.label), \($0)" } ?? item.label
+        cell.accessibilityTraits = isSelected ? [.button, .selected] : .button
+
+        let stack = UIStackView()
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let iconView = UIImageView(image: MobileTabController.symbolImage(for: item.icon ?? item.id))
+        iconView.contentMode = .scaleAspectFit
+        iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 16, weight: isSelected ? .semibold : .medium)
+        iconView.tintColor = isSelected ? (accent ?? .tintColor) : (item.push == true ? .secondaryLabel : .label)
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 22),
+            iconView.heightAnchor.constraint(equalToConstant: 22),
+        ])
+        stack.addArrangedSubview(iconView)
+
+        let titleLabel = UILabel()
+        titleLabel.text = item.label
+        titleLabel.font = .systemFont(ofSize: 15.5, weight: isSelected ? .semibold : .regular)
+        titleLabel.textColor = isSelected ? (accent ?? .tintColor) : .label
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        stack.addArrangedSubview(titleLabel)
+
+        if let badge {
+            let pill = UILabel()
+            pill.translatesAutoresizingMaskIntoConstraints = false
+            pill.backgroundColor = UIColor(red: 225.0 / 255.0, green: 29.0 / 255.0, blue: 72.0 / 255.0, alpha: 1)
+            pill.clipsToBounds = true
+            if badge == "•" {
+                pill.layer.cornerRadius = 4
+                NSLayoutConstraint.activate([
+                    pill.widthAnchor.constraint(equalToConstant: 8),
+                    pill.heightAnchor.constraint(equalToConstant: 8),
+                ])
+            } else {
+                pill.text = "  \(badge)  "
+                pill.font = .systemFont(ofSize: 12, weight: .bold)
+                pill.textColor = .white
+                pill.textAlignment = .center
+                pill.layer.cornerRadius = 10
+                pill.setContentHuggingPriority(.required, for: .horizontal)
+                pill.setContentCompressionResistancePriority(.required, for: .horizontal)
+                NSLayoutConstraint.activate([
+                    pill.heightAnchor.constraint(equalToConstant: 20),
+                    pill.widthAnchor.constraint(greaterThanOrEqualToConstant: 20),
+                ])
+            }
+            stack.addArrangedSubview(pill)
+        }
+
+        if isSelected {
+            let check = UIImageView(image: UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+            check.tintColor = accent ?? .tintColor
+            check.contentMode = .scaleAspectFit
+            check.setContentHuggingPriority(.required, for: .horizontal)
+            stack.addArrangedSubview(check)
+        }
+
+        cell.contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -14),
+            stack.topAnchor.constraint(equalTo: cell.contentView.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor),
+        ])
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let chosen = items[indexPath.row]
+        dismiss(animated: true) { [onSelect] in
+            onSelect(chosen)
+        }
+    }
+}
+
 final class MobileTabController: UITabBarController, UITabBarControllerDelegate, UINavigationControllerDelegate {
     private let host: MobileHost
-    private let tabModels: [MobileTab]
+    private var tabModels: [MobileTab]
     private let initial: NativeScreenController
     private let storageKey: String
     private let metadata: MobileNavigationMetadata?
     private var navigations: [UINavigationController] = []
+    private var activeMenuRoutes: [Int: String] = [:]
     private var restoring = true
     private var cancelled = false
     private var switching = false
     private var restoredRoutes = Set<String>()
     private var appliedTabMetadataGeneration = 0
     var ready: (() -> Void)?
+
+    fileprivate static func symbolImage(for name: String) -> UIImage? {
+        let symbols = ["notes": "note.text", "files": "folder", "file": "folder", "settings": "gearshape", "refresh": "arrow.clockwise", "device": "iphone", "build": "shippingbox", "list": "list.bullet", "info": "info.circle", "compose": "square.and.pencil", "share": "square.and.arrow.up"]
+        return UIImage(systemName: symbols[name] ?? name) ?? UIImage(systemName: "square.grid.2x2")
+    }
 
     init(screen: MobileScreen, host: MobileHost, reply: MobileReply, restoreHistory: Bool = true) {
         self.host = host
@@ -42,7 +177,6 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         super.init(nibName: nil, bundle: nil)
         delegate = self
         let chrome = screen.theme.map { MobileFormChrome(theme: $0) }
-        let symbols = ["notes": "note.text", "files": "folder", "file": "folder", "settings": "gearshape", "refresh": "arrow.clockwise", "device": "iphone", "build": "shippingbox", "list": "list.bullet", "info": "info.circle", "compose": "square.and.pencil", "share": "square.and.arrow.up"]
         navigations = tabModels.map { tab in
             let placeholder = UIViewController()
             placeholder.title = tab.label
@@ -53,8 +187,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
                 : UINavigationController(rootViewController: placeholder)
             navigation.navigationBar.prefersLargeTitles = true
             navigation.delegate = self
-            let symbol = tab.icon ?? tab.id
-            let image = UIImage(systemName: symbols[symbol] ?? symbol) ?? UIImage(systemName: "square.grid.2x2")
+            let image = Self.symbolImage(for: tab.icon ?? tab.id)
             navigation.tabBarItem = UITabBarItem(title: tab.label, image: image, selectedImage: nil)
             navigation.tabBarItem.accessibilityIdentifier = "native.tab.\(tab.id)"
             applyTabMetadata(tab, to: navigation.tabBarItem)
@@ -63,8 +196,8 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         viewControllers = navigations
         appliedTabMetadataGeneration = initial.tabMetadataGeneration
         customizableViewControllers = []
-        selectedIndex = tabModels.firstIndex { $0.id == screen.activeTab && $0.sheet != true }
-            ?? tabModels.firstIndex { $0.sheet != true }
+        selectedIndex = tabModels.firstIndex { $0.id == screen.activeTab && $0.isRegularTab }
+            ?? tabModels.firstIndex { $0.isRegularTab }
             ?? 0
         if let chrome {
             MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: self)
@@ -106,6 +239,12 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         for (index, model) in tabModels.enumerated() where index < navigations.count {
             if let updated = byID[model.id] {
                 applyTabMetadata(updated, to: navigations[index].tabBarItem)
+                if model.isMenuTab, let updatedItems = updated.items {
+                    let valid = updatedItems.filter { MobileLocalRoute.validate($0.route) != nil }
+                    if !valid.isEmpty {
+                        tabModels[index].items = valid
+                    }
+                }
             }
         }
     }
@@ -137,18 +276,18 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
             tabBar.isUserInteractionEnabled = true
             view.isUserInteractionEnabled = true
             let hasRegularTab = navigations.enumerated().contains { idx, nav in
-                tabModels[idx].sheet != true && nav.tabBarItem.isEnabled
+                tabModels[idx].isRegularTab && nav.tabBarItem.isEnabled
             }
-            if !hasRegularTab, let regularIndex = tabModels.firstIndex(where: { $0.sheet != true }) {
+            if !hasRegularTab, let regularIndex = tabModels.firstIndex(where: { $0.isRegularTab }) {
                 navigations[regularIndex].setViewControllers([initial], animated: false)
                 navigations[regularIndex].tabBarItem.isEnabled = true
             }
             if metadata?.version == 1, let active = metadata?.activeTab,
-               let activeIdx = tabModels.firstIndex(where: { $0.id == active && $0.sheet != true }),
+               let activeIdx = tabModels.firstIndex(where: { $0.id == active && $0.isRegularTab }),
                navigations[activeIdx].tabBarItem.isEnabled {
                 selectedIndex = activeIdx
-            } else if !tabModels.indices.contains(selectedIndex) || tabModels[selectedIndex].sheet == true || !navigations[selectedIndex].tabBarItem.isEnabled {
-                selectedIndex = tabModels.indices.first { tabModels[$0].sheet != true && navigations[$0].tabBarItem.isEnabled } ?? 0
+            } else if !tabModels.indices.contains(selectedIndex) || !tabModels[selectedIndex].isRegularTab || !navigations[selectedIndex].tabBarItem.isEnabled {
+                selectedIndex = tabModels.indices.first { tabModels[$0].isRegularTab && navigations[$0].tabBarItem.isEnabled } ?? 0
             }
             if initial.navigationController == nil {
                 if initial.hasUncertainEditor { navigations[selectedIndex].pushViewController(initial, animated: false) }
@@ -162,7 +301,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
             return
         }
         let tab = tabModels[index]
-        if tab.sheet == true {
+        if !tab.isRegularTab {
             navigations[index].tabBarItem.isEnabled = true
             restoreTab(index + 1)
             return
@@ -223,7 +362,8 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         }
     }
 
-    private func presentSheetTab(_ tab: MobileTab, from current: UINavigationController) {
+    private func openRetainingTabRoute(_ route: String, from current: UINavigationController,
+                                       onOpen: @escaping (MobileScreen, MobileReply) -> Void) {
         let generation = host.foregroundGeneration
         let source = current.topViewController as? NativeScreenController
         let retaining = source?.instanceID ?? allRetainedScreens.compactMap(\.instanceID).first
@@ -251,25 +391,13 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
                 source?.showFailure(error)
                 return
             }
-            let controller = NativeScreenController(screen, host: self.host, reply: reply)
-            self.syncTabs(screen.tabs, generation: controller.tabMetadataGeneration)
-            let sheet = UINavigationController(rootViewController: controller)
-            if let theme = screen.theme {
-                let chrome = MobileFormChrome(theme: theme)
-                MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: sheet)
-                if let accent = chrome.accentColor {
-                    sheet.navigationBar.tintColor = accent
-                }
-            }
-            sheet.sheetPresentationController?.detents = [.medium(), .large()]
-            sheet.sheetPresentationController?.prefersGrabberVisible = true
-            self.present(sheet, animated: true)
+            onOpen(screen, reply)
         }
         if let retaining, host.supportsRetainingOpen {
-            host.open(tab.route, from: retaining, replacing: false, completion: finishOpen)
+            host.open(route, from: retaining, replacing: false, completion: finishOpen)
             return
         }
-        host.render(tab.route, values: [:]) { [weak self] preview in
+        host.render(route, values: [:]) { [weak self] preview in
             guard let self else {
                 source?.setNavigationInFlight(false)
                 return
@@ -298,7 +426,132 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
                 source?.showFailure(NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: "This draft is already open. Return to that screen to continue editing it."]))
                 return
             }
-            host.open(tab.route, from: retaining, replacing: false, completion: finishOpen)
+            host.open(route, from: retaining, replacing: false, completion: finishOpen)
+        }
+    }
+
+    private func presentSheetTab(_ tab: MobileTab, from current: UINavigationController) {
+        openRetainingTabRoute(tab.route, from: current) { [weak self] screen, reply in
+            guard let self else { return }
+            let controller = NativeScreenController(screen, host: self.host, reply: reply)
+            self.syncTabs(screen.tabs, generation: controller.tabMetadataGeneration)
+            let sheet = UINavigationController(rootViewController: controller)
+            if let theme = screen.theme {
+                let chrome = MobileFormChrome(theme: theme)
+                MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: sheet)
+                if let accent = chrome.accentColor {
+                    sheet.navigationBar.tintColor = accent
+                }
+            }
+            sheet.sheetPresentationController?.detents = [.medium(), .large()]
+            sheet.sheetPresentationController?.prefersGrabberVisible = true
+            self.present(sheet, animated: true)
+        }
+    }
+
+    private func tabBarSlotRect(for index: Int) -> CGRect {
+        let count = max(1, tabModels.count)
+        let width = tabBar.bounds.width / CGFloat(count)
+        let visualIndex = tabBar.effectiveUserInterfaceLayoutDirection == .rightToLeft ? (count - 1 - index) : index
+        return CGRect(x: CGFloat(visualIndex) * width, y: 0, width: width, height: tabBar.bounds.height)
+    }
+
+    private func presentTabMenu(at target: Int, from current: UINavigationController) {
+        guard tabModels.indices.contains(target) else { return }
+        let items = (tabModels[target].items ?? []).filter { MobileLocalRoute.validate($0.route) != nil }
+        guard !items.isEmpty, presentedViewController == nil, current.presentedViewController == nil else { return }
+        let popoverMenu = MobileTabMenuPopoverController(
+            items: items,
+            selectedRoute: activeMenuRoutes[target],
+            accent: tabBar.tintColor,
+            interfaceStyle: overrideUserInterfaceStyle,
+            maxWidth: view.bounds.width
+        ) { [weak self] chosen in
+            self?.selectMenuItem(chosen, forTab: target, from: current)
+        }
+        if let popover = popoverMenu.popoverPresentationController {
+            popover.delegate = popoverMenu
+            popover.sourceView = tabBar
+            popover.sourceRect = tabBarSlotRect(for: target)
+            popover.permittedArrowDirections = .down
+        }
+        present(popoverMenu, animated: true)
+    }
+
+    private func selectMenuItem(_ item: MobileTabItem, forTab target: Int, from current: UINavigationController) {
+        guard !cancelled, !restoring, !switching, !host.foreground.isActive,
+              host.active, !host.privacyShielded,
+              presentedViewController == nil, current.presentedViewController == nil,
+              tabModels.indices.contains(target), navigations.indices.contains(target),
+              selectedViewController === current else { return }
+        let targetNav = navigations[target]
+        if item.push != true, activeMenuRoutes[target] == item.route,
+           targetNav.viewControllers.first is NativeScreenController {
+            if selectedIndex == target {
+                if targetNav.viewControllers.count > 1,
+                   targetNav.viewControllers.dropFirst().allSatisfy({ ($0 as? NativeScreenController)?.navigationBlocked != true }) {
+                    targetNav.popToRootViewController(animated: true)
+                }
+                return
+            }
+            guard let source = current.topViewController as? NativeScreenController else {
+                (targetNav.topViewController as? NativeScreenController)?.skipRefreshOnAppear = true
+                selectedIndex = target
+                return
+            }
+            switching = true
+            source.prepareForNavigation { [weak self] safe in
+                guard let self, !self.cancelled else { return }
+                self.switching = false
+                guard safe, self.selectedViewController === current,
+                      self.activeMenuRoutes[target] == item.route,
+                      targetNav.viewControllers.first is NativeScreenController else { return }
+                (targetNav.topViewController as? NativeScreenController)?.skipRefreshOnAppear = true
+                self.selectedIndex = target
+            }
+            return
+        }
+        if item.push != true {
+            guard targetNav.viewControllers.allSatisfy({
+                guard let screen = $0 as? NativeScreenController else { return true }
+                return !screen.navigationBlocked && !screen.hasUncertainEditor
+            }) else { return }
+        }
+        let openItem = { [weak self] in
+            guard let self, !self.cancelled, self.selectedViewController === current else { return }
+            self.openRetainingTabRoute(item.route, from: current) { [weak self] screen, reply in
+                guard let self else { return }
+                let controller = NativeScreenController(screen, host: self.host, reply: reply)
+                self.syncTabs(screen.tabs, generation: controller.tabMetadataGeneration)
+                if item.push == true {
+                    current.pushViewController(controller, animated: true)
+                    self.persist()
+                    return
+                }
+                guard targetNav.viewControllers.allSatisfy({
+                    guard let existing = $0 as? NativeScreenController else { return true }
+                    return !existing.navigationBlocked && !existing.hasUncertainEditor
+                }) else {
+                    controller.closeSession()
+                    return
+                }
+                let previous = targetNav.viewControllers.compactMap { $0 as? NativeScreenController }
+                targetNav.setViewControllers([controller], animated: false)
+                previous.forEach { $0.closeSession() }
+                self.activeMenuRoutes[target] = item.route
+                self.selectedIndex = target
+            }
+        }
+        guard let source = current.topViewController as? NativeScreenController else {
+            openItem()
+            return
+        }
+        switching = true
+        source.prepareForNavigation { [weak self] safe in
+            guard let self, !self.cancelled else { return }
+            self.switching = false
+            guard safe, self.selectedViewController === current, current.topViewController === source else { return }
+            openItem()
         }
     }
 
@@ -308,6 +561,11 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
               current.presentedViewController == nil else { return false }
         let target = viewControllers?.firstIndex(of: viewController)
         guard target != nil || viewController === moreNavigationController else { return false }
+        if let target, tabModels.indices.contains(target), tabModels[target].isMenuTab {
+            guard (current.topViewController as? NativeScreenController)?.navigationBlocked != true else { return false }
+            presentTabMenu(at: target, from: current)
+            return false
+        }
         if let target, tabModels.indices.contains(target), tabModels[target].sheet == true {
             guard (current.topViewController as? NativeScreenController)?.navigationBlocked != true else { return false }
             presentSheetTab(tabModels[target], from: current)
@@ -386,7 +644,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
                 let path = route.split(separator: "?", maxSplits: 1).first.map(String.init) ?? route
                 let target = self.tabModels.indices.filter {
                     let root = self.tabModels[$0].route.split(separator: "?", maxSplits: 1).first.map(String.init) ?? self.tabModels[$0].route
-                    return self.tabModels[$0].sheet != true && self.navigations[$0].tabBarItem.isEnabled && (path == root || path.hasPrefix(root + "/"))
+                    return self.tabModels[$0].isRegularTab && self.navigations[$0].tabBarItem.isEnabled && (path == root || path.hasPrefix(root + "/"))
                 }.max { self.tabModels[$0].route.count < self.tabModels[$1].route.count } ?? self.selectedIndex
                 self.selectedIndex = target
                 self.navigations[target].pushViewController(NativeScreenController(screen, host: self.host, reply: reply), animated: true)
@@ -396,9 +654,9 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
     }
 
     func persist() {
-        guard !cancelled, !restoring, tabModels.indices.contains(selectedIndex), tabModels[selectedIndex].sheet != true else { return }
+        guard !cancelled, !restoring, tabModels.indices.contains(selectedIndex), tabModels[selectedIndex].isRegularTab else { return }
         var stacks: [String: [String]] = [:]
-        for (index, tab) in tabModels.enumerated() where tab.sheet != true {
+        for (index, tab) in tabModels.enumerated() where tab.isRegularTab {
             let controllers = navigations[index].viewControllers.compactMap { $0 as? NativeScreenController }.filter { $0.protectionReturnRoute == nil }
             let routes = controllers.prefix(MobileNavigationMetadata.maximumDepth).map(\.route)
             if routes.first == tab.route, routes.allSatisfy({ MobileLocalRoute.validate($0) != nil }) { stacks[tab.id] = routes }
@@ -440,13 +698,20 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
     }
 
     func retireProtectedScreens() {
-        for navigation in navigations {
+        for (index, navigation) in navigations.enumerated() {
             let retained = navigation.viewControllers.filter { controller in
                 guard let screen = controller as? NativeScreenController, screen.protectionReturnRoute != nil else { return true }
                 screen.retireProtectedScreen()
                 return false
             }
             navigation.setViewControllers(retained, animated: false)
+            if retained.isEmpty {
+                activeMenuRoutes.removeValue(forKey: index)
+                if selectedIndex == index,
+                   let regular = tabModels.indices.first(where: { tabModels[$0].isRegularTab && navigations[$0].tabBarItem.isEnabled }) {
+                    selectedIndex = regular
+                }
+            }
         }
         let protectedPresented = presentedScreens.filter { $0.protectionReturnRoute != nil }
         if !protectedPresented.isEmpty {

@@ -349,6 +349,18 @@ type ScreenProtection struct {
 	LockRoute string `json:"lockRoute"`
 }
 
+// TabItem defines a selectable entry inside an overflow/menu tab's popup list.
+type TabItem struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Route string `json:"route"`
+	Icon  Icon   `json:"icon,omitempty"`
+	Badge string `json:"badge,omitempty"`
+	// Push opens this item on the current tab stack instead of mounting it as
+	// the overflow tab's root (for utility destinations like Settings).
+	Push bool `json:"push,omitempty"`
+}
+
 type Tab struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
@@ -366,6 +378,9 @@ type Tab struct {
 	// Sheet presents this tab's route in an expandable modal sheet instead of
 	// switching away from the active tab (for example, an overflow "More" menu).
 	Sheet bool `json:"sheet,omitempty"`
+	// Items turns this tab into a select-style popup menu listing overflow
+	// destinations that open full-screen instead of inside a modal drawer.
+	Items []TabItem `json:"items,omitempty"`
 }
 
 // Action names a Go handler or a secondary-window destination.

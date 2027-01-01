@@ -661,7 +661,26 @@ func (app *App) validateTabs(screen Screen) error {
 		if root.Path != tab.Route || strings.ContainsAny(root.Path, "{}") || roots[tab.Route] {
 			return errors.New("nativeui: tabs require distinct registered literal roots")
 		}
-		if !tab.Sheet {
+		if tab.Sheet && len(tab.Items) != 0 {
+			return errors.New("nativeui: tab cannot combine sheet and items")
+		}
+		if len(tab.Items) > 32 {
+			return errors.New("nativeui: too many tab items")
+		}
+		itemSeen := make(map[string]bool, len(tab.Items))
+		for _, item := range tab.Items {
+			if !behavior.SafeToken(item.ID) || itemSeen[item.ID] || strings.TrimSpace(item.Label) == "" || strings.ContainsAny(item.Label, "\x00\r\n") || (item.Icon != "" && !behavior.SafeToken(string(item.Icon))) {
+				return errors.New("nativeui: invalid or duplicate tab item")
+			}
+			if item.Badge != "" && !uitext.Plain(item.Badge, 16) {
+				return errors.New("nativeui: invalid tab item badge")
+			}
+			if _, err := app.Resolve(item.Route); err != nil {
+				return fmt.Errorf("nativeui: invalid tab item destination: %w", err)
+			}
+			itemSeen[item.ID] = true
+		}
+		if !tab.Sheet && len(tab.Items) == 0 {
 			regular++
 		}
 		seen[tab.ID], roots[tab.Route] = true, true
