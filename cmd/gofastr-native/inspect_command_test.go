@@ -595,7 +595,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 }
 
 func inspectSupportsSharedControls(profile string) bool {
-	return slices.Contains([]string{"uikit", "android", "appkit", "gtk", "win32", "windows-gpu", "webview", "android-webview"}, profile)
+	return profile != "minimal"
 }
 
 func assertSharedControlCap(t *testing.T, cap string) {
@@ -923,7 +923,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	decls["windows-gpu"], decls["linux-gpu-portal"] = maps.Clone(decls["gpu"]), maps.Clone(decls["gpu"])
 	decls["linux-gpu-portal"][string(nativeui.CapabilityFiles)] = "available"
-	for _, m := range regexp.MustCompile(`renderer\.Capabilities\[nativeui\.(Capability\w+)\]\s*=\s*nativeui\.Support(\w+)`).FindAllStringSubmatch(block(read("render/desktop/screens.go"), `if runtime.GOOS == "windows" {`, "}"), -1) {
+	for _, m := range regexp.MustCompile(`renderer\.Capabilities\[nativeui\.(Capability\w+)\]\s*=\s*nativeui\.Support(\w+)`).FindAllStringSubmatch(block(read("render/desktop/screens.go"), `if secondaryWindows {`, "}"), -1) {
 		decls["windows-gpu"][consts[m[1]]] = strings.ToLower(m[2])
 	}
 	gtkSvc := block(read("render/linux/services_policy.go"), "func (m *serviceManager) desktopServices()", "\n}")

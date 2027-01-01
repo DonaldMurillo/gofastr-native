@@ -359,6 +359,9 @@ func (b *atspiBridge) roleLocked(n atspiNode, e accElement) uint32 {
 	case atspiFrameNode:
 		return atspiRoleFrame
 	}
+	if e.Password {
+		return atspiRolePasswordText
+	}
 	return atspiRole(e.Role)
 }
 
@@ -973,7 +976,7 @@ func (h atspiPropertiesHandler) GetAll(msg dbus.Message, iface string) (map[stri
 			}
 			out["NSelectedChildren"] = dbus.MakeVariant(int32(len(b.tree.selected(n))))
 		case atspiValue:
-			if n.kind != atspiElementNode || e.Role != accSliderRole {
+			if n.kind != atspiElementNode || !e.Role.hasRange() {
 				return atspiErrNotSupported
 			}
 			lo, hi, step, current := atspiValueInfo(e)
@@ -1005,7 +1008,7 @@ func (h atspiPropertiesHandler) Set(msg dbus.Message, iface, name string, value 
 				if p, queue = atspiSetValue(e, v); queue {
 					return nil
 				}
-				return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{"the slider is disabled"})
+				return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{"the value is read-only or disabled"})
 			}
 		}
 		return dbus.NewError("org.freedesktop.DBus.Error.PropertyReadOnly", []any{name + " is read-only"})

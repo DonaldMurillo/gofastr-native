@@ -61,6 +61,15 @@
   `GOWORK=off go test ./cmd/mergegate ./nativeui ./cmd/gofastr-native/... ./internal/repocheck`.
   Physical device checks for `real-device-required` capabilities remain NOT RUN.
 
+- The [desktop GPU renderer](desktop-renderers.md) now advertises number
+  fields, secure text fields, sliders, progress, rich text, tables, grids,
+  sectioned lists and list reordering on macOS and Linux as well as Windows.
+  The macOS and Linux accessibility adapters identify protected text and
+  report read-only progress. The macOS adapter also accepts slider
+  increment and decrement actions. Linux renderer tests passed. Desktop test
+  binaries cross-compiled for macOS and Windows. Native GUI and screen
+  reader checks were NOT RUN.
+
 - UIKit and Android can [replace a finished form](../mobile-runtime.md#leaving-a-completed-form)
   and load an action destination once. UIKit shows progress during slow
   actions without changing the title. Long grouped labels wrap beside switches.

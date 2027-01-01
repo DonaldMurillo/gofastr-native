@@ -10,7 +10,6 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -733,10 +732,6 @@ func openRichTextGallery(t *testing.T) (*screens, *gpuWindow) {
 	inline := func(work func() func()) { work()() }
 	noTimers := func(time.Duration, func()) func() bool { return func() bool { return true } }
 	screens := newScreens(app, t.TempDir(), inline, noTimers, nil, nil)
-	renderer := screensRenderer
-	renderer.Capabilities = maps.Clone(renderer.Capabilities)
-	renderer.Capabilities[nativeui.CapabilityRichText] = nativeui.SupportAvailable
-	screens.controller = nativeframe.NewController(renderer, app, screens, inline)
 	t.Cleanup(func() { _ = screens.controller.Shutdown() })
 	w, err := newGPUWindow(t.Context(), screens.view)
 	mustErr(t, err)

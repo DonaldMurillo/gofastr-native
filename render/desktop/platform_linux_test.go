@@ -48,6 +48,11 @@ func atspiTestSnapshot(t *testing.T) accSnapshot {
 }
 
 func TestATSPIRolesAndStates(t *testing.T) {
+	password := accElement{Role: accInputRole, Password: true, Enabled: true}
+	role := (&atspiBridge{}).roleLocked(atspiNode{kind: atspiElementNode}, password)
+	if role != 40 || atspiRoleName(role) != "password text" || atspiEditable(password) || slices.Contains(atspiInterfaces(password), atspiEditableText) {
+		t.Fatalf("password field exposed as ordinary text: %d %v", role, atspiInterfaces(password))
+	}
 	snap := atspiTestSnapshot(t)
 	button := accFind(t, snap, "button-0", -1)
 	if atspiRole(button.Role) != atspiRolePushButton || atspiRoleName(atspiRolePushButton) != "button" {
@@ -397,6 +402,19 @@ func TestATSPIDiffReportsSubtreeTops(t *testing.T) {
 	events = tree.diff(tabs(false), true)
 	mustErrIf(t, len(events) != 1 || events[0].minor != "remove" || events[0].node.kind != atspiFrameNode || events[0].d1 != 1,
 		"removing the tab strip raised %+v, want one remove on the frame", events)
+}
+
+func TestATSPIProgressValue(t *testing.T) {
+	e := accElement{Role: accProgressRole, Enabled: true, ReadOnly: true, RangeValue: 3, Max: 8}
+	if atspiRole(e.Role) != 42 || !slices.Contains(atspiInterfaces(e), atspiValue) {
+		t.Fatal("missing progress bar value interface")
+	}
+	if lo, hi, step, value := atspiValueInfo(e); lo != 0 || hi != 8 || step != 0 || value != 3 {
+		t.Fatalf("progress range: %v %v %v %v", lo, hi, step, value)
+	}
+	if _, ok := atspiSetValue(e, 7); ok {
+		t.Fatal("progress bar accepted a change")
+	}
 }
 
 func TestATSPISliderValue(t *testing.T) {
