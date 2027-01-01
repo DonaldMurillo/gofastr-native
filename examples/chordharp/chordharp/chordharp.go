@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/DonaldMurillo/gofastr-native/examples/chordharp/harp"
+	"github.com/DonaldMurillo/gofastr-native/examples/chordharp/harpview"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 
 	"github.com/DonaldMurillo/gofastr-native/examples/chordharp/screens"
@@ -88,6 +89,7 @@ func Command(payload string) (string, error) {
 // the held chord and the running rhythm.
 var play = struct {
 	sync.Mutex
+	owner  *Pads
 	eng    *harp.Engine
 	params harp.Params
 	chord  harp.Chord
@@ -133,11 +135,16 @@ func Fill(frames int) []byte {
 // Hold sounds the chord at a grid cell: kind is the row (0 major, 1 minor,
 // 2 seventh) and column the root, flat side first.
 func Hold(kind, column int) {
-	if kind < 0 || kind >= harp.Kinds || column < 0 || column >= len(harp.Roots) {
+	if !validPad(kind, column) {
 		return
 	}
 	play.Lock()
 	defer play.Unlock()
+	play.owner = nil
+	hold(kind, column)
+}
+
+func hold(kind, column int) {
 	play.chord = harp.Chord{Root: harp.Roots[column], Kind: harp.Kind(kind)}
 	play.column, play.held = column, true
 	if play.eng != nil {
@@ -149,6 +156,11 @@ func Hold(kind, column int) {
 func Release() {
 	play.Lock()
 	defer play.Unlock()
+	play.owner = nil
+	release()
+}
+
+func release() {
 	play.held = false
 	if play.eng != nil {
 		play.eng.SetChord(play.chord, false)
@@ -156,7 +168,7 @@ func Release() {
 }
 
 // SetLatch records whether a tapped chord stays held after the finger
-// lifts. The view applies it; Go keeps it so a rebuilt view agrees.
+// lifts. A rebuilt view inherits the current setting.
 func SetLatch(on bool) {
 	play.Lock()
 	defer play.Unlock()
@@ -215,28 +227,12 @@ func Step() int {
 	return eng.Step()
 }
 
-type state struct {
-	Held    bool     `json:"held"`
-	Kind    int      `json:"kind"`
-	Column  int      `json:"column"`
-	Latch   bool     `json:"latch"`
-	Chord   string   `json:"chord"`
-	Short   string   `json:"short"`
-	Tones   string   `json:"tones"`
-	Zones   []string `json:"zones"`
-	Playing bool     `json:"playing"`
-	Pattern int      `json:"pattern"`
-	Tempo   int      `json:"tempo"`
-	Steps   int      `json:"steps"`
-	PerBeat int      `json:"perBeat"`
-}
-
 // State returns what the view draws, as JSON.
 func State() string {
 	play.Lock()
 	defer play.Unlock()
 	pattern := harp.Patterns[play.params.Pattern]
-	s := state{
+	s := harpview.Snapshot{
 		Held: play.held, Kind: int(play.chord.Kind), Column: play.column, Latch: play.latch,
 		Chord: play.chord.Long(), Short: play.chord.String(), Tones: play.chord.Tones(),
 		Playing: play.params.Playing, Pattern: play.params.Pattern, Tempo: int(math.Round(play.params.Tempo)),
@@ -247,4 +243,13 @@ func State() string {
 	}
 	out, _ := json.Marshal(s)
 	return string(out)
+}
+
+// Arrange gives each native view its controls in logical screen units.
+func Arrange(width, height float64) string {
+	data, err := json.Marshal(harpview.Arrange(width, height))
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }

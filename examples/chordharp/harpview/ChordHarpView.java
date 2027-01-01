@@ -1,7 +1,5 @@
 package dev.gofastr.nativeui;
 
-import android.app.Activity;
-import android.app.Application;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -17,16 +15,18 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.util.SparseArray;
 import android.view.HapticFeedbackConstants;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewParent;
 import android.widget.ScrollView;
-import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 
 import chordharp.Chordharp;
+import chordharp.Pads;
 
 /**
  * The chord harp: a chord grid, a strumplate and a rhythm bar on one canvas.
@@ -45,48 +45,32 @@ final class ChordHarpView extends View {
     private static final int[] ROW = {0xffffc857, 0xff5bc0eb, 0xffe36bae}; // major, minor, seventh
     private static final int ZONES = 12;
 
-    private final ExtensionHost host;
     private final float density;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private String[] kinds = new String[0], patterns = new String[0];
     private String[][] chords = new String[0][];
-    private JSONObject state = new JSONObject();
+    private HarpviewWire.Snapshot state;
 
     // Layout, rebuilt on every size change.
     private final RectF grid = new RectF(), plate = new RectF();
     private boolean portrait;
     private final List<Control> controls = new ArrayList<>();
-    private RectF beatsRect, chordRect, patternRect, tempoRect;
+    private final RectF beatsRect = new RectF(), chordRect = new RectF(), patternRect = new RectF(), tempoRect = new RectF();
 
     // Pointers: which pad, zone or control each finger is on.
-    private final SparseArray<int[]> padPointers = new SparseArray<>();
+    private final Pads pads = Chordharp.newPads();
     private final SparseArray<Integer> zonePointers = new SparseArray<>();
     private final SparseArray<Control> controlPointers = new SparseArray<>();
-    private final List<Integer> padOrder = new ArrayList<>();
     private final long[] glow = new long[ZONES];
 
     private Audio audio;
 
-    // The host suspends the component when the activity pauses, but a
-    // pause and resume can happen without the window losing focus or
-    // visibility (a relaunch intent, a dialog over the app). Resuming
-    // starts the sound again.
-    private final Application.ActivityLifecycleCallbacks resumed = new Application.ActivityLifecycleCallbacks() {
-        @Override public void onActivityResumed(Activity activity) {
-            if (activity == host.activity() && isAttachedToWindow() && getWindowVisibility() == VISIBLE) startAudio();
-        }
-        @Override public void onActivityCreated(Activity activity, Bundle state) {}
-        @Override public void onActivityStarted(Activity activity) {}
-        @Override public void onActivityPaused(Activity activity) {}
-        @Override public void onActivityStopped(Activity activity) {}
-        @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
-        @Override public void onActivityDestroyed(Activity activity) {}
-    };
+    private boolean active, disposed;
 
-    ChordHarpView(ExtensionHost host, JSONObject payload) {
+    ChordHarpView(ExtensionHost host, JSONObject payload) throws JSONException {
         super(host.activity());
-        this.host = host;
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         density = getResources().getDisplayMetrics().density;
         text.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
         text.setTextAlign(Paint.Align.CENTER);
@@ -96,33 +80,53 @@ final class ChordHarpView extends View {
     }
 
     /** Reads the grid labels and pattern names Go sent. */
-    void layout(JSONObject payload) {
-        JSONArray k = payload.optJSONArray("kinds"), c = payload.optJSONArray("chords"), p = payload.optJSONArray("patterns");
-        kinds = strings(k);
-        patterns = strings(p);
-        chords = new String[c == null ? 0 : c.length()][];
-        for (int i = 0; i < chords.length; i++) chords[i] = strings(c.optJSONArray(i));
+    void layout(JSONObject payload) throws JSONException {
+        HarpviewWire.Content content = HarpviewWire.Content.fromJSON(payload);
+        kinds = content.getKinds().toArray(new String[0]);
+        patterns = content.getPatterns().toArray(new String[0]);
+        chords = new String[content.getChords().size()][];
+        for (int i = 0; i < chords.length; i++) chords[i] = content.getChords().get(i).toArray(new String[0]);
         refresh();
     }
 
-    private static String[] strings(JSONArray a) {
-        String[] out = new String[a == null ? 0 : a.length()];
-        for (int i = 0; i < out.length; i++) out[i] = a.optString(i);
-        return out;
-    }
-
     private void refresh() {
-        try { state = new JSONObject(Chordharp.state()); } catch (Exception e) { state = new JSONObject(); }
-        JSONArray zones = state.optJSONArray("zones");
-        String chord = state.optString("chord");
-        setContentDescription("Chord harp. " + (state.optBoolean("held") ? chord + " held, " + state.optString("tones") : "No chord held")
-            + ". Rhythm " + (state.optBoolean("playing") ? "playing" : "stopped") + ", " + pattern() + " at " + state.optInt("tempo") + " beats per minute."
-            + (zones != null ? " Strumplate from " + zones.optString(0) + " to " + zones.optString(zones.length() - 1) + "." : ""));
+        try {
+            state = HarpviewWire.Snapshot.fromJSON(new JSONObject(Chordharp.state()));
+        } catch (JSONException e) {
+            throw new IllegalStateException("Invalid chord harp state", e);
+        }
+        List<String> zones = state.getZones();
+        String chord = state.getChord();
+        setContentDescription("Chord harp. " + (state.getHeld() ? chord + " held, " + state.getTones() : "No chord held")
+            + ". Latch " + (state.getLatch() ? "on" : "off") + ". Rhythm " + (state.getPlaying() ? "playing" : "stopped") + ", " + pattern() + " at " + state.getTempo() + " beats per minute."
+            + (!zones.isEmpty() ? " Strumplate from " + zones.get(0) + " to " + zones.get(zones.size() - 1) + "." : ""));
         invalidate();
     }
 
+    private static final int ACTION_BASE = 0x7f0b0100;
+    private static final String[] ACTIONS = {"toggle", "pattern-", "pattern+", "tempo-", "tempo+", "latch"};
+
+    @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(info);
+        String[] names = {state.getPlaying() ? "Stop rhythm" : "Start rhythm",
+            "Previous rhythm", "Next rhythm", "Slower", "Faster", state.getLatch() ? "Release latch" : "Latch chord"};
+        for (int i = 0; i < ACTIONS.length; i++) {
+            info.addAction(new AccessibilityNodeInfo.AccessibilityAction(ACTION_BASE + i, names[i]));
+        }
+    }
+
+    @Override public boolean performAccessibilityAction(int action, Bundle args) {
+        int i = action - ACTION_BASE;
+        if (active && i >= 0 && i < ACTIONS.length) {
+            for (Control c : controls) {
+                if (c.id.equals(ACTIONS[i])) { press(c); return true; }
+            }
+        }
+        return super.performAccessibilityAction(action, args);
+    }
+
     private String pattern() {
-        int i = state.optInt("pattern");
+        int i = (int) state.getPattern();
         return i >= 0 && i < patterns.length ? patterns[i] : "";
     }
 
@@ -155,48 +159,28 @@ final class ChordHarpView extends View {
     // rotation changes it: measure again after the scroller's layout.
     private final OnLayoutChangeListener resize = (v, l, t, r, b, ol, ot, or, ob) -> { if (b - t != ob - ot) post(this::requestLayout); };
 
-    @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-        float pad = dp(10), gap = dp(10);
-        portrait = h > w;
-        controls.clear();
-        float barTop = pad, row = dp(48);
-        boolean twoRows = w < dp(600);
-        float barBottom = barTop + row * (twoRows ? 2 : 1) + (twoRows ? dp(6) : 0);
-        // Row one: transport and pattern.
-        float x = pad, y = barTop;
-        controls.add(new Control("toggle", new RectF(x, y, x + dp(92), y + row)));
-        x += dp(92) + gap;
-        controls.add(new Control("pattern-", new RectF(x, y, x + dp(48), y + row)));
-        x += dp(48);
-        float patternWidth = twoRows ? w - pad - dp(48) - x - gap - dp(64) : dp(124);
-        patternRect = new RectF(x, y, x + patternWidth, y + row);
-        x += patternWidth;
-        controls.add(new Control("pattern+", new RectF(x, y, x + dp(48), y + row)));
-        x += dp(48) + gap;
-        if (twoRows) {
-            beatsRect = new RectF(x, y, w - pad, y + row);
-            x = pad;
-            y += row + dp(6);
-        }
-        // Tempo, latch, and (one row) the beat lights.
-        controls.add(new Control("tempo-", new RectF(x, y, x + dp(48), y + row)));
-        x += dp(48);
-        tempoRect = new RectF(x, y, x + dp(76), y + row);
-        x += dp(76);
-        controls.add(new Control("tempo+", new RectF(x, y, x + dp(48), y + row)));
-        x += dp(48) + gap;
-        controls.add(new Control("latch", new RectF(x, y, x + dp(84), y + row)));
-        x += dp(84) + gap;
-        if (!twoRows) {
-            beatsRect = new RectF(x, y, x + dp(76), y + row);
-            x += dp(76) + gap;
-        }
-        chordRect = new RectF(x, y, w - pad, y + row);
+    private RectF pixels(HarpviewWire.Rect r) {
+        return new RectF(dp((float) r.getX()), dp((float) r.getY()),
+            dp((float) (r.getX() + r.getW())), dp((float) (r.getY() + r.getH())));
+    }
 
-        float top = barBottom + gap, bottom = h - pad;
-        float plateWidth = Math.max(dp(110), (w - 2 * pad) * (portrait ? 0.32f : 0.3f));
-        plate.set(w - pad - plateWidth, top, w - pad, bottom);
-        grid.set(pad, top, plate.left - gap, bottom);
+    @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+        cancelContacts();
+        controls.clear();
+        if (w <= 0 || h <= 0) return;
+        try {
+            HarpviewWire.Deck deck = HarpviewWire.Deck.fromJSON(new JSONObject(Chordharp.arrange(w / density, h / density)));
+            portrait = deck.getTranspose();
+            for (String id : ACTIONS) controls.add(new Control(id, pixels(deck.getControls().get(id))));
+            tempoRect.set(pixels(deck.getTempo()));
+            beatsRect.set(pixels(deck.getBeats()));
+            patternRect.set(pixels(deck.getPattern()));
+            chordRect.set(pixels(deck.getChord()));
+            grid.set(pixels(deck.getGrid()));
+            plate.set(pixels(deck.getPlate()));
+        } catch (JSONException e) {
+            throw new IllegalStateException("Invalid chord harp geometry", e);
+        }
     }
 
     // ---- drawing -------------------------------------------------------
@@ -208,11 +192,11 @@ final class ChordHarpView extends View {
         drawBar(canvas);
         drawGrid(canvas);
         boolean glowing = drawPlate(canvas, now);
-        if (glowing || state.optBoolean("playing")) postInvalidateOnAnimation();
+        if (active && (glowing || state.getPlaying())) postInvalidateOnAnimation();
     }
 
     private void drawBar(Canvas canvas) {
-        boolean playing = state.optBoolean("playing"), latch = state.optBoolean("latch");
+        boolean playing = state.getPlaying(), latch = state.getLatch();
         for (Control c : controls) {
             boolean pressed = controlPointers.indexOfValue(c) >= 0;
             boolean on = c.id.equals("toggle") && playing || c.id.equals("latch") && latch;
@@ -230,15 +214,15 @@ final class ChordHarpView extends View {
             label(canvas, label, c.rect, on ? BODY : INK, c.id.endsWith("-") || c.id.endsWith("+") ? 22 : 15);
         }
         label(canvas, pattern(), patternRect, INK, 15);
-        label(canvas, state.optInt("tempo") + " bpm", tempoRect, INK, 15);
+        label(canvas, state.getTempo() + " bpm", tempoRect, INK, 15);
         drawBeats(canvas);
         text.setTextAlign(Paint.Align.RIGHT);
-        label(canvas, chordReadout(), chordRect, state.optBoolean("held") ? INK : MUTED, 15);
+        label(canvas, chordReadout(), chordRect, state.getHeld() ? INK : MUTED, 15);
         text.setTextAlign(Paint.Align.CENTER);
     }
 
     private void drawBeats(Canvas canvas) {
-        int steps = Math.max(state.optInt("steps"), 1), perBeat = Math.max(state.optInt("perBeat"), 1), beats = steps / perBeat;
+        int steps = Math.max((int) state.getSteps(), 1), perBeat = Math.max((int) state.getPerBeat(), 1), beats = steps / perBeat;
         int step = (int) Chordharp.step(), beat = step < 0 ? -1 : step / perBeat;
         float r = dp(5), spacing = Math.min(dp(16), beatsRect.width() / Math.max(beats, 1));
         float x = beatsRect.centerX() - spacing * (beats - 1) / 2f, y = beatsRect.centerY();
@@ -251,8 +235,8 @@ final class ChordHarpView extends View {
     private void drawGrid(Canvas canvas) {
         int rows = kinds.length, cols = chords.length > 0 ? chords[0].length : 0;
         if (rows == 0 || cols == 0) return;
-        boolean held = state.optBoolean("held");
-        int heldKind = state.optInt("kind"), heldCol = state.optInt("column");
+        boolean held = state.getHeld();
+        int heldKind = (int) state.getKind(), heldCol = (int) state.getColumn();
         for (int k = 0; k < rows; k++) {
             for (int c = 0; c < cols; c++) {
                 RectF r = inset(cell(k, c), dp(3));
@@ -283,8 +267,8 @@ final class ChordHarpView extends View {
     private boolean drawPlate(Canvas canvas, long now) {
         fill.setColor(PANEL);
         canvas.drawRoundRect(plate, dp(14), dp(14), fill);
-        int color = ROW[state.optInt("kind") % ROW.length];
-        JSONArray zones = state.optJSONArray("zones");
+        int color = ROW[(int) state.getKind() % ROW.length];
+        List<String> zones = state.getZones();
         float h = plate.height() / ZONES;
         boolean glowing = false;
         for (int z = 0; z < ZONES; z++) {
@@ -300,11 +284,11 @@ final class ChordHarpView extends View {
                 fill.setColor(z % 3 == 0 ? blend(color, LINE, 0.5f) : LINE);
                 canvas.drawRect(plate.left + dp(12), bottom - dp(1), plate.right - dp(12), bottom, fill);
             }
-            if (zones != null) {
+            if (z < zones.size()) {
                 text.setTextAlign(Paint.Align.LEFT);
                 text.setTextSize(dp(12));
                 text.setColor(lit && age < 0.6f ? INK : MUTED);
-                canvas.drawText(zones.optString(z), plate.left + dp(12), top + h / 2 + dp(4), text);
+                canvas.drawText(zones.get(z), plate.left + dp(12), top + h / 2 + dp(4), text);
                 text.setTextAlign(Paint.Align.CENTER);
             }
         }
@@ -318,13 +302,16 @@ final class ChordHarpView extends View {
         text.setColor(color);
         text.setTextSize(sp * density);
         float x = text.getTextAlign() == Paint.Align.RIGHT ? r.right - dp(4) : r.centerX();
+        float available = r.width() - dp(4);
+        if (available <= 0) return;
+        if (text.measureText(s) > available) text.setTextSize(text.getTextSize() * available / text.measureText(s));
         canvas.drawText(s, x, r.centerY() - (text.descent() + text.ascent()) / 2, text);
     }
 
     /** The held chord, as long as the bar has room for: "C major · C E G" down to "C". */
     private String chordReadout() {
-        String[] choices = state.optBoolean("held")
-            ? new String[]{state.optString("chord") + "  ·  " + state.optString("tones"), state.optString("short") + "  ·  " + state.optString("tones"), state.optString("chord"), state.optString("short")}
+        String[] choices = state.getHeld()
+            ? new String[]{state.getChord() + "  ·  " + state.getTones(), state.getShort() + "  ·  " + state.getTones(), state.getChord(), state.getShort()}
             : new String[]{"Hold a chord, then strum", "Hold a chord", "No chord"};
         text.setTextSize(15 * density);
         for (String s : choices) if (text.measureText(s) <= chordRect.width() - dp(4)) return s;
@@ -350,6 +337,7 @@ final class ChordHarpView extends View {
     // ---- touch ---------------------------------------------------------
 
     @Override public boolean onTouchEvent(MotionEvent e) {
+        if (!active) return false;
         int action = e.getActionMasked(), index = e.getActionIndex();
         switch (action) {
             case MotionEvent.ACTION_DOWN:
@@ -366,10 +354,10 @@ final class ChordHarpView extends View {
                 break;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
-                up(e.getPointerId(index), e.getX(index), e.getY(index), false);
+                up(e.getPointerId(index), e.getX(index), e.getY(index));
                 break;
             case MotionEvent.ACTION_CANCEL:
-                for (int i = 0; i < e.getPointerCount(); i++) up(e.getPointerId(i), -1, -1, true);
+                cancelContacts();
                 break;
             default:
                 return false;
@@ -380,11 +368,7 @@ final class ChordHarpView extends View {
     private void down(int id, float x, float y) {
         int[] pad = padAt(x, y);
         if (pad != null) {
-            boolean latch = state.optBoolean("latch");
-            if (latch && state.optBoolean("held") && state.optInt("kind") == pad[0] && state.optInt("column") == pad[1]) Chordharp.release();
-            else Chordharp.hold(pad[0], pad[1]);
-            padPointers.put(id, pad);
-            padOrder.add(id);
+            pads.press(id, pad[0], pad[1]);
             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             refresh();
             return;
@@ -420,37 +404,23 @@ final class ChordHarpView extends View {
             }
             return;
         }
-        int[] pad = padPointers.get(id);
-        if (pad != null && !state.optBoolean("latch")) {
-            int[] now = padAt(x, y);
-            if (now != null && (now[0] != pad[0] || now[1] != pad[1])) {
-                padPointers.put(id, now);
-                Chordharp.hold(now[0], now[1]);
-                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                refresh();
-            }
+        int[] now = padAt(x, y);
+        if (now != null && pads.slide(id, now[0], now[1])) {
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            refresh();
         }
     }
 
-    private void up(int id, float x, float y, boolean cancel) {
+    private void up(int id, float x, float y) {
         zonePointers.remove(id);
         Control c = controlPointers.get(id);
         if (c != null) {
             controlPointers.remove(id);
             c.cancelRepeat();
-            if (!cancel && !c.repeats() && c.rect.contains(x, y)) press(c);
+            if (!c.repeats() && c.rect.contains(x, y)) press(c);
             invalidate();
         }
-        if (padPointers.get(id) != null) {
-            padPointers.remove(id);
-            padOrder.remove(Integer.valueOf(id));
-            if (!state.optBoolean("latch")) {
-                // Another finger still on a pad takes over; otherwise let go.
-                if (padOrder.isEmpty()) Chordharp.release();
-                else { int[] last = padPointers.get(padOrder.get(padOrder.size() - 1)); Chordharp.hold(last[0], last[1]); }
-            }
-            refresh();
-        }
+        if (pads.lift(id)) refresh();
     }
 
     private void press(Control c) {
@@ -460,11 +430,7 @@ final class ChordHarpView extends View {
             case "pattern+": Chordharp.nextPattern(1); break;
             case "tempo-": Chordharp.nudgeTempo(-2); break;
             case "tempo+": Chordharp.nudgeTempo(2); break;
-            case "latch":
-                boolean on = !state.optBoolean("latch");
-                Chordharp.setLatch(on);
-                if (!on && padOrder.isEmpty()) Chordharp.release();
-                break;
+            case "latch": pads.toggleLatch(); break;
         }
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         refresh();
@@ -496,7 +462,7 @@ final class ChordHarpView extends View {
         final Runnable repeat = new Runnable() { @Override public void run() { press(Control.this); postDelayed(this, 90); } };
         Control(String id, RectF rect) { this.id = id; this.rect = rect; }
         boolean repeats() { return id.startsWith("tempo"); }
-        void scheduleRepeat() { postDelayed(repeat, 450); }
+        void scheduleRepeat() { cancelRepeat(); postDelayed(repeat, 450); }
         void cancelRepeat() { removeCallbacks(repeat); }
     }
 
@@ -506,14 +472,12 @@ final class ChordHarpView extends View {
         super.onAttachedToWindow();
         ScrollView scroll = scroller();
         if (scroll != null) scroll.addOnLayoutChangeListener(resize);
-        host.activity().getApplication().registerActivityLifecycleCallbacks(resumed);
         if (getWindowVisibility() == VISIBLE) startAudio();
     }
 
     @Override protected void onDetachedFromWindow() {
         ScrollView scroll = scroller();
         if (scroll != null) scroll.removeOnLayoutChangeListener(resize);
-        host.activity().getApplication().unregisterActivityLifecycleCallbacks(resumed);
         pauseAudio();
         super.onDetachedFromWindow();
     }
@@ -529,8 +493,25 @@ final class ChordHarpView extends View {
         if (focused && isAttachedToWindow() && getWindowVisibility() == VISIBLE) startAudio();
     }
 
-    void startAudio() {
-        if (audio != null) return;
+    void resume() {
+        if (disposed) return;
+        active = true;
+        startAudio();
+        refresh();
+    }
+
+    void suspend() {
+        active = false;
+        pauseAudio();
+    }
+
+    void dispose() {
+        disposed = true;
+        suspend();
+    }
+
+    private void startAudio() {
+        if (!active || !isAttachedToWindow() || getWindowVisibility() != VISIBLE || audio != null) return;
         try {
             audio = new Audio(getContext());
             audio.start();
@@ -540,11 +521,19 @@ final class ChordHarpView extends View {
         }
     }
 
-    void pauseAudio() {
+    private void cancelContacts() {
+        for (int i = 0; i < controlPointers.size(); i++) controlPointers.valueAt(i).cancelRepeat();
+        controlPointers.clear();
+        zonePointers.clear();
+        pads.cancel();
+        refresh();
+    }
+
+    private void pauseAudio() {
+        cancelContacts();
         if (audio == null) return;
         audio.finish();
         audio = null;
-        for (int i = 0; i < controlPointers.size(); i++) controlPointers.valueAt(i).cancelRepeat();
     }
 
     /**

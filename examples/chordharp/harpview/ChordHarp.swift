@@ -14,7 +14,7 @@ enum ChordHarpComponent: MobileComponentExtensionFactory {
     static func capabilities() -> [String: String] { [name: "available"] }
 
     static func make(payload: String, compact: Bool, emit: @escaping (String) -> Void) throws -> MobileComponentExtensionView {
-        ChordHarpInstrument(view: ChordHarpView(layout: try ChordHarpLayout.decode(payload)))
+        try ChordHarpInstrument(view: ChordHarpView(layout: ChordHarpLayout.decode(payload)))
     }
 }
 
@@ -32,13 +32,11 @@ final class ChordHarpInstrument: MobileComponentExtensionView {
 }
 
 /// The grid labels and rhythm names Go sends.
-struct ChordHarpLayout: Decodable {
-    var kinds: [String]
-    var chords: [[String]]
-    var patterns: [String]
+typealias ChordHarpLayout = HarpviewWire.Content
 
+extension HarpviewWire.Content {
     static func decode(_ payload: String) throws -> ChordHarpLayout {
-        let layout = try JSONDecoder().decode(ChordHarpLayout.self, from: Data(payload.utf8))
+        let layout = try HarpviewWire.decode(Self.self, from: payload)
         guard !layout.kinds.isEmpty, layout.chords.count == layout.kinds.count,
               let columns = layout.chords.first?.count, columns > 0,
               layout.chords.allSatisfy({ $0.count == columns }) else {
@@ -48,16 +46,8 @@ struct ChordHarpLayout: Decodable {
     }
 }
 
-/// What the view draws, from the bound package's State.
-private struct HarpState: Decodable {
-    var held = false, kind = 0, column = 0, latch = false
-    var chord = "", short = "", tones = ""
-    var zones: [String]? = nil
-    var playing = false, pattern = 0, tempo = 0, steps = 0, perBeat = 0
-
-    static func read() -> HarpState {
-        (try? JSONDecoder().decode(HarpState.self, from: Data(ChordharpState().utf8))) ?? HarpState()
-    }
+private extension HarpviewWire.Rect {
+    var frame: CGRect { CGRect(x: x, y: y, width: w, height: h) }
 }
 
 final class ChordHarpView: UIView {
@@ -67,7 +57,7 @@ final class ChordHarpView: UIView {
     private static let zones = 12
 
     private var layout: ChordHarpLayout
-    private var state = HarpState()
+    private var state: HarpviewWire.Snapshot
 
     // Layout, rebuilt on every size change.
     private var laidOut = CGSize.zero
@@ -78,8 +68,7 @@ final class ChordHarpView: UIView {
 
     // Touches: which pad, zone or control each finger is on.
     private typealias Finger = ObjectIdentifier
-    private var padFingers: [Finger: Pad] = [:]
-    private var padOrder: [Finger] = []
+    private let pads = ChordharpNewPads()!
     private var zoneFingers: [Finger: Int] = [:]
     private var controlFingers: [Finger: String] = [:]
     private var repeatTimers: [Finger: Timer] = [:]
@@ -101,7 +90,8 @@ final class ChordHarpView: UIView {
     private var observers: [NSObjectProtocol] = []
     private var disposed = false
 
-    init(layout: ChordHarpLayout) {
+    init(layout: ChordHarpLayout) throws {
+        state = try HarpviewWire.decode(HarpviewWire.Snapshot.self, from: ChordharpState())
         self.layout = layout
         super.init(frame: .zero)
         isOpaque = false
@@ -143,8 +133,6 @@ final class ChordHarpView: UIView {
     /// Takes new grid labels and pattern names from Go.
     func apply(_ next: ChordHarpLayout) {
         layout = next
-        laidOut = .zero
-        setNeedsLayout()
         refresh()
     }
 
@@ -152,16 +140,17 @@ final class ChordHarpView: UIView {
     func dispose() {
         disposed = true
         pauseAudio()
-        cancelRepeats()
-        displayLink?.invalidate()
-        displayLink = nil
         releaseScroll()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
     }
 
     private func refresh() {
-        state = HarpState.read()
+        guard let snapshot = try? HarpviewWire.decode(HarpviewWire.Snapshot.self, from: ChordharpState()) else {
+            assertionFailure("Invalid chord harp state")
+            return
+        }
+        state = snapshot
         readout = chordReadout()
         voiceOver.update(state, pattern: pattern())
         setNeedsDisplay()
@@ -178,9 +167,6 @@ final class ChordHarpView: UIView {
         if window == nil {
             releaseScroll()
             pauseAudio()
-            cancelRepeats()
-            displayLink?.invalidate()
-            displayLink = nil
         } else if !disposed {
             holdScroll()
             startAudioIfShown()
@@ -233,47 +219,21 @@ final class ChordHarpView: UIView {
 
     private func arrange(_ size: CGSize) {
         laidOut = size
-        let w = size.width, h = size.height
-        let pad: CGFloat = 10, gap: CGFloat = 10, row: CGFloat = 48
-        portrait = h > w
-        controls.removeAll()
-        let twoRows = w < 600
-        let barBottom = pad + row * (twoRows ? 2 : 1) + (twoRows ? 6 : 0)
-        // Row one: transport and pattern.
-        var x = pad, y = pad
-        controls.append(Control(id: "toggle", rect: CGRect(x: x, y: y, width: 92, height: row)))
-        x += 92 + gap
-        controls.append(Control(id: "pattern-", rect: CGRect(x: x, y: y, width: 48, height: row)))
-        x += 48
-        let patternWidth = twoRows ? w - pad - 48 - x - gap - 64 : 124
-        patternRect = CGRect(x: x, y: y, width: patternWidth, height: row)
-        x += patternWidth
-        controls.append(Control(id: "pattern+", rect: CGRect(x: x, y: y, width: 48, height: row)))
-        x += 48 + gap
-        if twoRows {
-            beatsRect = CGRect(x: x, y: y, width: w - pad - x, height: row)
-            x = pad
-            y += row + 6
+        cancelContacts()
+        guard size.width > 0, size.height > 0 else { return }
+        guard let deck = try? HarpviewWire.decode(HarpviewWire.Deck.self,
+            from: ChordharpArrange(Double(size.width), Double(size.height))) else {
+            assertionFailure("Invalid chord harp geometry")
+            return
         }
-        // Tempo, latch, and (one row) the beat lights.
-        controls.append(Control(id: "tempo-", rect: CGRect(x: x, y: y, width: 48, height: row)))
-        x += 48
-        tempoRect = CGRect(x: x, y: y, width: 76, height: row)
-        x += 76
-        controls.append(Control(id: "tempo+", rect: CGRect(x: x, y: y, width: 48, height: row)))
-        x += 48 + gap
-        controls.append(Control(id: "latch", rect: CGRect(x: x, y: y, width: 84, height: row)))
-        x += 84 + gap
-        if !twoRows {
-            beatsRect = CGRect(x: x, y: y, width: 76, height: row)
-            x += 76 + gap
-        }
-        chordRect = CGRect(x: x, y: y, width: max(0, w - pad - x), height: row)
-
-        let top = barBottom + gap, bottom = h - pad
-        let plateWidth = max(110, (w - 2 * pad) * (portrait ? 0.32 : 0.3))
-        plate = CGRect(x: w - pad - plateWidth, y: top, width: plateWidth, height: max(0, bottom - top))
-        grid = CGRect(x: pad, y: top, width: max(0, plate.minX - gap - pad), height: max(0, bottom - top))
+        portrait = deck.transpose
+        controls = deck.controls.map { Control(id: $0.key, rect: $0.value.frame) }
+        patternRect = deck.pattern.frame
+        tempoRect = deck.tempo.frame
+        beatsRect = deck.beats.frame
+        chordRect = deck.chord.frame
+        grid = deck.grid.frame
+        plate = deck.plate.frame
         readout = chordReadout()
         voiceOver.place(controls: Dictionary(uniqueKeysWithValues: controls.map { ($0.id, $0.rect) }),
                         pattern: patternRect, tempo: tempoRect, readout: chordRect, surface: grid.union(plate))
@@ -381,10 +341,10 @@ final class ChordHarpView: UIView {
                 (z % 3 == 0 ? blend(color, Self.line, 0.5) : Self.line).setFill()
                 UIRectFill(CGRect(x: plate.minX + 12, y: bottom - 1, width: max(0, plate.width - 24), height: 1))
             }
-            if let zones = state.zones, zones.indices.contains(z) {
+            if state.zones.indices.contains(z) {
                 let attributes = Self.attributes(12, lit && age < 0.6 ? Self.ink : Self.muted)
-                let size = (zones[z] as NSString).size(withAttributes: attributes)
-                (zones[z] as NSString).draw(at: CGPoint(x: plate.minX + 12, y: top + (h - size.height) / 2), withAttributes: attributes)
+                let size = (state.zones[z] as NSString).size(withAttributes: attributes)
+                (state.zones[z] as NSString).draw(at: CGPoint(x: plate.minX + 12, y: top + (h - size.height) / 2), withAttributes: attributes)
             }
         }
         draw("strum \u{2195}\u{FE0E}", in: CGRect(x: plate.midX + 14 - 40, y: plate.minY + 2, width: 80, height: 16), color: Self.muted, size: 11)
@@ -430,7 +390,7 @@ final class ChordHarpView: UIView {
     /// moved. The frame after a glow ends clears it, and that draw stops
     /// the link unless the rhythm is running.
     private func animate(_ on: Bool) {
-        if on && displayLink == nil && window != nil && !disposed {
+        if on && displayLink == nil && window != nil && !disposed && audio != nil {
             let link = CADisplayLink(target: DisplayTarget(self), selector: #selector(DisplayTarget.tick))
             link.add(to: .main, forMode: .common)
             displayLink = link
@@ -466,10 +426,7 @@ final class ChordHarpView: UIView {
 
     private func down(_ finger: Finger, _ point: CGPoint) {
         if let pad = padAt(point) {
-            if state.latch && state.held && state.kind == pad.kind && state.column == pad.column { ChordharpRelease() }
-            else { ChordharpHold(pad.kind, pad.column) }
-            padFingers[finger] = pad
-            padOrder.append(finger)
+            pads.press(Int(bitPattern: finger), kind: pad.kind, column: pad.column)
             tap()
             refresh()
             return
@@ -504,9 +461,7 @@ final class ChordHarpView: UIView {
             }
             return
         }
-        if let pad = padFingers[finger], !state.latch, let now = padAt(point), now != pad {
-            padFingers[finger] = now
-            ChordharpHold(now.kind, now.column)
+        if let pad = padAt(point), pads.slide(Int(bitPattern: finger), kind: pad.kind, column: pad.column) {
             tap()
             refresh()
         }
@@ -519,15 +474,7 @@ final class ChordHarpView: UIView {
             if !cancel, let point, let c = controls.first(where: { $0.id == id }), !c.repeats, c.rect.contains(point) { press(id) }
             setNeedsDisplay()
         }
-        if padFingers.removeValue(forKey: finger) != nil {
-            padOrder.removeAll { $0 == finger }
-            if !state.latch {
-                // Another finger still on a pad takes over; otherwise let go.
-                if let last = padOrder.last, let pad = padFingers[last] { ChordharpHold(pad.kind, pad.column) }
-                else { ChordharpRelease() }
-            }
-            refresh()
-        }
+        if pads.lift(Int(bitPattern: finger)) { refresh() }
     }
 
     private func press(_ id: String) {
@@ -537,10 +484,7 @@ final class ChordHarpView: UIView {
         case "pattern+": ChordharpNextPattern(1)
         case "tempo-": ChordharpNudgeTempo(-2)
         case "tempo+": ChordharpNudgeTempo(2)
-        case "latch":
-            let on = !state.latch
-            ChordharpSetLatch(on)
-            if !on && padOrder.isEmpty { ChordharpRelease() }
+        case "latch": pads.toggleLatch()
         default: return
         }
         tap()
@@ -600,13 +544,24 @@ final class ChordHarpView: UIView {
         do {
             try next.start()
             audio = next
+            refresh()
         } catch {
             next.stop()
             NSLog("gofastr-native: chord harp audio did not start: %@", error.localizedDescription)
         }
     }
 
+    private func cancelContacts() {
+        cancelRepeats()
+        zoneFingers.removeAll()
+        controlFingers.removeAll()
+        pads.cancel()
+        refresh()
+    }
+
     private func pauseAudio() {
+        cancelContacts()
+        animate(false)
         audio?.stop()
         audio = nil
     }
@@ -662,14 +617,14 @@ final class ChordHarpAccessibility {
         all = [toggle, rhythm, tempo, latch, readout, surface]
     }
 
-    fileprivate func update(_ state: HarpState, pattern: String) {
+    fileprivate func update(_ state: HarpviewWire.Snapshot, pattern: String) {
         toggle.accessibilityLabel = state.playing ? "Stop rhythm" : "Start rhythm"
         rhythm.accessibilityValue = pattern
         tempo.accessibilityValue = "\(state.tempo) beats per minute"
         latch.accessibilityTraits = state.latch ? [.button, .selected] : .button
         readout.accessibilityLabel = state.held ? "\(state.chord) held, \(state.tones)" : "No chord held"
         var label = "Chord pads and strumplate"
-        if let zones = state.zones, let low = zones.first, let high = zones.last { label += ", strumplate from \(low) to \(high)" }
+        if let low = state.zones.first, let high = state.zones.last { label += ", strumplate from \(low) to \(high)" }
         surface.accessibilityLabel = label
     }
 

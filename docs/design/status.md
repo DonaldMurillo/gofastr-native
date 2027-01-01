@@ -100,6 +100,12 @@
   accept them. The regression test covers an offer arriving before the
   open callback. Browser tests now report ICE candidate counts on failure.
 
+- [Chord Harp](../../examples/chordharp/README.md#phone) mounts the instrument
+  in a declarative screen with local playing tips. Android and UIKit share
+  generated bindings, adaptive control geometry and multi-touch chord handling.
+  Android exposes rhythm, tempo and latch actions to TalkBack. Physical device
+  playback and screen reader checks for this revision are **NOT RUN**.
+
 - UIKit and Android can [replace a finished form](../mobile-runtime.md#leaving-a-completed-form)
   and load an action destination once. UIKit shows progress during slow
   actions without changing the title. Long grouped labels wrap beside switches.

@@ -51,6 +51,7 @@ jobs:
       cli: ${{ steps.list.outputs.cli }}
       extensions: ${{ steps.list.outputs.extensions }}
       simtest: ${{ steps.list.outputs.simtest }}
+      chordharp: ${{ steps.list.outputs.chordharp }}
       macos_desktop: ${{ steps.list.outputs.macos_desktop }}
       macos_uikit: ${{ steps.list.outputs.macos_uikit }}
       macos_canvas: ${{ steps.list.outputs.macos_canvas }}
@@ -90,6 +91,7 @@ jobs:
               echo "cli=true"
               echo "extensions=true"
               echo "simtest=true"
+              echo "chordharp=true"
               echo "macos_desktop=true"
               echo "macos_uikit=true"
               echo "macos_canvas=true"
@@ -111,6 +113,11 @@ jobs:
             printf '%s\n' "$all_pkgs" | grep -Eq -- "$1" && echo "true" || echo "false"
           }
 
+          # The instrument lives in a nested module outside the root package graph.
+          chordharp=false
+          if [[ -n "$(git diff --name-only "$GOFASTR_AFFECTED_BASE" HEAD -- examples/chordharp)" ]]; then
+            chordharp=true
+          fi
           cli=$(has_match 'gofastr-native/cmd/gofastr-native$')
           extensions=$(has_match 'gofastr-native/extension(/|$)')
           simtest=$(has_match 'gofastr-native/internal/simtest$')
@@ -123,6 +130,7 @@ jobs:
           {
             echo "all=false"
             echo "cli=$cli"
+            echo "chordharp=$chordharp"
             echo "extensions=$extensions"
             echo "simtest=$simtest"
             echo "macos_desktop=$macos_desktop"
@@ -132,6 +140,39 @@ jobs:
             echo "macos_extensions=$macos_extensions"
           } >> "$GITHUB_OUTPUT"
           echo "affected: $(printf '%s\n' "$all_pkgs" | grep -c . || true) pkg(s) (cli=$cli ext=$extensions simtest=$simtest mac_desktop=$macos_desktop mac_uikit=$macos_uikit mac_canvas=$macos_canvas mac_blockeditor=$macos_blockeditor mac_ext=$macos_extensions)"
+
+  chordharp:
+    name: Chord Harp · ${{ matrix.platform }}
+    needs: scope
+    if: needs.scope.outputs.chordharp == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ios-sim
+            os: macos-latest
+          - platform: android-emu
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: examples/chordharp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: examples/chordharp/go.mod
+          cache-dependency-path: examples/chordharp/go.sum
+      - name: Prepare Kotlin for the Android adapter
+        if: matrix.platform == 'android-emu'
+        run: go tool gofastr-native kotlin-toolchain
+      - name: Compile the instrument with the generated Go bindings
+        run: |
+          go tool gofastr-native build --platform "${{ matrix.platform }}" --renderer native \
+            --pkg ./chordharp --name "Chord Harp" --id dev.gofastr.chordharp
 
   lint:
     name: lint · vet · submodules

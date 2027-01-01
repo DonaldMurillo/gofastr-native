@@ -69,8 +69,11 @@ with nothing playing, and checks that it pulls samples at 44.1 kHz.
 
 ## Phone
 
-The phone app is a native view, an Android `View` or a UIKit `UIView`,
-that calls the same engine directly.
+The phone app mounts an Android `View` or UIKit `UIView` in a
+`nativeui.View` slot. The instrument calls the same engine directly.
+Tap the guide above it to cycle through playing tips. The guide uses
+local state and a short pulse animation. On windows under 520 logical
+points tall, the guide gives its space back to the instrument.
 
 ```sh
 cd examples/chordharp
@@ -83,7 +86,9 @@ GOWORK=off go tool gofastr-native run \
 ```
 
 The module lists the CLI as a `tool`, so `go tool gofastr-native` builds it
-from this checkout.
+from this checkout. The Android adapter uses generated Kotlin types.
+Run `GOWORK=off go tool gofastr-native kotlin-toolchain` once to cache
+the pinned compiler before an offline build.
 
 On an iPhone, with a development profile that lists the phone (see
 [release builds](../../docs/release.md#iphone---platform-ios-device)):
@@ -104,10 +109,11 @@ phone.
 ### Playing on a phone
 
 - The grid has 27 chords: major, minor and seventh, rooted from E flat to B
-  in fifths. In portrait the chord kinds are columns. In landscape they are
-  rows.
+  in fifths. The nine roots run along the longer axis of the available grid.
+  The rhythm bar wraps onto two lines on narrower screens.
 - A chord sounds while a finger is on its pad. Sliding to another pad
-  changes the chord, and when two fingers are down the later one wins.
+  changes the chord. The last finger to press or slide wins. Lift it to
+  return to the previous finger’s chord.
   With Latch on, a tap holds the chord until its pad is tapped again.
 - The strumplate on the right has 12 zones that play the held chord's
   tones up from G3, low at the bottom. A swipe plucks every zone it
@@ -124,14 +130,18 @@ phone.
 |---|---|
 | `harp/` | The music and the synthesizer: chord spelling, the strumplate's notes, the accompaniment patterns, and an engine that renders mono samples. Both apps use it. |
 | `cmd/chordharp/` | The terminal app and its sound output for macOS, Windows and other systems. |
-| `chordharp/` | The gomobile bind package. `Start`, `Stop`, `Root`, `Render`, `Dispatch` and `Command` serve the one `nativeui` screen. The instrument view calls `Open`, `Fill`, `Hold`, `Release`, `Pluck`, `Toggle`, `NextPattern`, `NudgeTempo`, `SetLatch`, `Step` and `State`. |
-| `harpview/` | The `dev.gofastr.chordharp/v1` rendering component. Go sends the grid labels and pattern names. `ChordHarpView.java` and `ChordHarp.swift` each draw the instrument, track each finger, and run the audio output. |
-| `screens/` | The screen: a title and the component. |
+| `chordharp/` | The gomobile package serves the screen and exposes the audio engine. Each mounted view owns a `Pads` instance for tracking fingers. |
+| `harpview/` | The typed `dev.gofastr.chordharp/v1` component. Go calculates the control rectangles once per resize. The Android and UIKit views draw, hit-test, give haptic feedback and drive audio. |
+| `screens/` | A declarative view tree with the playing guide and instrument slot. |
 
 Touches never wait on a screen render. The view calls the bound Go
 functions on the UI thread, and audio is pulled from `Fill` on a thread
-of its own. The chord, latch and rhythm live in Go, so a rebuilt view
-comes back where the old one left off.
+of its own. Resizing or suspending cancels momentary touches and tempo
+repeats. A latched chord and the rhythm survive an audio restart.
+
+TalkBack offers actions for rhythm playback, pattern selection, tempo
+and latch. The instrument description includes the current chord,
+latch, rhythm, tempo and strumplate range.
 
 On Android a separate thread at urgent-audio priority
 pulls 16-bit mono PCM from `Fill` into an `AudioTrack` at the device's
@@ -174,13 +184,22 @@ cd examples/chordharp
 GOWORK=off go test -race ./...
 ```
 
-The terminal tests drive the engine and the screen through a real view
-tree. The Go tests for the Android side cover the bind surface (silence
-before `Open`, a pluck that sounds, range checks, tempo limits, pattern
-wrapping, state kept across `Open`), the component's payload checks and
-the screen.
+The tests exercise the terminal view tree, local guide actions and
+accessibility metadata, grid and bar geometry, multi-finger handoff,
+latch, cancellation, concurrent playback and audio restarts. They also
+check the extension contract and compare the generated Swift and Kotlin
+files with the Go types. After changing `Content`, `Deck` or `Snapshot`,
+run `GOWORK=off go generate ./harpview` from this module.
 
-The Java and Swift views have no automated tests. The Java view was
+CI builds the app for Android and the iOS simulator when this module
+changes. Hardware audio, haptics, simultaneous touches and screen reader
+interaction with this revision are **NOT RUN**.
+
+### Earlier device checks
+
+These results predate the shared layout and touch handling.
+
+The Java view was
 checked on an API 35 emulator
 in portrait and landscape: latch, chord holding, strum glow, the rhythm and
 its beat lights, and sound carrying on across a pause and resume. Emulator

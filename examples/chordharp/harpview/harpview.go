@@ -7,7 +7,6 @@ package harpview
 
 import (
 	"embed"
-	"encoding/json"
 	"errors"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
@@ -28,8 +27,28 @@ type Content struct {
 	Patterns []string   `json:"patterns"` // rhythm names in menu order
 }
 
-//go:embed gofastr-native.extension.json *.java ChordHarp.swift harp.js
+// Snapshot carries the live chord, notes and rhythm to both native views.
+type Snapshot struct {
+	Held    bool     `json:"held"`
+	Kind    int      `json:"kind"`
+	Column  int      `json:"column"`
+	Latch   bool     `json:"latch"`
+	Chord   string   `json:"chord"`
+	Short   string   `json:"short"`
+	Tones   string   `json:"tones"`
+	Zones   []string `json:"zones"`
+	Playing bool     `json:"playing"`
+	Pattern int      `json:"pattern"`
+	Tempo   int      `json:"tempo"`
+	Steps   int      `json:"steps"`
+	PerBeat int      `json:"perBeat"`
+}
+
+//go:generate go tool gofastr-native extension gen --pkg . --types Content,Deck,Snapshot --lang swift,kotlin
+//go:embed gofastr-native.extension.json *.java *.kt *.swift harp.js
 var assets embed.FS
+
+var instrument = extension.MustTypedComponent[Content](assets)
 
 func init() { webassets.Register(Definition()) }
 
@@ -52,22 +71,17 @@ func Layout() Content {
 
 // Block returns the instrument as a keyed component.
 func Block(id string) (extension.Component, error) {
-	payload, err := json.Marshal(Layout())
-	if err != nil {
-		return extension.Component{}, err
+	if !behavior.SafeToken(id) {
+		return extension.Component{}, errors.New("harpview: invalid component identity")
 	}
-	component := extension.Component{ID: id, Name: Name, Payload: string(payload)}
-	if err := validate(component); err != nil {
-		return extension.Component{}, err
-	}
-	return component, nil
+	return instrument.Component(id, Layout(), nil)
 }
 
 // Definition registers the component's sources and payload check.
 func Definition() extension.Definition {
-	content, _ := assets.ReadFile(extension.ManifestName)
-	manifest, _ := extension.ParseManifest(content)
-	return extension.Definition{Manifest: manifest, Assets: assets, ValidateComponent: validate}
+	d := instrument.Definition()
+	d.ValidateComponent = validate
+	return d
 }
 
 func validate(component extension.Component) error {
@@ -77,10 +91,12 @@ func validate(component extension.Component) error {
 	if len(component.Destinations) != 0 {
 		return errors.New("harpview: the instrument does not navigate")
 	}
-	var c Content
-	if err := extension.DecodeComponent(component.Payload, &c); err != nil {
-		return err
-	}
+	_, err := instrument.DecodeProps(component)
+	return err
+}
+
+// Validate checks the shape used by the two native drawing adapters.
+func (c Content) Validate() error {
 	if len(c.Kinds) != int(harp.Kinds) || len(c.Chords) != int(harp.Kinds) || len(c.Patterns) == 0 || len(c.Patterns) > 16 {
 		return errors.New("harpview: expected three chord rows and 1 to 16 patterns")
 	}
