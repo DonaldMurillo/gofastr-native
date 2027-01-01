@@ -853,6 +853,7 @@ class NotificationActionActivityChecks {
         @Override public String toString(){encoded.add(new HashMap<>(values)); return String.valueOf(encoded.size()-1);}
     }
     static class JSON { static JSONObject copy(JSONObject v){return new JSONObject(v.toString());} static JSONArray array(JSONObject o,String k){JSONArray a=o==null?null:o.optJSONArray(k); return a==null?new JSONArray():a;} static JSONObject object(Object... p){JSONObject o=new JSONObject(); for(int i=0;i<p.length;i+=2)o.put((String)p[i],p[i+1]); return o;} }
+    static class QuickActions { static final String OPEN_ACTION="dev.gofastr.nativeui.OPEN_QUICK_ACTION"; static String actionRoute(Context c, Intent i){return "";} }
     static class WebLinks { static String route(String u, List<String> h){return "";} }
     static class HomeWidget { static final String ACTION_ID_EXTRA="gofastr.widget.actionId", OPEN_ACTION="dev.gofastr.nativeui.OPEN_WIDGET_ACTION"; static String actionRoute(Activity h, Intent i){throw new AssertionError("widget");} }
     static final class ReminderReceiver`+receiverBody+`
@@ -1037,6 +1038,7 @@ class NfcHelloAdvertisementChecks {
     static class Browser { static boolean available(Object h){return false;} }
     static class StatusBar { static final String CAPABILITY="status-bar/v1"; static List<String> operations(){return List.of("light-icons","dark-icons","reset");} }
     static class StoreReview { static final String CAPABILITY="store-review/v1"; static boolean available(Object h){return false;} static List<String> operations(){return List.of("request");} }
+    static class QuickActions { static final String CAPABILITY="quick-actions/v1"; static boolean available(Object h){return true;} }
     static class Speech { static boolean canSpeak(Object h){return false;} static boolean hasLocalRecognizer(Object h){return false;} }
     static class OAuthLogin { static final String CAPABILITY="oauth-web-login/v1", OPERATION="login"; }
     static class ScreenOrientation { static final String CAPABILITY="screen-orientation/v1"; static List<String> operations(){return List.of("portrait","landscape","reset");} }

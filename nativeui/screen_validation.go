@@ -1,6 +1,8 @@
 package nativeui
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -114,6 +116,48 @@ func validateLiveActivity(la *LiveActivity) error {
 	if la.AlertRevision != "" && !uitext.Token(la.AlertRevision, 64) {
 		return errors.New("nativeui: invalid liveActivity alertRevision")
 	}
+	if err := validateLiveActivityActions(la.Actions); err != nil {
+		return err
+	}
+	return validateLiveActivitySize(la)
+}
+
+const maxLiveActivityPayloadBytes = 3072
+
+func validateLiveActivitySize(la *LiveActivity) error {
+	encoded, err := json.Marshal(la)
+	if err != nil {
+		return errors.New("nativeui: liveActivity could not be encoded")
+	}
+	if len(encoded)+bytes.Count(encoded, []byte("/")) > maxLiveActivityPayloadBytes {
+		return errors.New("nativeui: liveActivity payload exceeds 4 KB ActivityKit budget")
+	}
+	return nil
+}
+
+func validateLiveActivityActions(actions []LiveActivityAction) error {
+	if len(actions) > 2 {
+		return errors.New("nativeui: liveActivity allows at most 2 actions")
+	}
+	seenActions := map[string]bool{}
+	for _, action := range actions {
+		if !uitext.Token(action.ID, 64) || seenActions[action.ID] {
+			return errors.New("nativeui: invalid or duplicate liveActivity action id")
+		}
+		if strings.TrimSpace(action.Label) == "" || !uitext.Plain(action.Label, 32) {
+			return errors.New("nativeui: invalid liveActivity action label")
+		}
+		if action.Icon != "" && !validLiveActivityIcon(action.Icon) {
+			return fmt.Errorf("nativeui: invalid liveActivity action icon %q", action.Icon)
+		}
+		if !uitext.LocalRoute(action.Route) {
+			return errors.New("nativeui: invalid liveActivity action route")
+		}
+		if action.Style != "" && action.Style != "primary" && action.Style != "destructive" {
+			return errors.New("nativeui: invalid liveActivity action style")
+		}
+		seenActions[action.ID] = true
+	}
 	return nil
 }
 
@@ -134,7 +178,7 @@ func validateLiveActivityTokens(la *LiveActivity) error {
 
 func validLiveActivityIcon(icon string) bool {
 	switch icon {
-	case "app", "bars", "message", "chat", "bell", "check", "call", "sparkle", "clock", "person", "dot":
+	case "add", "app", "bars", "bell", "call", "chat", "check", "clock", "dot", "message", "pause", "person", "play", "sparkle", "stop":
 		return true
 	default:
 		return false

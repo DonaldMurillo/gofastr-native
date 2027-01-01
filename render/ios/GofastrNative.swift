@@ -529,6 +529,15 @@ extension MobileResponse {
         return screen
     }
 
+    /// Reports whether `encoded` is a valid version-1 response whose work
+    /// completed headlessly without requesting unhandled UI or device effects.
+    static func acceptsBackgroundDispatch(_ encoded: String) -> Bool {
+        guard let response = try? JSONDecoder().decode(Self.self, from: Data(encoded.utf8)),
+              response.version == 1 else { return false }
+        return response.service == nil && response.presentation == nil && response.files == nil
+            && response.share == nil && response.navigation == nil && response.composerInsert == nil
+    }
+
     /// The failure reported when a versioned-only foreground task reaches a
     /// backend without the mobile command protocol.
     func unsupportedFailure(legacy: Bool) -> MobileFailure? {
@@ -966,7 +975,7 @@ public final class GofastrNativeRenderer {
     private var restoringTabs: MobileTabController?
     private var startQueued = false
     // Written and read only on host.queue, after the queued start.
-    private final class StartOutcome { var error: Error? }
+    private final class StartOutcome { var error: Error?; var stopped = false }
     private let startOutcome = StartOutcome()
     private var starting = true
     private var stopped = false
@@ -1199,6 +1208,87 @@ public final class GofastrNativeRenderer {
         return true
     }
 
+    @discardableResult
+    public func openQuickAction(_ shortcutItem: UIApplicationShortcutItem) -> Bool {
+        guard let route = MobileQuickActionsStore.route(for: shortcutItem) else { return false }
+        return openAppIntentRoute(route)
+    }
+
+    @discardableResult
+    public func openSpotlightActivity(_ userActivity: NSUserActivity) -> Bool {
+        #if canImport(CoreSpotlight) && os(iOS)
+        let group = Bundle.main.object(forInfoDictionaryKey: "GofastrAppGroup") as? String ?? ""
+        guard let route = MobileSpotlightStore.route(for: userActivity, appGroup: group) else { return false }
+        return openAppIntentRoute(route)
+        #else
+        return false
+        #endif
+    }
+
+    private struct MobileIntentResolution: Decodable {
+        let mode: String
+        let route: String
+        let action: String?
+        let values: [String: String]?
+        let dialog: String?
+    }
+
+    func openResolvedAppIntent(_ resolvedJSON: String) -> String? {
+        guard let resolved = try? JSONDecoder().decode(MobileIntentResolution.self, from: Data(resolvedJSON.utf8)),
+              openAppIntentRoute(resolved.route) else { return nil }
+        return resolved.dialog ?? ""
+    }
+
+    @MainActor
+    func performResolvedBackgroundAppIntent(_ resolvedJSON: String) async -> String? {
+        guard let resolved = try? JSONDecoder().decode(MobileIntentResolution.self, from: Data(resolvedJSON.utf8)),
+              let action = resolved.action, !action.isEmpty else { return nil }
+        let ok = await withCheckedContinuation { continuation in
+            runBackgroundAppIntent(route: resolved.route, action: action, values: resolved.values ?? [:]) { succeeded in
+                continuation.resume(returning: succeeded)
+            }
+        }
+        return ok ? (resolved.dialog ?? "") : nil
+    }
+
+    /// Runs a declared background App Intent action headlessly against the Go
+    /// backend once started, serialized on the host's startup/legacy queue.
+    func runBackgroundAppIntent(route: String, action: String, values: [String: String], completion: @escaping (Bool) -> Void) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.runBackgroundAppIntent(route: route, action: action, values: values, completion: completion) }
+            return
+        }
+        guard let route = MobileLocalRoute.validate(route), !action.isEmpty, !stopped else {
+            completion(false)
+            return
+        }
+        let encodedValues: String
+        do {
+            let data = try JSONEncoder().encode(values)
+            encodedValues = String(decoding: data, as: UTF8.self)
+        } catch {
+            completion(false)
+            return
+        }
+        start()
+        let host = self.host
+        let outcome = startOutcome
+        host.queue.async { [weak self] in
+            let ok: Bool
+            if self == nil || outcome.error != nil || outcome.stopped {
+                ok = false
+            } else {
+                do {
+                    let encoded = try host.backend.dispatch(route, action, encodedValues)
+                    ok = MobileResponse.acceptsBackgroundDispatch(encoded)
+                } catch {
+                    ok = false
+                }
+            }
+            DispatchQueue.main.async { completion(ok) }
+        }
+    }
+
     private func openLocalRoute(_ route: String) -> Bool {
         guard Thread.isMainThread else { return DispatchQueue.main.sync { self.openLocalRoute(route) } }
         guard !stopped, window != nil, host.backend.command != nil, pendingStartupRoute == nil else { return false }
@@ -1429,6 +1519,7 @@ public final class GofastrNativeRenderer {
         lifecycleObservers.removeAll()
         host.closeAppEvents()
         host.queue.async {
+            self.startOutcome.stopped = true
             try? self.host.backend.stop()
         }
     }
@@ -4241,6 +4332,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.attachmentList?.update(model.attachments ?? [])
             self.screen.components = model.components
             self.componentViews?.reconcile(model.components ?? [])
+            self.screen.liveActivity = model.liveActivity
+            self.syncLiveActivity()
             self.syncComposer(model.composer)
             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
         }
@@ -4973,6 +5066,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.syncComposer(model.composer)
             self.screen.components = model.components
             self.componentViews?.reconcile(model.components ?? [])
+            self.screen.liveActivity = model.liveActivity
             self.applyChrome()
             if shouldAutoScroll {
                 self.scrollContentToBottom(animated: true)
@@ -5043,6 +5137,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.componentViews?.reconcile(model.components ?? [])
             self.screen.filePreview = model.filePreview
             self.updateFilePreview(model.filePreview)
+            self.screen.liveActivity = model.liveActivity
+            self.syncLiveActivity()
             self.pdfPreview?.resume()
             self.sizeListHeader()
         }

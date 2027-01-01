@@ -51,7 +51,7 @@ when tapped. Normal Go navigation, departure guards, and authorization rules
 still apply when the app opens. Publish again when the app changes the data, or
 clear the snapshot when the user signs out.
 
-### Interactive widget actions and capability gating
+### Interactive widget actions, Lock Screen accessories, and multi-kind slots
 
 Plain snapshots without `Actions` continue to require only `widgets/v1`.
 Publishing a snapshot with one to three `Actions` requires both `widgets/v1`
@@ -60,12 +60,22 @@ and `widget-actions/v1` (`nativeui.CapabilityWidgetActions`) to be
 explicit non-committing screen action (service, file, and presentation
 continuations are refused with `invalid_request`).
 
+Optional `Request.Kind` (a safe token up to 64 characters) publishes up to
+`widgets.MaxKinds` (8) independent named feeds alongside the default summary.
+Optional `Snapshot.Accessory` (`Inline`, `Label`, `Value`, `Progress` in
+`[0, 1]`, and `Icon`) supplies compact Lock Screen and StandBy data, and each
+`Action` may include an optional `Icon` token and `Style` (`"primary"` or
+`"destructive"`).
+
 Platform support for `widget-actions/v1`:
 
 - **Native Android** (`--widgets --url-scheme`): supported, up to 3 action
   buttons (`MaxActions = 3`).
-- **Native iOS**: plain snapshots (`widgets/v1`) only; `widget-actions/v1` is
-  not implemented.
+- **Native iOS** (`--widgets --url-scheme --app-group`): supported, up to 3
+  action buttons on medium and large widgets (`Link(destination:)`), Lock
+  Screen and StandBy accessory families (`.accessoryCircular`,
+  `.accessoryRectangular`, `.accessoryInline` on iOS 16+), and multi-kind
+  `AppIntentConfiguration` feed selection on iOS 17+.
 - **Desktop (`appkit`, `win32`, `gtk`, `gpu`) and WebView**: widgets and widget
   actions are unavailable.
 
@@ -109,25 +119,45 @@ alone.
 ## iOS adapter
 
 `GofastrWidgets.swift` contains Foundation wire types and `MobileWidgetStore`.
-The store atomically replaces `gofastr-widget-v1.json` in the App Group container,
-using file protection until the first device unlock after restart. It requests
-`WidgetCenter.reloadTimelines` for `dev.gofastr.summary`. WidgetKit controls when
-that request takes effect. Completion reports stored content, not screen display.
+The store atomically replaces `gofastr-widget-v1.json` (or
+`gofastr-widget-v1-<kind>.json` for named slots) and maintains a bounded slot
+index (`gofastr-widget-index-v1.json`, up to 8 entries) in the App Group
+container, using file protection until the first device unlock after restart.
+It requests `WidgetCenter.reloadTimelines` for `dev.gofastr.summary` and
+`dev.gofastr.configurable`. WidgetKit controls when that request takes effect.
+Completion reports stored content, not screen display.
 
 `render/ios/widget-extension/GofastrWidgetExtension.swift` is a separate WidgetKit
-executable. Compile it together with `GofastrWidgets.swift`, and embed the signed
-result in the app's `PlugIns` directory. Do not compile its `@main` entry point
-into the containing app. The separate `ios.WidgetSources` embedded filesystem
-keeps these sources out of the normal renderer source collection. The extension
-Info.plist needs `GofastrAppGroup` and `GofastrWidgetScheme`. Its extension point
-is `com.apple.widgetkit-extension`. The app and extension share the App Group
+executable. Compile it together with `GofastrWidgets.swift` and
+`GofastrLiveActivities.swift`, and embed the signed result in the app's
+`PlugIns` directory. Do not compile its `@main` entry point into the containing
+app. The separate `ios.WidgetSources` embedded filesystem keeps these sources
+out of the normal renderer source collection. The extension Info.plist needs
+`GofastrAppGroup` and `GofastrWidgetScheme`. Its extension point is
+`com.apple.widgetkit-extension`. The app and extension share the App Group
 entitlement. No Go framework is linked into the extension.
 
-The widget supports small, medium, and large families. It validates and bounds
-the file again before rendering. A missing, protected, or damaged file displays
-an empty state. Its timeline has one entry and waits for the app to request a
-reload. Background refresh and interactive mutations are not part of this
-contract.
+`GofastrSummaryWidget` supports small, medium, and large Home Screen families
+as well as Lock Screen and StandBy `.accessoryCircular`, `.accessoryRectangular`,
+and `.accessoryInline` families on iOS 16+. Medium and large layouts render up
+to 3 validated `Link(destination:)` action buttons that route back through the
+app's URL scheme and normal navigation guards. On iOS 17+,
+`GofastrConfigurableWidget` (`AppIntentConfiguration`) lets users place
+multiple widgets and pick any published named `Kind` feed from "Edit Widget".
+`GofastrLiveActivityWidget` also renders up to 2 interactive `LiveActivity.Actions`
+buttons on the Lock Screen banner and expanded Dynamic Island bottom region.
+A missing, protected, or damaged file displays an empty state.
+
+## Home-screen quick actions and Spotlight indexing
+
+Apps can also publish up to 4 dynamic home-screen app-icon quick actions with
+`device/quickactions` (`quick-actions/v1`, supported on native iOS via
+`UIApplicationShortcutItem` and Android API 25+ via `ShortcutManager`) and up
+to 64 bounded public search/AppEntity records per domain with `device/spotlight`
+(`spotlight/v1`, supported on native iOS via CoreSpotlight `CSSearchableIndex`
+and App Group entity storage). Every quick-action and Spotlight route is
+validated against registered routes in `nativeui.App`, requires an explicit
+non-committing action, and opens through the app's standard navigation guards.
 
 ## Validation
 

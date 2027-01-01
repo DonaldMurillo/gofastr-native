@@ -97,6 +97,8 @@ struct MobileServiceRequest: Codable {
     let location: MobileLocationRequest?
     var calendar: MobileCalendarRequest? = nil
     let widget: MobileWidgetRequest?
+    var quickActions: MobileQuickActionsRequest? = nil
+    var spotlight: MobileSpotlightRequest? = nil
     let contacts: MobileContactsRequest?
     let authentication: MobileAuthenticationRequest?
     var passkey: MobilePasskeyRequest? = nil
@@ -112,7 +114,7 @@ struct MobileServiceRequest: Codable {
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, handoff != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, handoff != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, quickActions != nil, spotlight != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
@@ -137,7 +139,20 @@ struct MobileServiceRequest: Codable {
         try incomingShare?.validate()
         try secureStorage?.validate()
         try location?.validate()
-        try widget?.validate()
+        if let widget {
+            if !(widget.snapshot?.actions ?? []).isEmpty {
+                guard commit != true else { throw MobileServiceFailure.invalid }
+            }
+            try widget.validate()
+        }
+        if let quickActions {
+            guard commit != true else { throw MobileServiceFailure.invalid }
+            try quickActions.validate()
+        }
+        if let spotlight {
+            guard commit != true else { throw MobileServiceFailure.invalid }
+            try spotlight.validate()
+        }
         try deviceInfo?.validate()
         try network?.validate()
         try speech?.validate()
@@ -534,6 +549,8 @@ struct MobileServiceResult: Codable {
     var location: MobileLocationResult?
     var calendar: MobileCalendarResult?
     var widget: MobileWidgetState?
+    var quickActions: MobileQuickActionsState? = nil
+    var spotlight: MobileSpotlightState? = nil
     var contacts: MobileContactSelection?
     var scan: MobileScanResult?
     var ar: MobileARResult?
@@ -554,7 +571,7 @@ struct MobileServiceResult: Codable {
 
     private enum CodingKeys: String, CodingKey {
         case status, message, permission, identifier, file, durationMillis
-        case incomingShare, secureStorage, location, calendar, widget, contacts
+        case incomingShare, secureStorage, location, calendar, widget, quickActions, spotlight, contacts
         case scan, ar, authentication, passkey, refresh, push, iap
         case network, deviceInfo, storeReview, audioRoute, transcript, speechCapabilities
         case extensionResult = "extension"
@@ -584,6 +601,8 @@ struct MobileServiceResult: Codable {
             if let secureStorage { value["secureStorage"] = secureStorage.wire }
             if let location { value["location"] = location.wire }
             if let widget, let data = try? JSONEncoder().encode(widget), let encoded = try? JSONSerialization.jsonObject(with: data) { value["widget"] = encoded }
+            if let quickActions, let data = try? JSONEncoder().encode(quickActions), let encoded = try? JSONSerialization.jsonObject(with: data) { value["quickActions"] = encoded }
+            if let spotlight, let data = try? JSONEncoder().encode(spotlight), let encoded = try? JSONSerialization.jsonObject(with: data) { value["spotlight"] = encoded }
             if let authentication, let data = try? JSONEncoder().encode(authentication), let encoded = try? JSONSerialization.jsonObject(with: data) { value["authentication"] = encoded }
             if let passkey { value["passkey"] = ["responseJSON": passkey.responseJSON] }
             if let refresh { value["refresh"] = ["scheduled": refresh.scheduled] }

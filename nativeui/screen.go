@@ -117,18 +117,29 @@ const (
 // LiveActivity describes one bounded public activity rendered in the iOS
 // Dynamic Island and Lock Screen. Never include secrets in it.
 type LiveActivity struct {
-	ID             string `json:"id"`
-	Title          string `json:"title"`
-	Subtitle       string `json:"subtitle,omitempty"`
-	Body           string `json:"body,omitempty"`
-	Badge          string `json:"badge,omitempty"`
-	LeadingIcon    string `json:"leadingIcon,omitempty"`
-	LeadingText    string `json:"leadingText,omitempty"`
-	LeadingTintHex string `json:"leadingTintHex,omitempty"`
-	TrailingIcon   string `json:"trailingIcon,omitempty"`
-	AccentHex      string `json:"accentHex,omitempty"`
-	Route          string `json:"route,omitempty"`
-	AlertRevision  string `json:"alertRevision,omitempty"`
+	ID             string               `json:"id"`
+	Title          string               `json:"title"`
+	Subtitle       string               `json:"subtitle,omitempty"`
+	Body           string               `json:"body,omitempty"`
+	Badge          string               `json:"badge,omitempty"`
+	LeadingIcon    string               `json:"leadingIcon,omitempty"`
+	LeadingText    string               `json:"leadingText,omitempty"`
+	LeadingTintHex string               `json:"leadingTintHex,omitempty"`
+	TrailingIcon   string               `json:"trailingIcon,omitempty"`
+	AccentHex      string               `json:"accentHex,omitempty"`
+	Route          string               `json:"route,omitempty"`
+	AlertRevision  string               `json:"alertRevision,omitempty"`
+	Actions        []LiveActivityAction `json:"actions,omitempty"`
+}
+
+// LiveActivityAction is one interactive button rendered on a Live Activity
+// Lock Screen banner and expanded Dynamic Island region.
+type LiveActivityAction struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Icon  string `json:"icon,omitempty"`
+	Route string `json:"route"`
+	Style string `json:"style,omitempty"`
 }
 
 // Progress is a read-only, determinate indicator. Label names the task.

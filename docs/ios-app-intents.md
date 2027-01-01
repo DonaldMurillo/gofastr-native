@@ -77,12 +77,14 @@ A render can run more than once, including during navigation preflight.
 - Each intent has 1–10 unique phrases, up to 256 UTF-8 bytes each. Include
   `{app}` exactly once in each phrase. This becomes Apple's
   [application name placeholder](https://developer.apple.com/videos/play/wwdc2025/244/?time=580).
-  Shortcuts collects required text separately. Other placeholders are rejected.
+  Phrases may also include up to one `{$paramID}` placeholder referencing a
+  declared enum or entity parameter. Other placeholders are rejected.
 - Titles are plain text up to 128 UTF-8 bytes. The optional description is
   limited to 512 bytes. ShortTitle defaults to Title and SystemImage defaults
   to the SF Symbol `app`.
-- Up to ten text parameters become query values. Their IDs must be distinct,
-  must avoid the reserved key `row`, and cannot override fixed query keys.
+- Up to ten parameters (`ParamString`, `ParamBool`, `ParamInt`, `ParamEnum`,
+  `ParamEntity`) become validated values. Their IDs must be distinct, must
+  avoid the reserved key `row`, and cannot override fixed query keys.
   Required text must be nonblank. An omitted optional value adds no key.
   The complete percent-encoded route must fit in 2,048 bytes. Use a fixed
   local destination such as `/tasks/new?source=shortcut`. Parameters cannot
@@ -91,18 +93,44 @@ A render can run more than once, including during navigation preflight.
   account-specific records. Avoid secrets in metadata and values. Shortcuts
   may display them, and navigation state can retain the route.
 
-For a unit test, call `intent.Route(values)`, then `app.Resolve(route)` or
-`app.Render(ctx, route, nil)`. The builder checks the declaration without
-starting your app. The running app checks that the requested screen exists.
+## Richer manifests: enums, entities, background Siri actions, and controls
+
+To declare `AppEnum` types, Spotlight-backed `AppEntity` types, background Siri
+actions with spoken dialogs, or iOS 18+ Control Center / Lock Screen / Action
+Button `ControlWidget`s, write an `appintents.Manifest` instead of a bare
+`appintents.Shortcuts` slice (both formats are accepted by `--ios-app-intents`):
+
+- **`Enums`**: finite choice types (up to 10 enums, 1–32 cases each) emitted as
+  Swift `AppEnum` types with optional SF Symbol icons.
+- **`Entities`**: up to 10 `AppEntity` + `EntityQuery` types backed by records
+  published through `device/spotlight` (`spotlight/v1`) under the matching
+  `Domain`. Set `SpotlightIndexed: true` to emit iOS 18+ `IndexedEntity`
+  conformance alongside CoreSpotlight indexing.
+- **`Mode: appintents.ModeBackground`**: sets `openAppWhenRun = false`,
+  dispatches the declared `Action` on `TargetRoute` headlessly via the Go
+  backend, and returns an optional spoken/visual Siri `IntentDialog` rendered
+  from `Intent.Dialog` (supporting `{app}` and `{paramID}` placeholders).
+- **`ParameterSummary`**: generates Shortcuts `Summary(...)` sentences from
+  `{paramID}` placeholders.
+- **`Controls`**: up to 8 iOS 18+ `ControlWidget` entries (`ControlButton` or
+  `ControlToggle`) compiled into `Widget.appex` (`GofastrGeneratedControlsBundle`),
+  with toggle state stored in the shared App Group (`gofastr-control-state-v1.json`).
+
+For a unit test, call `intent.Route(values)` or `intent.Resolve(values, appName)`,
+then `app.Resolve(route)` or `app.Render(ctx, route, nil)`. The builder checks
+the declaration without starting your app. The running app checks that the
+requested screen exists.
 
 ## Packaging and verification
 
-The builder emits an `AppIntent` per declaration and one
+The builder emits an `AppIntent` per declaration, any declared `AppEnum` and
+`AppEntity` types, and one
 [`AppShortcutsProvider`](https://developer.apple.com/documentation/appintents/appshortcutsprovider)
-in the main UIKit executable. It gathers Swift constants and runs Xcode's
-`appintentsmetadataprocessor` to produce `Metadata.appintents` before signing.
-The generated actions use the in-process Go binding. They need no URL scheme,
-SiriKit entitlement, App Group or extension target.
+in the main UIKit executable, plus `GofastrControlWidgets.swift` inside
+`Widget.appex` when `Controls` are declared. It gathers Swift constants and
+runs Xcode's `appintentsmetadataprocessor` to produce `Metadata.appintents`
+before signing. The generated actions use the in-process Go binding
+(`IosintentbindRoute` and `IosintentbindResolve`).
 
 During startup the renderer can hold one pending destination until capability
 negotiation and activation. A second request cannot replace it. A warm launch
@@ -110,8 +138,8 @@ uses the same navigation checks as deep links. Shortcut completion means the
 host accepted a request. A later navigation guard or failed startup can still
 prevent display.
 
-On a signed device, check that both starter actions appear in Shortcuts.
-Run each with the app closed and open. Try a title containing `+`, `&` and
-non-ASCII text, check that a retained draft is preserved, then invoke a
-phrase through Siri. Rebuild without the flag and check the new bundle for
-the absence of `Metadata.appintents`.
+On a signed device, check that declared actions appear in Shortcuts and Siri,
+run foreground and background intents with the app closed and open, verify
+parameter encoding and retained drafts, test Control Center / Action Button
+controls on iOS 18+, and rebuild without the flag to confirm the absence of
+`Metadata.appintents`.

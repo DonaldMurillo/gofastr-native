@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/links"
+	"github.com/DonaldMurillo/gofastr-native/device/quickactions"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/device/spotlight"
 	"github.com/DonaldMurillo/gofastr-native/device/widgets"
 )
 
@@ -230,4 +232,97 @@ func TestWidgetActionsRequiresExplicitNonCommittingActionAndRefusesContinuations
 		}
 		assertRefusedCode(t, settleServiceCmd(t, rt, cmd, "settle-open", openReply.ServiceID, &ServiceResult{Status: EffectCompleted}), "invalid_request", "widget continuation")
 	})
+}
+
+func TestQuickActionsAndSpotlightServices(t *testing.T) {
+	ctx := context.Background()
+	for _, capName := range []Capability{CapabilityQuickActions, CapabilitySpotlight} {
+		if !knownCapability(capName) {
+			t.Fatalf("%s is not registered", capName)
+		}
+	}
+	qaReq := &ServiceRequest{ID: "qa", QuickActions: &quickactions.Request{Operation: quickactions.Publish, Items: []quickactions.Item{{ID: "new", Title: "New", Icon: "add", Route: "/notes/new"}}}}
+	spReq := &ServiceRequest{ID: "sp", Spotlight: &spotlight.Request{Operation: spotlight.Publish, Domain: "notes", Items: []spotlight.Item{{ID: "n1", Title: "Shopping", Route: "/notes/1"}}}}
+	if err := qaReq.Validate(); err != nil || qaReq.capability() != CapabilityQuickActions {
+		t.Fatalf("qa validate/cap: %v %s", err, qaReq.capability())
+	}
+	if err := spReq.Validate(); err != nil || spReq.capability() != CapabilitySpotlight {
+		t.Fatalf("sp validate/cap: %v %s", err, spReq.capability())
+	}
+	app, err := New("/notes",
+		Route{
+			Path: "/notes",
+			Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{Title: "Notes", Text: "Summary", Actions: []Action{{ID: "qa", Label: "QA"}, {ID: "sp", Label: "SP"}, {ID: "bad", Label: "Bad"}}}, nil
+			},
+			Actions: map[string]Handle{
+				"qa": func(context.Context, Request) (Result, error) { return Result{Service: qaReq}, nil },
+				"sp": func(context.Context, Request) (Result, error) { return Result{Service: spReq}, nil },
+				"bad": func(context.Context, Request) (Result, error) {
+					return Result{Service: &ServiceRequest{ID: "qa", QuickActions: &quickactions.Request{Operation: quickactions.Publish, Items: []quickactions.Item{{ID: "x", Title: "X", Route: "/missing"}}}}}, nil
+				},
+			},
+			Services: map[string]ServiceRespond{
+				"qa": func(context.Context, Request, ServiceResult) (Result, error) {
+					return Result{Announcement: "QA done"}, nil
+				},
+				"sp": func(context.Context, Request, ServiceResult) (Result, error) {
+					return Result{Announcement: "SP done"}, nil
+				},
+			},
+		},
+		Route{Path: "/notes/new", Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "New", Text: "New"}, nil }},
+		Route{Path: "/notes/{id}", Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Note", Text: "Note"}, nil }},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Dispatch(ctx, "/notes", "bad", nil); err == nil {
+		t.Fatal("accepted unregistered quick-action route")
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := serviceHello("uikit")
+	hello.Capabilities[CapabilityQuickActions] = SupportAvailable
+	hello.Capabilities[CapabilitySpotlight] = SupportAvailable
+	conn := serviceCommand(t, ctx, rt, Command{Kind: "hello", Hello: hello})
+	if conn.Error != nil {
+		t.Fatal(conn.Error)
+	}
+	opened := serviceCommand(t, ctx, rt, Command{Kind: "open", Connection: conn.Connection, Route: "/notes"})
+	if opened.Error != nil || opened.Instance == "" {
+		t.Fatalf("open failed: %+v", opened)
+	}
+	rev := uint64(1)
+	for _, tc := range []struct {
+		action string
+		res    ServiceResult
+		want   string
+	}{
+		{"qa", ServiceResult{Status: EffectCompleted, QuickActions: &quickactions.State{Published: true, Count: 1}}, "QA done"},
+		{"sp", ServiceResult{Status: EffectCompleted, Spotlight: &spotlight.State{Published: true, Domain: "notes", Count: 1}}, "SP done"},
+	} {
+		cmd := Command{Kind: "action", Action: tc.action, RequestID: "req-" + tc.action, Connection: conn.Connection, Instance: opened.Instance, Revision: rev}
+		if r := serviceCommand(t, ctx, rt, cmd); r.Error != nil {
+			t.Fatalf("%s action: %+v", tc.action, r)
+		}
+		cmd.Kind = "complete"
+		admitted := serviceCommand(t, ctx, rt, cmd)
+		if admitted.Error != nil || admitted.ServiceID == "" {
+			t.Fatalf("%s complete: %+v", tc.action, admitted)
+		}
+		rev++
+		settle := Command{Kind: "service-result", RequestID: "settle-" + tc.action, Connection: conn.Connection, Instance: opened.Instance, Revision: rev, ServiceID: admitted.ServiceID, ServiceResult: &tc.res}
+		settled := serviceCommand(t, ctx, rt, settle)
+		if settled.Error != nil || settled.Response == nil || settled.Response.Announcement != tc.want {
+			t.Fatalf("%s settle: %+v", tc.action, settled)
+		}
+		settle.Kind = "complete"
+		if done := serviceCommand(t, ctx, rt, settle); done.Error != nil {
+			t.Fatalf("%s settle complete: %+v", tc.action, done)
+		}
+		rev++
+	}
 }
