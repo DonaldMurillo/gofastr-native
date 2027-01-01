@@ -256,6 +256,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(networkStatusEnabled() || localNetworkEnabled())caps.put("network/v1", "available");
                 caps.put("widgets/v1", widgetsEnabled() ? "available" : "unavailable");
                 caps.put("widget-actions/v1", widgetsEnabled() ? "available" : "unavailable");
+                caps.put(QuickActions.CAPABILITY, QuickActions.available(this) ? "available" : "unavailable");
                 caps.put("sign-in-with-apple/v1", "unavailable");
                 boolean oauth = services.supportsOAuth();
                 caps.put(OAuthLogin.CAPABILITY, oauth ? "available" : "unavailable");
@@ -1048,6 +1049,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(intent==null) return "";
         if(intent.hasExtra(HomeWidget.ACTION_ID_EXTRA)) return "";
         if(HomeWidget.OPEN_ACTION.equals(intent.getAction())) return widgetsEnabled() ? HomeWidget.actionRoute(this, intent) : "";
+        if(QuickActions.OPEN_ACTION.equals(intent.getAction())) return QuickActions.actionRoute(this, intent);
         if(intent.getBooleanExtra("gofastr.reminder", false)) {
             return reminderRoute(intent);
         }
@@ -1271,6 +1273,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
                 if (omitUnknownCapability(hello, "widget-actions/v1", message)) continue;
+                if (omitUnknownCapability(hello, "quick-actions/v1", message)) continue;
                 if (omitUnknownCapability(hello, BluetoothLE.CAPABILITY, message)) {
                     advertised.remove(BluetoothLE.GATT_CAPABILITY);
                     continue;
@@ -1322,6 +1325,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitPasskeys(hello);
                     omitStoreReview(hello);
                     advertised.remove("widget-actions/v1");
+                    advertised.remove("quick-actions/v1");
                     advertised.remove("media-controls/v1");
                     hello.getJSONObject("operations").remove("media-controls/v1");
                     advertised.remove("table/v1");
@@ -1375,6 +1379,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove(SystemHandoff.CAPABILITY);
             advertised.remove("app-settings/v1");
             advertised.remove("widget-actions/v1");
+            advertised.remove("quick-actions/v1");
             advertised.remove(BluetoothLE.CAPABILITY);
             advertised.remove(BluetoothLE.GATT_CAPABILITY);
             advertised.remove("media-controls/v1");

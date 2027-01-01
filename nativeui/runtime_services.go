@@ -296,6 +296,22 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 			return fail("invalid_request", "Choose a screen action to publish interactive widget actions.")
 		}
 	}
+	if def.QuickActions != nil {
+		if c.Capabilities[CapabilityQuickActions] != SupportAvailable {
+			return fail("unsupported", "This window cannot update home-screen quick actions.")
+		}
+		if implicit {
+			return fail("invalid_request", "Choose a screen action to update home-screen quick actions.")
+		}
+	}
+	if def.Spotlight != nil {
+		if c.Capabilities[CapabilitySpotlight] != SupportAvailable {
+			return fail("unsupported", "This window cannot update system search indexing.")
+		}
+		if implicit {
+			return fail("invalid_request", "Choose a screen action to update system search indexing.")
+		}
+	}
 	if def.OpenURL != nil && implicit {
 		return fail("invalid_request", "Choose a screen action to open an external URL.")
 	}

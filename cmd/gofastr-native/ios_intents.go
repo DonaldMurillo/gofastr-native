@@ -5,18 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"text/template"
-	"unicode/utf8"
 
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 	"github.com/DonaldMurillo/gofastr-native/nativeui/appintents"
 )
 
-const intentSource = "GofastrAppIntents.swift"
+const (
+	intentSource  = "GofastrAppIntents.swift"
+	controlSource = "GofastrControlWidgets.swift"
+)
 
 func generateIOSAppIntents(r *runner, pkg, directory string) (string, error) {
 	data, err := r.outputBytes("read App Shortcuts from "+pkg, nil, "go", "run", projectfs.ReadOnlyModuleFlag(r.ctx, r.dir), pkg)
@@ -24,6 +25,7 @@ func generateIOSAppIntents(r *runner, pkg, directory string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(directory, "renderer", intentSource)
+	controlsPath := filepath.Join(directory, controlSource)
 	err = r.do("generate iOS App Intents and Siri phrases", func() error {
 		source, err := renderIOSAppIntents(data)
 		if err != nil {
@@ -32,7 +34,18 @@ func generateIOSAppIntents(r *runner, pkg, directory string) (string, error) {
 		if err := writeSource(path, source); err != nil {
 			return err
 		}
-		return writeSource(filepath.Join(directory, "IntentProtocols.json"), []byte(`["AppIntent","AppShortcutProviding","AppShortcutsProvider"]`))
+		ctrlSource, hasControls, err := renderIOSControlWidgets(data)
+		if err != nil {
+			return fmt.Errorf("--ios-app-intents %s: %w", pkg, err)
+		}
+		if hasControls {
+			if err := writeSource(controlsPath, ctrlSource); err != nil {
+				return err
+			}
+		} else {
+			_ = os.Remove(controlsPath)
+		}
+		return writeSource(filepath.Join(directory, "IntentProtocols.json"), []byte(`["AppIntent","AppShortcutProviding","AppShortcutsProvider","AppEnum","AppEntity","EntityQuery","WidgetConfigurationIntent","SetValueIntent"]`))
 	})
 	return path, err
 }
@@ -47,32 +60,115 @@ func swiftString(s string) string { return `"` + swiftEscapes.Replace(s) + `"` }
 // underscores too so changing order or adding a similar ID never renames a type.
 var intentID = strings.NewReplacer("_", "_u", "-", "_h", ".", "_d", ":", "_c")
 
+func swiftPhrase(s string) string {
+	out := strings.Replace(swiftString(s), "{app}", `\(.applicationName)`, 1)
+	for {
+		idx := strings.Index(out, "{$")
+		if idx < 0 {
+			break
+		}
+		end := strings.IndexByte(out[idx+2:], '}')
+		if end < 0 {
+			break
+		}
+		name := out[idx+2 : idx+2+end]
+		out = out[:idx] + `\(\.$input_` + intentID.Replace(name) + `)` + out[idx+2+end+1:]
+	}
+	return out
+}
+
+func swiftParamSummary(i appintents.Intent) string {
+	out := swiftString(i.ParameterSummary)
+	for _, p := range i.Parameters {
+		out = strings.ReplaceAll(out, "{"+p.ID+"}", `\(\.$input_`+intentID.Replace(p.ID)+`)`)
+	}
+	return out
+}
+
+func swiftParamType(p appintents.Parameter) string {
+	base := "String"
+	switch p.Type {
+	case appintents.ParamBool:
+		base = "Bool"
+	case appintents.ParamInt:
+		base = "Int"
+	case appintents.ParamEnum:
+		base = "GofastrEnum_" + intentID.Replace(p.EnumID)
+	case appintents.ParamEntity:
+		base = "GofastrEntity_" + intentID.Replace(p.EntityID)
+	}
+	if p.Optional {
+		return base + "?"
+	}
+	return base
+}
+
+func swiftParamDefault(p appintents.Parameter) string {
+	if p.Default == "" {
+		return ""
+	}
+	switch p.Type {
+	case appintents.ParamBool, appintents.ParamInt:
+		return ", default: " + p.Default
+	case appintents.ParamEnum:
+		return ", default: .case_" + intentID.Replace(p.Default)
+	default:
+		return ", default: " + swiftString(p.Default)
+	}
+}
+
+func swiftParamEncode(p appintents.Parameter) string {
+	name := "input_" + intentID.Replace(p.ID)
+	switch p.Type {
+	case appintents.ParamBool:
+		if p.Optional {
+			return name + `.map { $0 ? "true" : "false" }`
+		}
+		return name + ` ? "true" : "false"`
+	case appintents.ParamInt:
+		if p.Optional {
+			return name + ".map(String.init)"
+		}
+		return "String(" + name + ")"
+	case appintents.ParamEnum:
+		if p.Optional {
+			return name + "?.rawValue"
+		}
+		return name + ".rawValue"
+	case appintents.ParamEntity:
+		if p.Optional {
+			return name + "?.id"
+		}
+		return name + ".id"
+	default:
+		return name
+	}
+}
+
 func renderIOSAppIntents(data []byte) ([]byte, error) {
-	if !utf8.Valid(data) || len(data) > 512<<10 {
-		return nil, errors.New("expected UTF-8 declarations up to 512 KiB")
-	}
-	var shortcuts appintents.Shortcuts
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&shortcuts); err != nil {
-		return nil, err
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return nil, errors.New("expected only appintents.Shortcuts on stdout")
-	}
-	if err := shortcuts.Validate(); err != nil {
+	manifest, err := appintents.Parse(data)
+	if err != nil {
 		return nil, err
 	}
 	t, err := template.New("AppIntents.swift.tmpl").Funcs(template.FuncMap{
-		"swift":  swiftString,
-		"id":     intentID.Replace,
-		"phrase": func(s string) string { return strings.Replace(swiftString(s), "{app}", `\(.applicationName)`, 1) },
+		"swift":        swiftString,
+		"id":           intentID.Replace,
+		"phrase":       swiftPhrase,
+		"summary":      swiftParamSummary,
+		"paramType":    swiftParamType,
+		"paramDefault": swiftParamDefault,
+		"paramEncode":  swiftParamEncode,
+		"isBackground": func(i appintents.Intent) bool { return i.Mode == appintents.ModeBackground },
+		"hasDialog":    func(i appintents.Intent) bool { return i.Dialog != "" },
 		"target": func(i appintents.Intent) (string, error) {
-			// Only routing data crosses the gomobile boundary.
+			// Only routing, action, dialog, and parameter schema cross the gomobile boundary.
 			data, err := json.Marshal(struct {
 				TargetRoute string
 				Parameters  []appintents.Parameter
-			}{i.TargetRoute, i.Parameters})
+				Mode        appintents.IntentMode `json:",omitempty"`
+				Action      string                `json:",omitempty"`
+				Dialog      string                `json:",omitempty"`
+			}{i.TargetRoute, i.Parameters, i.Mode, i.Action, i.Dialog})
 			return swiftString(string(data)), err
 		},
 	}).ParseFS(templates, "templates/ios/AppIntents.swift.tmpl")
@@ -80,8 +176,30 @@ func renderIOSAppIntents(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	var source bytes.Buffer
-	err = t.Execute(&source, shortcuts)
+	err = t.Execute(&source, manifest)
 	return source.Bytes(), err
+}
+
+func renderIOSControlWidgets(data []byte) ([]byte, bool, error) {
+	manifest, err := appintents.Parse(data)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(manifest.Controls) == 0 {
+		return nil, false, nil
+	}
+	t, err := template.New("ControlWidgets.swift.tmpl").Funcs(template.FuncMap{
+		"swift": swiftString,
+		"id":    intentID.Replace,
+	}).ParseFS(templates, "templates/ios/ControlWidgets.swift.tmpl")
+	if err != nil {
+		return nil, false, err
+	}
+	var source bytes.Buffer
+	if err := t.Execute(&source, manifest); err != nil {
+		return nil, false, err
+	}
+	return source.Bytes(), true, nil
 }
 
 // swiftc runs outside Xcode's build system. Emit one module-wide constants

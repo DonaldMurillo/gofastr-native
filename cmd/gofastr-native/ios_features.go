@@ -2,6 +2,7 @@ package main
 
 import (
 	"io/fs"
+	"os"
 	"path/filepath"
 
 	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
@@ -29,9 +30,12 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 	if err != nil {
 		return err
 	}
+	controlsFile := filepath.Join(work, "ios", controlSource)
+	_, controlsErr := os.Stat(controlsFile)
+	hasControls := controlsErr == nil
 	features := []feature{
 		{a.ReceiveShares, "Share", "GofastrShareExtension", "ShareExtension.plist.tmpl", "GofastrIncomingShares.swift", nil, shareextension.Sources, []string{"UIKit", "Social", "UniformTypeIdentifiers"}, nil},
-		{a.hasIOSWidgetExtension(), "Widget", "GofastrWidgetExtension", "WidgetExtension.plist.tmpl", "GofastrWidgets.swift", []string{"GofastrLiveActivities.swift"}, widgetSources.(fs.ReadFileFS), []string{"SwiftUI", "WidgetKit"}, []string{"ActivityKit"}},
+		{a.hasIOSWidgetExtension() || hasControls, "Widget", "GofastrWidgetExtension", "WidgetExtension.plist.tmpl", "GofastrWidgets.swift", []string{"GofastrLiveActivities.swift"}, widgetSources.(fs.ReadFileFS), []string{"SwiftUI", "WidgetKit"}, []string{"ActivityKit", "AppIntents"}},
 	}
 	for _, f := range features {
 		if !f.enabled {
@@ -68,6 +72,10 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 			args = append(args, "-framework", framework)
 		}
 		args = appendWeakFrameworks(args, f.weakFrameworks)
+		if f.name == "Widget" && hasControls {
+			args = append(args, "-DGOFASTR_HAS_CONTROLS")
+			sources = append(sources, controlsFile)
+		}
 		args = append(args, "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain")
 		args = append(append(args, "-o", filepath.Join(bundle, ext.Exe)), appendExtensionSharedPaths(sources, directory, f.shared, f.extraShared)...)
 		if err := r.run("compile "+f.name+" extension", "xcrun", args...); err != nil {

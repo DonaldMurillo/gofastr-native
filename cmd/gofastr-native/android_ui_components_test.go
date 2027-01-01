@@ -734,6 +734,7 @@ func TestAndroidWidgetActionsJVMFixture(t *testing.T) {
 			"dev/gofastr/nativeui/ActivityRouteHarness.java": `package dev.gofastr.nativeui;
 import android.content.*; import android.os.Bundle; import java.util.*;
 final class WebLinks { static String route(String v, List<String> h) { return ""; } }
+final class QuickActions { static final String OPEN_ACTION = "dev.gofastr.nativeui.OPEN_QUICK_ACTION"; static String actionRoute(Context c, Intent i) { return ""; } }
 class ActivityRouteBase extends Context {
     private final Context app;
     ActivityRouteBase(Context app, String scheme) { super(app.getPackageName(), scheme); this.app = app; }

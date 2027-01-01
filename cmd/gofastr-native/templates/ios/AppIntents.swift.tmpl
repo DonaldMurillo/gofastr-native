@@ -1,32 +1,98 @@
 #if canImport(AppIntents)
 import AppIntents
+import Foundation
 import UIKit
-{{range .}}
+{{range .Enums}}
+@available(iOS 16.0, *)
+enum GofastrEnum_{{id .ID}}: String, AppEnum {
+{{range .Cases}}    case case_{{id .ID}} = {{swift .ID}}
+{{end}}
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = {{swift .Title}}
+    static var caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+{{range .Cases}}        .case_{{id .ID}}: DisplayRepresentation(title: {{swift .Title}}{{if .SystemImage}}, image: .init(systemName: {{swift .SystemImage}}){{end}}),
+{{end}}    ]
+}
+{{end}}{{range .Entities}}
+@available(iOS 16.0, *)
+struct GofastrEntity_{{id .ID}}: AppEntity {
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = {{swift .Title}}
+    static var defaultQuery = GofastrEntityQuery_{{id .ID}}()
+
+    let id: String
+    let title: String
+    let subtitle: String?
+
+    var displayRepresentation: DisplayRepresentation {
+        if let subtitle, !subtitle.isEmpty {
+            return DisplayRepresentation(title: "\(title)", subtitle: "\(subtitle)")
+        }
+        return DisplayRepresentation(title: "\(title)")
+    }
+}
+{{if .SpotlightIndexed}}
+@available(iOS 18.0, *)
+extension GofastrEntity_{{id .ID}}: IndexedEntity {}
+{{end}}
+@available(iOS 16.0, *)
+struct GofastrEntityQuery_{{id .ID}}: EntityQuery {
+    private static let domain = {{swift .ID}}
+
+    private func loadAll() -> [GofastrEntity_{{id .ID}}] {
+        let group = Bundle.main.object(forInfoDictionaryKey: "GofastrAppGroup") as? String ?? ""
+        return MobileSpotlightStore(appGroup: group).readItems(domain: Self.domain).map {
+            GofastrEntity_{{id .ID}}(id: $0.id, title: $0.title, subtitle: $0.subtitle)
+        }
+    }
+
+    func entities(for identifiers: [String]) async throws -> [GofastrEntity_{{id .ID}}] {
+        let wanted = Set(identifiers)
+        return loadAll().filter { wanted.contains($0.id) }
+    }
+
+    func suggestedEntities() async throws -> [GofastrEntity_{{id .ID}}] {
+        loadAll()
+    }
+}
+{{end}}{{range .Shortcuts}}
 @available(iOS 16.0, *)
 struct GofastrIntent_{{id .ID}}: AppIntent {
     static var title: LocalizedStringResource = {{swift .Title}}
 {{if .Description}}    static var description = IntentDescription({{swift .Description}})
-{{end}}    static var openAppWhenRun: Bool = true
+{{end}}    static var openAppWhenRun: Bool = {{if isBackground .}}false{{else}}true{{end}}
 {{range .Parameters}}
-    @Parameter(title: {{swift .Title}})
-    var input_{{id .ID}}: String{{if .Optional}}?{{end}}
+    @Parameter(title: {{swift .Title}}{{paramDefault .}})
+    var input_{{id .ID}}: {{paramType .}}
+{{end}}{{if .ParameterSummary}}
+    static var parameterSummary: some ParameterSummary {
+        Summary({{summary .}})
+    }
 {{end}}
     @MainActor
-    func perform() async throws -> some IntentResult {
+    func perform() async throws -> some IntentResult{{if hasDialog .}} & ProvidesDialog{{end}} {
         guard let app = UIApplication.shared.delegate as? AppDelegate else {
             throw CocoaError(.userCancelled)
         }
-        try app.openAppIntent({{target .}}, values: [{{if .Parameters}}
-{{range .Parameters}}            {{swift .ID}}: input_{{id .ID}},
+{{if isBackground .}}        let dialog = try await app.performBackgroundAppIntent({{target .}}, values: [{{if .Parameters}}
+{{range .Parameters}}            {{swift .ID}}: {{paramEncode .}},
+{{end}}        {{else}}:{{end}}])
+{{if hasDialog .}}        return .result(dialog: IntentDialog(stringLiteral: dialog.isEmpty ? {{swift .Title}} : dialog))
+{{else}}        _ = dialog
+        return .result()
+{{end}}{{else}}{{if hasDialog .}}        let dialog = try app.openAppIntentWithDialog({{target .}}, values: [{{if .Parameters}}
+{{range .Parameters}}            {{swift .ID}}: {{paramEncode .}},
+{{end}}        {{else}}:{{end}}])
+        return .result(dialog: IntentDialog(stringLiteral: dialog.isEmpty ? {{swift .Title}} : dialog))
+{{else}}        try app.openAppIntent({{target .}}, values: [{{if .Parameters}}
+{{range .Parameters}}            {{swift .ID}}: {{paramEncode .}},
 {{end}}        {{else}}:{{end}}])
         return .result()
-    }
+{{end}}{{end}}    }
 }
-{{end}}
+{{end}}{{if .Shortcuts}}
 @available(iOS 16.0, *)
 struct GofastrAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-{{range .}}        AppShortcut(
+{{range .Shortcuts}}        AppShortcut(
             intent: GofastrIntent_{{id .ID}}(),
             phrases: [
 {{range .Phrases}}                {{phrase .}},
@@ -36,4 +102,4 @@ struct GofastrAppShortcuts: AppShortcutsProvider {
         )
 {{end}}    }
 }
-#endif
+{{end}}#endif

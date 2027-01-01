@@ -5,6 +5,7 @@ package widgets
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
@@ -16,26 +17,38 @@ const (
 	Status           = "status"
 	MaxItems         = 4
 	MaxActions       = 3
+	MaxKinds         = 8
 	MaxSnapshotBytes = 16 << 10
 )
 
-// Request publishes, removes, or inspects the app's single widget snapshot.
-// Multiple installed widgets display the same snapshot.
+// Request publishes, removes, or inspects a widget snapshot. Kind selects an
+// optional named widget slot; an empty Kind targets the default summary widget.
 type Request struct {
 	Operation string    `json:"operation"`
+	Kind      string    `json:"kind,omitempty"`
 	Snapshot  *Snapshot `json:"snapshot,omitempty"`
 }
 
-// Snapshot is a public home-screen summary. Never include secrets here.
+// Snapshot is a public home-screen or lock-screen summary. Never include secrets.
 // A tap opens Route through the app's usual navigation and authorization rules.
 // Optional Actions render up to MaxActions buttons that each open their own
 // validated local route on renderers advertising widget-actions/v1.
 type Snapshot struct {
-	Title   string   `json:"title"`
-	Text    string   `json:"text,omitempty"`
-	Route   string   `json:"route"`
-	Items   []Item   `json:"items,omitempty"`
-	Actions []Action `json:"actions,omitempty"`
+	Title     string     `json:"title"`
+	Text      string     `json:"text,omitempty"`
+	Route     string     `json:"route"`
+	Items     []Item     `json:"items,omitempty"`
+	Actions   []Action   `json:"actions,omitempty"`
+	Accessory *Accessory `json:"accessory,omitempty"`
+}
+
+// Accessory carries compact Lock Screen, StandBy, and circular/inline widget data.
+type Accessory struct {
+	Inline   string   `json:"inline,omitempty"`
+	Label    string   `json:"label,omitempty"`
+	Value    string   `json:"value,omitempty"`
+	Progress *float64 `json:"progress,omitempty"`
+	Icon     string   `json:"icon,omitempty"`
 }
 
 // Item is summary text. Widget taps open the snapshot's route.
@@ -51,15 +64,31 @@ type Action struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	Route string `json:"route"`
+	Icon  string `json:"icon,omitempty"`
+	Style string `json:"style,omitempty"`
 }
 
 // State reports whether a snapshot is stored. It does not prove that a widget
 // is installed or that the OS has displayed the latest snapshot.
 type State struct {
-	Published bool `json:"published"`
+	Published bool   `json:"published"`
+	Kind      string `json:"kind,omitempty"`
+}
+
+// ValidIcon reports whether icon is a supported cross-platform widget symbol token.
+func ValidIcon(icon string) bool {
+	switch icon {
+	case "add", "app", "bell", "bolt", "bookmark", "calendar", "camera", "check", "clock", "compose", "dot", "message", "pause", "person", "pin", "play", "refresh", "search", "star":
+		return true
+	default:
+		return false
+	}
 }
 
 func (request Request) Validate() error {
+	if request.Kind != "" && !uitext.Token(request.Kind, 64) {
+		return errors.New("widgets: invalid kind")
+	}
 	switch request.Operation {
 	case Publish:
 		if request.Snapshot == nil {
@@ -92,7 +121,16 @@ func (snapshot Snapshot) Validate() error {
 		if action.ID == "" || !uitext.Token(action.ID, 64) || seenActions[action.ID] || strings.TrimSpace(action.Label) == "" || !uitext.Plain(action.Label, 64) || !uitext.LocalRoute(action.Route) {
 			return errors.New("widgets: invalid or duplicate action")
 		}
+		if action.Icon != "" && !ValidIcon(action.Icon) {
+			return errors.New("widgets: invalid action icon")
+		}
+		if action.Style != "" && action.Style != "primary" && action.Style != "destructive" {
+			return errors.New("widgets: invalid action style")
+		}
 		seenActions[action.ID] = true
+	}
+	if err := snapshot.Accessory.Validate(); err != nil {
+		return err
 	}
 	encoded, err := json.Marshal(snapshot)
 	if err != nil || len(encoded) > MaxSnapshotBytes {
@@ -101,10 +139,33 @@ func (snapshot Snapshot) Validate() error {
 	return nil
 }
 
+// Validate checks compact accessory bounds when present.
+func (a *Accessory) Validate() error {
+	if a == nil {
+		return nil
+	}
+	if !uitext.Plain(a.Inline, 64) || !uitext.Plain(a.Label, 32) || !uitext.Plain(a.Value, 32) {
+		return errors.New("widgets: invalid accessory text")
+	}
+	if a.Icon != "" && !ValidIcon(a.Icon) {
+		return errors.New("widgets: invalid accessory icon")
+	}
+	if a.Progress != nil && (math.IsNaN(*a.Progress) || math.IsInf(*a.Progress, 0) || *a.Progress < 0 || *a.Progress > 1) {
+		return errors.New("widgets: invalid accessory progress")
+	}
+	if strings.TrimSpace(a.Inline) == "" && strings.TrimSpace(a.Label) == "" && strings.TrimSpace(a.Value) == "" && a.Progress == nil && a.Icon == "" {
+		return errors.New("widgets: accessory requires at least one field")
+	}
+	return nil
+}
+
 // Accept checks completed outcomes against the requested state change.
 func (request Request) Accept(state State) error {
 	if err := request.Validate(); err != nil {
 		return err
+	}
+	if state.Kind != "" && state.Kind != request.Kind {
+		return errors.New("widgets: result kind does not match request")
 	}
 	if request.Operation == Publish && !state.Published || request.Operation == Clear && state.Published {
 		return errors.New("widgets: result does not match the requested change")

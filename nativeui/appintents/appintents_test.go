@@ -111,3 +111,100 @@ func TestShortcutRoutes(t *testing.T) {
 		t.Fatalf("unregistered route: %v, %d renders", err, calls)
 	}
 }
+
+func TestManifestEnumsEntitiesControlsAndResolve(t *testing.T) {
+	manifest := appintents.Manifest{
+		Enums: []appintents.Enum{{
+			ID: "priority", Title: "Priority",
+			Cases: []appintents.EnumCase{
+				{ID: "low", Title: "Low", SystemImage: "arrow.down"},
+				{ID: "high", Title: "High", SystemImage: "exclamationmark.circle"},
+			},
+		}},
+		Entities: []appintents.Entity{{
+			ID: "task", Title: "Task", PluralTitle: "Tasks",
+			SystemImage: "checkmark.circle", DefaultRoute: "/tasks", SpotlightIndexed: true,
+		}},
+		Shortcuts: appintents.Shortcuts{
+			{
+				ID: "quick-add", Title: "Quick Add Task", ShortTitle: "Quick Add",
+				SystemImage: "plus.circle", Mode: appintents.ModeBackground, Action: "create",
+				TargetRoute: "/tasks/new", Dialog: "Added {title} ({priority}) in {app}.",
+				ParameterSummary: "Add {title} with {priority} priority",
+				Phrases:          []string{"Add a {$priority} task in {app}", "Quick add in {app}"},
+				Parameters: []appintents.Parameter{
+					{ID: "title", Title: "Title"},
+					{ID: "priority", Title: "Priority", Type: appintents.ParamEnum, EnumID: "priority", Default: "low"},
+					{ID: "urgent", Title: "Urgent", Type: appintents.ParamBool, Optional: true},
+					{ID: "estimate", Title: "Minutes", Type: appintents.ParamInt, Optional: true},
+					{ID: "parent", Title: "Parent", Type: appintents.ParamEntity, EntityID: "task", Optional: true},
+				},
+			},
+			{
+				ID: "open-inbox", Title: "Open Inbox", SystemImage: "tray",
+				Phrases: []string{"Open inbox in {app}"}, TargetRoute: "/inbox",
+			},
+		},
+		Controls: []appintents.Control{
+			{ID: "inbox-btn", Kind: appintents.ControlButton, Title: "Inbox", SystemImage: "tray", IntentID: "open-inbox"},
+			{ID: "new-btn", Kind: appintents.ControlButton, Title: "New Task", SystemImage: "plus", TargetRoute: "/tasks/new"},
+			{ID: "focus-toggle", Kind: appintents.ControlToggle, Title: "Focus Mode", SystemImage: "moon", ValueLabel: "Focusing", StateKey: "focus_mode", TargetRoute: "/focus"},
+		},
+	}
+	var buf bytes.Buffer
+	if err := manifest.Write(&buf); err != nil {
+		t.Fatalf("manifest write failed: %v", err)
+	}
+	parsed, err := appintents.Parse(buf.Bytes())
+	if err != nil || !reflect.DeepEqual(parsed, manifest) {
+		t.Fatalf("Parse(manifest) mismatch: %+v err=%v", parsed, err)
+	}
+	var legacyBuf bytes.Buffer
+	if err := (appintents.Shortcuts{create()}).Write(&legacyBuf); err != nil {
+		t.Fatal(err)
+	}
+	if legacy, err := appintents.Parse(legacyBuf.Bytes()); err != nil || len(legacy.Shortcuts) != 1 {
+		t.Fatalf("Parse(legacy) failed: %+v err=%v", legacy, err)
+	}
+	res, err := manifest.Shortcuts[0].Resolve(map[string]string{"title": "Ship", "urgent": "true", "estimate": "15", "parent": "task-1"}, "Starter")
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if res.Mode != appintents.ModeBackground || res.Action != "create" || res.Values["priority"] != "low" || res.Dialog != "Added Ship (low) in Starter." {
+		t.Fatalf("unexpected resolution: %+v", res)
+	}
+	for name, badVals := range map[string]map[string]string{
+		"bad bool":   {"title": "Ship", "urgent": "maybe"},
+		"bad int":    {"title": "Ship", "estimate": "ten"},
+		"bad entity": {"title": "Ship", "parent": "bad/id"},
+	} {
+		if _, err := manifest.Shortcuts[0].Resolve(badVals, "Starter"); err == nil {
+			t.Fatalf("%s: accepted invalid values", name)
+		}
+	}
+	for name, mutate := range map[string]func(*appintents.Manifest){
+		"bg missing action":    func(m *appintents.Manifest) { m.Shortcuts[0].Action = "" },
+		"open with action":     func(m *appintents.Manifest) { m.Shortcuts[1].Action = "run" },
+		"unknown enum":         func(m *appintents.Manifest) { m.Shortcuts[0].Parameters[1].EnumID = "missing" },
+		"unknown entity":       func(m *appintents.Manifest) { m.Shortcuts[0].Parameters[4].EntityID = "missing" },
+		"bad phrase param":     func(m *appintents.Manifest) { m.Shortcuts[0].Phrases[0] = "Add {$title} in {app}" },
+		"bad dialog token":     func(m *appintents.Manifest) { m.Shortcuts[0].Dialog = "Added {nope}" },
+		"bad summary token":    func(m *appintents.Manifest) { m.Shortcuts[0].ParameterSummary = "Add {app}" },
+		"control req param":    func(m *appintents.Manifest) { m.Controls[0].IntentID = "quick-add" },
+		"control bad route":    func(m *appintents.Manifest) { m.Controls[1].TargetRoute = "https://example.com" },
+		"toggle no state key":  func(m *appintents.Manifest) { m.Controls[2].StateKey = "" },
+		"button with statekey": func(m *appintents.Manifest) { m.Controls[0].StateKey = "x" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp := manifest
+			cp.Shortcuts = append(appintents.Shortcuts(nil), manifest.Shortcuts...)
+			cp.Shortcuts[0].Parameters = append([]appintents.Parameter(nil), manifest.Shortcuts[0].Parameters...)
+			cp.Shortcuts[0].Phrases = append([]string(nil), manifest.Shortcuts[0].Phrases...)
+			cp.Controls = append([]appintents.Control(nil), manifest.Controls...)
+			mutate(&cp)
+			if err := cp.Validate(); err == nil {
+				t.Fatal("accepted invalid manifest")
+			}
+		})
+	}
+}

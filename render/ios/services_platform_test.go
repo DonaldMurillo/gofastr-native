@@ -576,12 +576,18 @@ func TestMapsFoundationDecode(t *testing.T) {
 func TestWidgetSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
+	progress := 0.5
 	fixturePath := writeJSON(t, dir, "widget-wire.json", []widgets.Request{
-		{Operation: widgets.Publish, Snapshot: &widgets.Snapshot{Title: "Recent notes", Text: "Published by Go", Route: "/notes?filter=recent%20notes", Items: []widgets.Item{{ID: "1", Title: "Shopping", Subtitle: "Milk\nBread"}}}},
+		{Operation: widgets.Publish, Kind: "notes", Snapshot: &widgets.Snapshot{
+			Title: "Recent notes", Text: "Published by Go", Route: "/notes?filter=recent%20notes",
+			Items:     []widgets.Item{{ID: "1", Title: "Shopping", Subtitle: "Milk\nBread"}},
+			Actions:   []widgets.Action{{ID: "new", Label: "New", Route: "/notes/new", Icon: "add", Style: "primary"}},
+			Accessory: &widgets.Accessory{Inline: "1 note", Label: "Notes", Value: "1", Progress: &progress, Icon: "compose"},
+		}},
 		{Operation: widgets.Clear}, {Operation: widgets.Status},
 	})
 	compileRunChecks(t, dir, "widget-checks", widgetSwiftChecks, "compile Widget DTOs", "execute Widget DTOs",
-		append([]string{"-O"}, swiftSources(t, dir, Sources, "GofastrWidgets.swift")...), []string{fixturePath})
+		append([]string{"-O"}, swiftSources(t, dir, Sources, "GofastrWidgets.swift", "GofastrQuickActions.swift", "GofastrSpotlight.swift")...), []string{fixturePath})
 }
 
 func TestWKWebViewServicesMounted(t *testing.T) {
@@ -2002,6 +2008,11 @@ import Foundation
         do { try invalid.validate(); fatalError("accepted duplicate widget items") } catch MobileWidgetFailure.invalid { }
         let state = try JSONEncoder().encode(MobileWidgetState(published: false))
         precondition(String(data: state, encoding: .utf8) == "{\"published\":false}")
+        precondition(requests[0].kind == "notes" && requests[0].snapshot?.actions?.first?.id == "new" && requests[0].snapshot?.accessory?.progress == 0.5)
+        let qa = MobileQuickActionsRequest(operation: "publish", items: [MobileQuickActionItem(id: "new", title: "New", icon: "add", route: "/notes/new")])
+        try qa.validate()
+        let sp = MobileSpotlightRequest(operation: "publish", domain: "notes", items: [MobileSpotlightItem(id: "n1", title: "Shopping", keywords: ["milk"], route: "/notes/1")])
+        try sp.validate()
     }
 }
 `

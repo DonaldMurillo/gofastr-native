@@ -1,5 +1,21 @@
 import Foundation
 
+struct MobileLiveActivityAction: Codable, Equatable, Hashable {
+    let id: String
+    let label: String
+    let icon: String?
+    let route: String
+    let style: String?
+
+    init(id: String, label: String, icon: String? = nil, route: String, style: String? = nil) {
+        self.id = id
+        self.label = label
+        self.icon = icon
+        self.route = route
+        self.style = style
+    }
+}
+
 struct MobileLiveActivity: Codable, Equatable, Hashable {
     let id: String
     let title: String
@@ -13,6 +29,7 @@ struct MobileLiveActivity: Codable, Equatable, Hashable {
     let accentHex: String?
     let route: String?
     let alertRevision: String?
+    let actions: [MobileLiveActivityAction]?
 
     func destinationURL(scheme: String) -> URL? {
         guard !scheme.isEmpty,
@@ -23,6 +40,7 @@ struct MobileLiveActivity: Codable, Equatable, Hashable {
 
     static func symbolName(for token: String?, fallback: String) -> String {
         switch token ?? "" {
+        case "add": return "plus.circle.fill"
         case "app": return "square.grid.2x2.fill"
         case "bars": return "chart.bar.fill"
         case "message": return "bubble.left.fill"
@@ -34,6 +52,9 @@ struct MobileLiveActivity: Codable, Equatable, Hashable {
         case "clock": return "clock.fill"
         case "person": return "person.fill"
         case "dot": return "circle.fill"
+        case "play": return "play.fill"
+        case "pause": return "pause.fill"
+        case "stop": return "stop.fill"
         default: return fallback
         }
     }
@@ -55,6 +76,7 @@ struct GofastrLiveActivityAttributes: ActivityAttributes {
         var trailingIcon: String
         var accentHex: String
         var route: String
+        var actions: [MobileLiveActivityAction]
     }
 
     var activityID: String
@@ -95,6 +117,12 @@ actor MobileLiveActivityCoordinator {
             return
         }
 
+        let validatedActions = Array((model.actions ?? []).prefix(2).filter {
+            MobileWidgetSnapshot.token($0.id)
+                && !$0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && MobileWidgetSnapshot.text($0.label, maximum: 32)
+                && MobileWidgetSnapshot.localRoute($0.route)
+        })
         let state = GofastrLiveActivityAttributes.ContentState(
             title: model.title,
             subtitle: model.subtitle ?? "",
@@ -105,7 +133,8 @@ actor MobileLiveActivityCoordinator {
             leadingTintHex: model.leadingTintHex ?? "",
             trailingIcon: model.trailingIcon ?? "message",
             accentHex: model.accentHex ?? "#34D399",
-            route: model.route ?? ""
+            route: model.route ?? "",
+            actions: validatedActions
         )
         let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(3600))
 

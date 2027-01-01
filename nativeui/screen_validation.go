@@ -111,6 +111,28 @@ func validateLiveActivity(la *LiveActivity) error {
 	if la.AlertRevision != "" && !uitext.Token(la.AlertRevision, 64) {
 		return errors.New("nativeui: invalid liveActivity alertRevision")
 	}
+	if len(la.Actions) > 2 {
+		return errors.New("nativeui: liveActivity allows at most 2 actions")
+	}
+	seenActions := map[string]bool{}
+	for _, action := range la.Actions {
+		if !uitext.Token(action.ID, 64) || seenActions[action.ID] {
+			return errors.New("nativeui: invalid or duplicate liveActivity action id")
+		}
+		if strings.TrimSpace(action.Label) == "" || !uitext.Plain(action.Label, 32) {
+			return errors.New("nativeui: invalid liveActivity action label")
+		}
+		if action.Icon != "" && !validLiveActivityIcon(action.Icon) {
+			return fmt.Errorf("nativeui: invalid liveActivity action icon %q", action.Icon)
+		}
+		if !uitext.LocalRoute(action.Route) {
+			return errors.New("nativeui: invalid liveActivity action route")
+		}
+		if action.Style != "" && action.Style != "primary" && action.Style != "destructive" {
+			return errors.New("nativeui: invalid liveActivity action style")
+		}
+		seenActions[action.ID] = true
+	}
 	return nil
 }
 
@@ -131,7 +153,7 @@ func validateLiveActivityTokens(la *LiveActivity) error {
 
 func validLiveActivityIcon(icon string) bool {
 	switch icon {
-	case "app", "bars", "message", "chat", "bell", "check", "call", "sparkle", "clock", "person", "dot":
+	case "add", "app", "bars", "bell", "call", "chat", "check", "clock", "dot", "message", "pause", "person", "play", "sparkle", "stop":
 		return true
 	default:
 		return false

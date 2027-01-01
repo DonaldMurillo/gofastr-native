@@ -3,6 +3,7 @@ package nativeui
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -684,6 +685,10 @@ func TestLiveActivityValidationAndWire(t *testing.T) {
 		AccentHex:      "#34D399",
 		Route:          "/chat/3",
 		AlertRevision:  "msg-42",
+		Actions: []LiveActivityAction{
+			{ID: "reply", Label: "Reply", Icon: "message", Route: "/chat/3?reply=1", Style: "primary"},
+			{ID: "mute", Label: "Mute", Icon: "pause", Route: "/chat/3?mute=1", Style: "destructive"},
+		},
 	}
 	scr := Screen{Route: "/home", Title: "Home", Text: "Hi", LiveActivity: valid}
 	if err := validateScreen(scr, nil); err != nil {
@@ -694,7 +699,7 @@ func TestLiveActivityValidationAndWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	var back LiveActivity
-	if err := json.Unmarshal(raw, &back); err != nil || back != *valid {
+	if err := json.Unmarshal(raw, &back); err != nil || !reflect.DeepEqual(back, *valid) {
 		t.Fatalf("round-trip mismatch: %+v err=%v", back, err)
 	}
 	cases := []struct {
@@ -708,6 +713,12 @@ func TestLiveActivityValidationAndWire(t *testing.T) {
 		{"bad icon", LiveActivity{ID: "a", Title: "Hi", TrailingIcon: "rocket"}, "invalid liveActivity trailingIcon"},
 		{"bad route", LiveActivity{ID: "a", Title: "Hi", Route: "https://example.com"}, "invalid liveActivity route"},
 		{"bad alert rev", LiveActivity{ID: "a", Title: "Hi", AlertRevision: "bad rev"}, "invalid liveActivity alertRevision"},
+		{"too many actions", LiveActivity{ID: "a", Title: "Hi", Actions: make([]LiveActivityAction, 3)}, "at most 2 actions"},
+		{"dup action id", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{{ID: "x", Label: "One", Route: "/a"}, {ID: "x", Label: "Two", Route: "/b"}}}, "liveActivity action id"},
+		{"blank action label", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{{ID: "x", Label: " ", Route: "/a"}}}, "liveActivity action label"},
+		{"bad action icon", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{{ID: "x", Label: "Go", Icon: "rocket", Route: "/a"}}}, "liveActivity action icon"},
+		{"bad action route", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{{ID: "x", Label: "Go", Route: "https://example.com"}}}, "liveActivity action route"},
+		{"bad action style", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{{ID: "x", Label: "Go", Route: "/a", Style: "ghost"}}}, "liveActivity action style"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -104,7 +104,7 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 	}
 	args := []string{"--sdk", t.sdk, "swiftc", "-parse-as-library", "-O", "-module-name", "GofastrHost",
 		"-target", t.triple, "-sdk", sdk, "-F", slice, "-framework", a.Prefix,
-		"-framework", "Contacts", "-framework", "ContactsUI", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-Xlinker", "-weak_framework", "-Xlinker", "ActivityKit", "-lresolv",
+		"-framework", "Contacts", "-framework", "ContactsUI", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-Xlinker", "-weak_framework", "-Xlinker", "ActivityKit", "-Xlinker", "-weak_framework", "-Xlinker", "CoreSpotlight", "-lresolv",
 		"-o", filepath.Join(appDir, a.Exe)}
 	args = append(append(args, iosFrameworkArgs(a.Extensions)...), sources...)
 	if a.IOSAppIntents != "" {

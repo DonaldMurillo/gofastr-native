@@ -2,6 +2,30 @@
 
 ## v0.18.0
 
+- **iOS widgets, interactive actions, Live Activity actions, Quick Actions,
+  Spotlight, Siri App Intents, and iOS 18+ ControlWidgets** (`device/widgets`,
+  `device/quickactions`, `device/spotlight`, `nativeui`, `nativeui/appintents`,
+  `render/ios`, `render/android`, `cmd/gofastr-native`):
+  `device/widgets` adds named widget kinds (`Request.Kind`, up to `MaxKinds`),
+  Lock Screen / StandBy `Accessory` payloads, and `Action` icons/styles, and
+  native iOS now implements `widget-actions/v1` parity alongside Lock Screen
+  (`.accessoryCircular`, `.accessoryRectangular`, `.accessoryInline`) and iOS
+  17+ `AppIntentConfiguration` multi-kind feed selection in
+  `GofastrWidgetExtension.swift`. `nativeui.LiveActivity` adds up to 2
+  interactive `Actions` rendered on both Lock Screen and expanded Dynamic
+  Island views. New shared contracts `device/quickactions` (`quick-actions/v1`,
+  iOS `UIApplicationShortcutItem` and Android API 25+ `ShortcutManager`) and
+  `device/spotlight` (`spotlight/v1`, iOS CoreSpotlight + App Group entity
+  storage) validate registered routes and enforce explicit non-committing
+  actions. `nativeui/appintents` adds `Manifest` (`Enums`, Spotlight-backed
+  `Entities`/`IndexedEntity`, typed `ParamBool`/`ParamInt`/`ParamEnum`/`ParamEntity`,
+  Siri `{$param}` phrases, `ParameterSummary`, spoken `Dialog`, `ModeBackground`
+  dispatch via `iosintentbind.Resolve`, and iOS 18+ `ControlWidget` generation
+  into `Widget.appex`). Verified with Go unit tests, capability-matrix parity
+  checks, and `internal/repocheck` on Linux. macOS Swift compilation, iOS
+  Simulator, Android emulator, Siri, WidgetKit, ActivityKit, Control Center,
+  Spotlight, and physical device checks remain NOT RUN.
+
 - **UIKit drag handles and anchored menu popovers** (`nativeui`, `render/ios`):
   `DragHandle(id)` (`DragSource.HandleID`) scopes drag gestures to a handle
   view, delivers touches through transparent drag handles and yields scroll

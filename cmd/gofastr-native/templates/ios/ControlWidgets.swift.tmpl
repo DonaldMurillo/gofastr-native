@@ -1,0 +1,101 @@
+#if canImport(AppIntents) && canImport(WidgetKit)
+import AppIntents
+import Foundation
+import SwiftUI
+import WidgetKit
+
+@available(iOSApplicationExtension 18.0, *)
+private enum GofastrControlStateStore {
+    static let filename = "gofastr-control-state-v1.json"
+
+    private static var fileURL: URL? {
+        let group = GofastrWidgetConfiguration.group
+        guard !group.isEmpty,
+              let dir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
+        return dir.appendingPathComponent(filename, isDirectory: false)
+    }
+
+    static func bool(for key: String) -> Bool {
+        guard let url = fileURL,
+              let data = try? Data(contentsOf: url), data.count <= 8_192,
+              let map = try? JSONDecoder().decode([String: Bool].self, from: data) else { return false }
+        return map[key] == true
+    }
+
+    static func set(_ value: Bool, for key: String) {
+        guard let url = fileURL else { return }
+        var map: [String: Bool] = [:]
+        if let data = try? Data(contentsOf: url), data.count <= 8_192,
+           let decoded = try? JSONDecoder().decode([String: Bool].self, from: data) {
+            map = decoded
+        }
+        map[key] = value
+        if let encoded = try? JSONEncoder().encode(map), encoded.count <= 8_192 {
+            try? encoded.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+}
+{{range .Controls}}{{if eq .Kind "toggle"}}
+@available(iOSApplicationExtension 18.0, *)
+struct GofastrControlToggleIntent_{{id .ID}}: SetValueIntent {
+    static var title: LocalizedStringResource = {{swift .Title}}
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: {{swift (or .ValueLabel .Title)}})
+    var value: Bool
+
+    func perform() async throws -> some IntentResult {
+        GofastrControlStateStore.set(value, for: {{swift .StateKey}})
+        ControlCenter.shared.reloadControls(ofKind: "dev.gofastr.control." + {{swift .ID}})
+        return .result()
+    }
+}
+
+@available(iOSApplicationExtension 18.0, *)
+struct GofastrControl_{{id .ID}}: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "dev.gofastr.control." + {{swift .ID}}) {
+            ControlWidgetToggle(
+                {{swift .Title}},
+                isOn: GofastrControlStateStore.bool(for: {{swift .StateKey}}),
+                action: GofastrControlToggleIntent_{{id .ID}}()
+            ) { isOn in
+                Label(isOn ? {{swift (or .ValueLabel .Title)}} : {{swift .Title}}, systemImage: {{swift (or .SystemImage "app")}})
+            }
+        }
+        .displayName({{swift (or .DisplayName .Title)}})
+{{if .Description}}        .description({{swift .Description}})
+{{end}}    }
+}
+{{else}}
+@available(iOSApplicationExtension 18.0, *)
+struct GofastrControlOpenIntent_{{id .ID}}: AppIntent {
+    static var title: LocalizedStringResource = {{swift .Title}}
+    static var openAppWhenRun: Bool = true
+
+    func perform() async throws -> some IntentResult & OpensIntent {
+        return .result(opensIntent: self)
+    }
+}
+
+@available(iOSApplicationExtension 18.0, *)
+struct GofastrControl_{{id .ID}}: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "dev.gofastr.control." + {{swift .ID}}) {
+            ControlWidgetButton(action: GofastrControlOpenIntent_{{id .ID}}()) {
+                Label({{swift .Title}}, systemImage: {{swift (or .SystemImage "app")}})
+            }
+        }
+        .displayName({{swift (or .DisplayName .Title)}})
+{{if .Description}}        .description({{swift .Description}})
+{{end}}    }
+}
+{{end}}{{end}}
+@available(iOSApplicationExtension 18.0, *)
+struct GofastrGeneratedControlsBundle: WidgetBundle {
+    @WidgetBundleBuilder
+    var body: some Widget {
+{{range .Controls}}        GofastrControl_{{id .ID}}()
+{{end}}    }
+}
+#endif
