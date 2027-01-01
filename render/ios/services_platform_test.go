@@ -2267,11 +2267,14 @@ func TestScreenOrientationWiring(t *testing.T) {
 			"override var supportedInterfaceOrientations: UIInterfaceOrientationMask",
 			"host.releaseAllOrientation(in: window)",
 			"host.releaseOrientation(owner: keepAwakeOwner, in: viewIfLoaded?.window)",
+			"host.orientation.isOwned(by: keepAwakeOwner)",
+			"host.recheckOrientationFullScreen(in: window)",
 			"var orientationController: MobileScreenOrientationController { host.orientation }",
 		},
 		"GofastrNavigation.swift": {
 			"class MobileNavigationController: UINavigationController",
 			"override var supportedInterfaceOrientations: UIInterfaceOrientationMask",
+			"(selectedViewController as? UINavigationController)?.topViewController ?? selectedViewController",
 		},
 		"GofastrScreenOrientation.swift": {
 			"UIWindowScene.GeometryPreferences.iOS",
@@ -2316,6 +2319,11 @@ enum ScreenOrientationChecks {
         precondition(!MobileOrientationMask.supportsGeometryUpdate(isPad: false, isCatalyst: true, ios16OrNewer: true, requiresFullScreen: true))
         precondition(!MobileOrientationMask.supportsGeometryUpdate(isPad: true, isCatalyst: false, ios16OrNewer: true, requiresFullScreen: false))
         precondition(MobileOrientationMask.supportsGeometryUpdate(isPad: true, isCatalyst: false, ios16OrNewer: true, requiresFullScreen: true))
+
+        precondition(MobileOrientationMask.declaredMask(infoDictionary: nil, isPad: false) == .allButUpsideDown)
+        precondition(MobileOrientationMask.declaredMask(infoDictionary: nil, isPad: true) == .all)
+        let upsideDownOnly = MobileOrientationMask.fromInfoPlistStrings(["UIInterfaceOrientationPortraitUpsideDown"])
+        precondition(upsideDownOnly.resolvedTarget(for: "portrait") == .portraitUpsideDown)
 
         let iphoneInfo: [String: Any] = ["UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"]]
         let iphoneDeclared = MobileOrientationMask.declaredMask(infoDictionary: iphoneInfo, isPad: false)

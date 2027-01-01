@@ -9,11 +9,14 @@ save outcome unknown. See [calendar events](../../docs/calendar-events.md).
 The main screen shows the available [scanner modes](../../docs/scanner.md).
 On iOS, **Scan selected image** works with camera access disabled.
 
-On native Android, open **App orientation** and enter text in **Sample draft**.
-Choose **Request portrait**, or use **More actions** for **Request landscape**
-and **Restore app preference**. Check that the text and caret stay in place
-when Android rotates. Leave the screen or background the app to release the
-override. The result reports that the request was accepted.
+On native Android and UIKit (iOS 16+ with declared orientations; iPadOS requires
+`UIRequiresFullScreen`), open **App orientation** and enter text in
+**Sample draft**. Choose **Request portrait**, or use **More actions** for
+**Request landscape** and **Restore app preference**. Check that the text and
+caret stay in place when the device rotates. Leave the screen or background the
+app to release the override. The result reports that the request was accepted.
+See [Android orientation](../../docs/android.md#app-orientation) and
+[UIKit screen orientation](../../render/ios/docs/services.md#screen-orientation).
 
 ## Language and time zone on Android
 
