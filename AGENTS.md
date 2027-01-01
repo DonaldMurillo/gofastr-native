@@ -42,6 +42,10 @@ when you made the change.
   State the fact.
 - Say NOT RUN for checks that did not run. Do not promote a build, a launch
   screenshot or a simulator run to a hardware or accessibility pass.
+- Capabilities marked `VerifyRealDevice` (`real-device-required`) in
+  `nativeui.CapabilityMatrix()` remain `Pending real-device check` until
+  verified on physical hardware; unit tests and simulator/emulator runs cannot
+  sign them off.
 - Keep `docs/design/status.md` true when you change what works.
 
 ## Dependencies and assets
@@ -64,9 +68,10 @@ when you made the change.
   repository also enrolls the PR automatically.
 - Merge only with `ready-to-merge` on, no blocking label, and a review of the
   latest commit that has nothing left to fix, including points in the review's
-  body. Reply to every thread and resolve it first. A pre-tool hook
-  (`scripts/merge-gate.sh`) refuses the merge until the labels allow it and
-  every thread is resolved. The labels:
+  body. Run `./scripts/pr-review-findings.sh <number> --gate` and reply to
+  every thread and resolve it first. A pre-tool hook (`scripts/merge-gate.sh`)
+  refuses the merge until the labels allow it, every thread is resolved, and no
+  reviewer has an active `CHANGES_REQUESTED` review. The labels:
   - `agent-working` (blocks): the author sets it on opening the PR and before
     each round of changes.
   - `ready-to-merge`: when finished, the author takes `agent-working` off and
