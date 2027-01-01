@@ -80,7 +80,7 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 	if a.ReceiveShares {
 		add("Share extension", a.ID+".Share", s.shareProfile, false)
 	}
-	if a.Widgets {
+	if a.hasIOSWidgetExtension() {
 		add("Widget extension", a.ID+".Widget", s.widgetProfile, false)
 	}
 	add("app", a.ID, s.appProfile, a.SecureStorage)
@@ -97,7 +97,7 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 		rep.IOS.CertificateSHA1 = identity
 	}
 	decode := !r.dryRun || profileDecoderInjected
-	exact := a.AppGroup != "" || a.ReceiveShares || a.Widgets || a.Push
+	exact := a.AppGroup != "" || a.ReceiveShares || a.hasIOSWidgetExtension() || a.Push
 	distributionKind := ""
 	for _, id := range signer.order {
 		b := signer.bundles[id]
@@ -195,8 +195,8 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 	} else {
 		rep.NotRun("install and launch on a registered iPhone", "run --platform ios-device --device <id>, then check the app by hand")
 	}
-	if a.ReceiveShares || a.Widgets {
-		rep.NotRun("share extension and widget on device through the app-group container", "manual device gate")
+	if a.ReceiveShares || a.hasIOSWidgetExtension() {
+		rep.NotRun("share extension, widget, and Live Activity on device", "manual device gate")
 	}
 	if a.SecureStorage {
 		rep.NotRun("Keychain isolation on device (extension cannot read the app's item)", "manual device gate")

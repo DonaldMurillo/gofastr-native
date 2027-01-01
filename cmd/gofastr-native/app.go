@@ -87,6 +87,7 @@ type app struct {
 	ReceiveShares, SecureStorage, NetworkStatus, BluetoothLE bool
 	AndroidLocalNetwork                                      bool
 	AndroidNFC, AndroidSteps, Calendar, Location, Widgets    bool
+	LiveActivities                                           bool
 	SignInWithApple, Push, AndroidGeofences                  bool
 	AndroidBackgroundLocation, Contacts                      bool
 	CalendarUsage, BiometricUsage, LocationUsage             string

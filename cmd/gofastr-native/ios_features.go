@@ -20,16 +20,18 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 	type feature struct {
 		enabled                     bool
 		name, module, plist, shared string
+		extraShared                 []string
 		sources                     fs.ReadFileFS
 		frameworks                  []string
+		weakFrameworks              []string
 	}
 	widgetSources, err := fs.Sub(renderios.WidgetSources, "widget-extension")
 	if err != nil {
 		return err
 	}
 	features := []feature{
-		{a.ReceiveShares, "Share", "GofastrShareExtension", "ShareExtension.plist.tmpl", "GofastrIncomingShares.swift", shareextension.Sources, []string{"UIKit", "Social", "UniformTypeIdentifiers"}},
-		{a.Widgets, "Widget", "GofastrWidgetExtension", "WidgetExtension.plist.tmpl", "GofastrWidgets.swift", widgetSources.(fs.ReadFileFS), []string{"SwiftUI", "WidgetKit"}},
+		{a.ReceiveShares, "Share", "GofastrShareExtension", "ShareExtension.plist.tmpl", "GofastrIncomingShares.swift", nil, shareextension.Sources, []string{"UIKit", "Social", "UniformTypeIdentifiers"}, nil},
+		{a.hasIOSWidgetExtension(), "Widget", "GofastrWidgetExtension", "WidgetExtension.plist.tmpl", "GofastrWidgets.swift", []string{"GofastrLiveActivities.swift"}, widgetSources.(fs.ReadFileFS), []string{"SwiftUI", "WidgetKit"}, []string{"ActivityKit"}},
 	}
 	for _, f := range features {
 		if !f.enabled {
@@ -53,7 +55,7 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 			if err != nil {
 				return err
 			}
-			return writeSource(filepath.Join(directory, f.shared), content)
+			return writeExtensionSharedFiles(directory, f.shared, content, f.extraShared)
 		}); err != nil {
 			return err
 		}
@@ -65,10 +67,11 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 		for _, framework := range f.frameworks {
 			args = append(args, "-framework", framework)
 		}
+		args = appendWeakFrameworks(args, f.weakFrameworks)
 		if f.name == "Share" {
 			args = append(args, "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain")
 		}
-		args = append(append(args, "-o", filepath.Join(bundle, ext.Exe)), append(sources, filepath.Join(directory, f.shared))...)
+		args = append(append(args, "-o", filepath.Join(bundle, ext.Exe)), appendExtensionSharedPaths(sources, directory, f.shared, f.extraShared)...)
 		if err := r.run("compile "+f.name+" extension", "xcrun", args...); err != nil {
 			return err
 		}
@@ -86,4 +89,35 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 		}
 	}
 	return nil
+}
+
+func writeExtensionSharedFiles(directory, shared string, content []byte, extra []string) error {
+	if err := writeSource(filepath.Join(directory, shared), content); err != nil {
+		return err
+	}
+	for _, name := range extra {
+		data, err := renderios.Sources.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		if err := writeSource(filepath.Join(directory, name), data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func appendWeakFrameworks(args, frameworks []string) []string {
+	for _, framework := range frameworks {
+		args = append(args, "-Xlinker", "-weak_framework", "-Xlinker", framework)
+	}
+	return args
+}
+
+func appendExtensionSharedPaths(sources []string, directory, shared string, extra []string) []string {
+	out := append(sources, filepath.Join(directory, shared))
+	for _, name := range extra {
+		out = append(out, filepath.Join(directory, name))
+	}
+	return out
 }

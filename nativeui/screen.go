@@ -52,6 +52,27 @@ type Screen struct {
 	// NotificationAreaMenu adds entries to the opt-in Windows notification
 	// icon's context menu while this screen is active in the main window.
 	NotificationAreaMenu []MenuEntry `json:"notificationAreaMenu,omitempty"`
+	// LiveActivity describes an optional ongoing activity shown in the iOS
+	// Dynamic Island and Lock Screen when the app is built with --live-activities.
+	// Nil ends any active Live Activity. Other renderers ignore this field.
+	LiveActivity *LiveActivity `json:"liveActivity,omitempty"`
+}
+
+// LiveActivity describes one bounded public activity rendered in the iOS
+// Dynamic Island and Lock Screen. Never include secrets in it.
+type LiveActivity struct {
+	ID             string `json:"id"`
+	Title          string `json:"title"`
+	Subtitle       string `json:"subtitle,omitempty"`
+	Body           string `json:"body,omitempty"`
+	Badge          string `json:"badge,omitempty"`
+	LeadingIcon    string `json:"leadingIcon,omitempty"`
+	LeadingText    string `json:"leadingText,omitempty"`
+	LeadingTintHex string `json:"leadingTintHex,omitempty"`
+	TrailingIcon   string `json:"trailingIcon,omitempty"`
+	AccentHex      string `json:"accentHex,omitempty"`
+	Route          string `json:"route,omitempty"`
+	AlertRevision  string `json:"alertRevision,omitempty"`
 }
 
 // Progress is a read-only, determinate indicator. Label names the task.

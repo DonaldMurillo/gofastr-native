@@ -116,6 +116,7 @@ Flags (build, run):
   --android-screen-share  let gofastr.rtc/v1 calls share the whole screen on native Android
   --picture-in-picture  enable Picture-in-Picture video playback on native Android
   --widgets     package a home-screen widget; requires --url-scheme
+  --live-activities  enable iOS Live Activities and Dynamic Island; requires --url-scheme
   --background-refresh  let Go schedule periodic work while the app is closed
                 (iOS BGTaskScheduler, Android JobScheduler);
                 the --pkg package must export BackgroundRefresh(int64) error

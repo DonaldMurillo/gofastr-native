@@ -102,7 +102,7 @@ func requireSwift(t *testing.T) {
 var rendererSourceFiles = []string{
 	"GofastrComponents.swift", "GofastrComponentExtensions.swift", "GofastrActions.swift", "GofastrFiles.swift", "GofastrFileStreams.swift", "GofastrBookmarks.swift", "GofastrFolderImport.swift", "GofastrMediaPicker.swift",
 	"GofastrPresentation.swift", "GofastrImages.swift", "GofastrAttachments.swift", "GofastrServices.swift", "GofastrServiceExtensions.swift", "GofastrExtensionHost.swift", "GofastrSwiftUIBridge.swift",
-	"GofastrIncomingShares.swift", "GofastrSecureStorage.swift", "GofastrCalendar.swift", "GofastrWidgets.swift", "GofastrLocation.swift", "GofastrScanner.swift", "GofastrBackgroundRefresh.swift", "GofastrIAPWire.swift",
+	"GofastrIncomingShares.swift", "GofastrSecureStorage.swift", "GofastrCalendar.swift", "GofastrWidgets.swift", "GofastrLiveActivities.swift", "GofastrLocation.swift", "GofastrScanner.swift", "GofastrBackgroundRefresh.swift", "GofastrIAPWire.swift",
 	"GofastrDeviceSnapshots.swift", "GofastrSpeechSession.swift",
 	"GofastrWebLinks.swift", "GofastrARPlacement.swift", "GofastrPushInbox.swift", "GofastrNotifications.swift", "GofastrClipboard.swift",
 	"GofastrPDFPreview.swift", "GofastrPrint.swift",

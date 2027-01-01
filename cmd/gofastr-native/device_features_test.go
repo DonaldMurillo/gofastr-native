@@ -236,6 +236,31 @@ func TestIOSDeviceFeatureExtensionsCompileAgainstSimulatorSDK(t *testing.T) {
 	}
 }
 
+func TestLiveActivitiesFlagsAndExtensionBuild(t *testing.T) {
+	a := nativeApp(t)
+	a.LiveActivities = true
+	if validateDeviceFeatures(a, "ios-sim") == nil {
+		t.Fatal("expected --live-activities without --url-scheme to fail")
+	}
+	a.URLScheme = "tally"
+	if validateDeviceFeatures(a, "android-emu") == nil {
+		t.Fatal("expected --live-activities on Android to fail")
+	}
+	must(t, validateDeviceFeatures(a, "ios-sim"))
+	plist := renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)
+	wellFormed(t, "live-activities Info.plist", plist)
+	assertContainsAll(t, "live-activities Info.plist", string(plist),
+		"<key>NSSupportsLiveActivities</key><true/>",
+		"<key>GofastrLiveActivities</key><true/>",
+		"<key>GofastrLiveActivityScheme</key><string>tally</string>",
+	)
+	var plan bytes.Buffer
+	must(t, buildIOSFeatureExtensions(&runner{ctx: context.Background(), dryRun: true, out: &plan}, a, t.TempDir(), filepath.Join(t.TempDir(), "App.app"), "/SDK", "arm64-apple-ios16.0-simulator"))
+	assertContainsAll(t, "live-activity extension plan", plan.String(),
+		"GofastrWidgetExtension.swift", "GofastrLiveActivities.swift", "-Xlinker -weak_framework -Xlinker ActivityKit", "Widget.appex",
+	)
+}
+
 func TestURLSchemePackagingIsOptIn(t *testing.T) {
 	a := nativeApp(t)
 	for _, scheme := range []string{"", "notes-demo", "dev.gofastr.notes"} {
