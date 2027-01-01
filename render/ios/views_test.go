@@ -792,7 +792,7 @@ func TestTabBadgeSwiftContract(t *testing.T) {
 	requireTokenMap(t, map[string][]string{
 		"GofastrComponents.swift": {"struct MobileTab: Decodable, Equatable", "let badge: String?", "let badgeColor: String?", "let sheet: Bool?"},
 		"GofastrNavigation.swift": {"func syncTabs(_ tabs: [MobileTab]?, generation: Int)", "generation > appliedTabMetadataGeneration", "item.badgeValue = badge", "item.badgeColor = MobileViewTreeHost.color(hex: hex)", "private func presentSheetTab(_ tab: MobileTab, from current: UINavigationController)", "tabModels[target].sheet == true", "host.open(tab.route, from: retaining, replacing: false", "self.syncTabs(screen.tabs, generation: controller.tabMetadataGeneration)"},
-		"GofastrNative.swift":     {"private var owningTabController: MobileTabController?", "private func syncTabBadges()", "tabController.syncTabs(tabs, generation: tabMetadataGeneration)", "func nextTabMetadataGeneration() -> Int"},
+		"GofastrNative.swift":     {"private var owningTabController: MobileTabController?", "private func syncTabBadges()", "tabController.syncTabs(tabs, generation: tabMetadataGeneration)", "func nextTabMetadataGeneration() -> Int", "private func dismissOrPopOnLeave()"},
 	}, "%s lost Tab.Badge or Tab.Sheet wiring")
 	wire := mustVal(json.Marshal(nativeui.Tab{
 		ID: "more", Label: "More", Route: "/more", Badge: "3", BadgeColor: "#6366F1", Sheet: true,

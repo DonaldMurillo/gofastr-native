@@ -5379,7 +5379,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     @objc private func close() {
         if protectionReturnRoute != nil {
             guard !navigationBlocked else { return }
-            discardProtectedChanges { [weak self] safe in if safe { self?.navigationController?.popViewController(animated: true) } }
+            discardProtectedChanges { [weak self] safe in if safe { self?.dismissOrPopOnLeave() } }
             return
         }
         guard !navigationBlocked, let draft = screen.form?.draft else { return }
@@ -5684,12 +5684,24 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
+    private func dismissOrPopOnLeave() {
+        if let nav = navigationController {
+            if nav.viewControllers.first === self, nav.presentingViewController != nil {
+                nav.dismiss(animated: true)
+            } else {
+                nav.popViewController(animated: true)
+            }
+        } else if presentingViewController != nil {
+            dismiss(animated: true)
+        }
+    }
+
     private func leave(_ choice: String) {
         guard !navigationBlocked else { return }
         guard instance != nil else {
             clearSecureFields()
             if choice == "discard", let draft = screen.form?.draft { UserDefaults.standard.removeObject(forKey: draft.key) }
-            navigationController?.popViewController(animated: true)
+            dismissOrPopOnLeave()
             return
         }
         bufferRevision += 1
@@ -5709,7 +5721,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.editor = editor
             self.clearSecureFields()
             self.finishCheckpointDeferral(discarded: true)
-            self.navigationController?.popViewController(animated: true)
+            self.dismissOrPopOnLeave()
         }
     }
 
