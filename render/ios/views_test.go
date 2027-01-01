@@ -790,20 +790,23 @@ print("LOCALIZATION_OK")
 func TestTabBadgeSwiftContract(t *testing.T) {
 	t.Parallel()
 	requireTokenMap(t, map[string][]string{
-		"GofastrComponents.swift": {"struct MobileTab: Decodable, Equatable", "let badge: String?", "let badgeColor: String?"},
-		"GofastrNavigation.swift": {"func syncTabs(_ tabs: [MobileTab]?, generation: Int)", "generation > appliedTabMetadataGeneration", "item.badgeValue = badge", "item.badgeColor = MobileViewTreeHost.color(hex: hex)"},
-		"GofastrNative.swift":     {"private func syncTabBadges()", "tabController.syncTabs(tabs, generation: tabMetadataGeneration)", "func nextTabMetadataGeneration() -> Int"},
-	}, "%s lost Tab.Badge wiring")
+		"GofastrComponents.swift": {"struct MobileTabItem: Decodable, Equatable", "struct MobileTab: Decodable, Equatable", "let badge: String?", "let badgeColor: String?", "let sheet: Bool?", "var items: [MobileTabItem]?"},
+		"GofastrNavigation.swift": {"func syncTabs(_ tabs: [MobileTab]?, generation: Int)", "generation > appliedTabMetadataGeneration", "item.badgeValue = badge", "item.badgeColor = MobileViewTreeHost.color(hex: hex)", "private func presentSheetTab(_ tab: MobileTab, from current: UINavigationController)", "private func presentTabMenu(at target: Int, from current: UINavigationController)", "tabModels[target].isMenuTab", "tabModels[target].sheet == true", "host.open(route, from: retaining, replacing: false", "self.syncTabs(screen.tabs, generation: controller.tabMetadataGeneration)"},
+		"GofastrNative.swift":     {"private var owningTabController: MobileTabController?", "private func syncTabBadges()", "tabController.syncTabs(tabs, generation: tabMetadataGeneration)", "func nextTabMetadataGeneration() -> Int", "private func dismissOrPopOnLeave()"},
+	}, "%s lost Tab.Badge, Tab.Sheet, or Tab.Items wiring")
 	wire := mustVal(json.Marshal(nativeui.Tab{
-		ID: "chat", Label: "Chat", Route: "/chat", Badge: "3", BadgeColor: "#6366F1",
+		ID: "more", Label: "More", Route: "/more", Badge: "3", BadgeColor: "#6366F1",
+		Items: []nativeui.TabItem{{ID: "chat", Label: "Chat", Route: "/chat?tab=more", Icon: "bubble.left", Badge: "3"}},
 	}))(t)
 	driver := `
 import Foundation
 let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
 let tab = try JSONDecoder().decode(MobileTab.self, from: data)
-precondition(tab.id == "chat")
+precondition(tab.id == "more")
 precondition(tab.badge == "3")
 precondition(tab.badgeColor == "#6366F1")
+precondition(tab.isMenuTab)
+precondition(tab.items?.count == 1 && tab.items?[0].route == "/chat?tab=more" && tab.items?[0].badge == "3")
 print("TAB_BADGE_OK")
 `
 	runSwiftComponentsDriver(t, "tab_badge_check", wire, driver, "TAB_BADGE_OK", true)

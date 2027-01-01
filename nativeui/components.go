@@ -643,27 +643,64 @@ func (app *App) validateTabs(screen Screen) error {
 		return errors.New("nativeui: invalid tab shell")
 	}
 	seen, roots := make(map[string]bool), make(map[string]bool)
+	regular := 0
 	for _, tab := range screen.Tabs {
-		if !behavior.SafeToken(tab.ID) || seen[tab.ID] || strings.TrimSpace(tab.Label) == "" || tab.Icon != "" && !behavior.SafeToken(string(tab.Icon)) {
-			return errors.New("nativeui: invalid or duplicate tab")
+		if err := app.validateTab(tab, seen, roots); err != nil {
+			return err
 		}
-		if tab.Badge != "" && !uitext.Plain(tab.Badge, 16) {
-			return errors.New("nativeui: invalid tab badge")
-		}
-		if tab.BadgeColor != "" && !validHexColor(tab.BadgeColor) {
-			return fmt.Errorf("nativeui: invalid tab badgeColor %q", tab.BadgeColor)
-		}
-		root, err := app.Resolve(tab.Route)
-		if err != nil {
-			return fmt.Errorf("nativeui: invalid tab destination: %w", err)
-		}
-		if root.Path != tab.Route || strings.ContainsAny(root.Path, "{}") || roots[tab.Route] {
-			return errors.New("nativeui: tabs require distinct registered literal roots")
+		if !tab.Sheet && len(tab.Items) == 0 {
+			regular++
 		}
 		seen[tab.ID], roots[tab.Route] = true, true
 	}
+	if len(screen.Tabs) != 0 && regular == 0 {
+		return errors.New("nativeui: at least one tab must not be a sheet")
+	}
 	if len(screen.Tabs) != 0 && !seen[screen.ActiveTab] {
 		return errors.New("nativeui: active tab must identify a declared tab")
+	}
+	return nil
+}
+
+func (app *App) validateTab(tab Tab, seen, roots map[string]bool) error {
+	if !behavior.SafeToken(tab.ID) || seen[tab.ID] || strings.TrimSpace(tab.Label) == "" || tab.Icon != "" && !behavior.SafeToken(string(tab.Icon)) {
+		return errors.New("nativeui: invalid or duplicate tab")
+	}
+	if tab.Badge != "" && !uitext.Plain(tab.Badge, 16) {
+		return errors.New("nativeui: invalid tab badge")
+	}
+	if tab.BadgeColor != "" && !validHexColor(tab.BadgeColor) {
+		return fmt.Errorf("nativeui: invalid tab badgeColor %q", tab.BadgeColor)
+	}
+	root, err := app.Resolve(tab.Route)
+	if err != nil {
+		return fmt.Errorf("nativeui: invalid tab destination: %w", err)
+	}
+	if root.Path != tab.Route || strings.ContainsAny(root.Path, "{}") || roots[tab.Route] {
+		return errors.New("nativeui: tabs require distinct registered literal roots")
+	}
+	if tab.Sheet && len(tab.Items) != 0 {
+		return errors.New("nativeui: tab cannot combine sheet and items")
+	}
+	return app.validateTabItems(tab.Items)
+}
+
+func (app *App) validateTabItems(items []TabItem) error {
+	if len(items) > 32 {
+		return errors.New("nativeui: too many tab items")
+	}
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		if !behavior.SafeToken(item.ID) || seen[item.ID] || !uitext.Plain(item.Label, 256) || (item.Icon != "" && !behavior.SafeToken(string(item.Icon))) {
+			return errors.New("nativeui: invalid or duplicate tab item")
+		}
+		if item.Badge != "" && !uitext.Plain(item.Badge, 16) {
+			return errors.New("nativeui: invalid tab item badge")
+		}
+		if _, err := app.Resolve(item.Route); err != nil {
+			return fmt.Errorf("nativeui: invalid tab item destination: %w", err)
+		}
+		seen[item.ID] = true
 	}
 	return nil
 }
