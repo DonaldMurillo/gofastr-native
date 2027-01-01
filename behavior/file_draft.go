@@ -30,8 +30,9 @@ var (
 )
 
 type FileDraftStore struct {
-	root string
-	mu   *sync.Mutex
+	root     string
+	identity os.FileInfo
+	mu       *sync.Mutex
 }
 
 type draftFile struct {
@@ -68,11 +69,22 @@ func NewFileDraftStore(root string) (*FileDraftStore, error) {
 	if err := privatefile.Harden(root, true); err != nil {
 		return nil, err
 	}
+	// Capture identity from an open handle. In particular, Windows can defer
+	// looking up the file ID for metadata obtained from a path.
+	dir, err := os.Open(root)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	store.identity, err = dir.Stat()
+	if err != nil {
+		return nil, err
+	}
 	return store, nil
 }
 
 func (store *FileDraftStore) Load(ctx context.Context, key string) (Snapshot, bool, error) {
-	path, err := store.path(key)
+	name, err := draftName(key)
 	if err != nil {
 		return Snapshot{}, false, err
 	}
@@ -81,7 +93,13 @@ func (store *FileDraftStore) Load(ctx context.Context, key string) (Snapshot, bo
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, false, err
 	}
-	return readDraftFile(path)
+	root, err := store.openRoot()
+	if err != nil {
+		return Snapshot{}, false, err
+	}
+	defer root.Close()
+	draft, info, err := readDraftFile(root, name)
+	return draft, info != nil, err
 }
 
 func (store *FileDraftStore) Put(ctx context.Context, key string, snapshot Snapshot) error {
@@ -96,7 +114,7 @@ func (store *FileDraftStore) PutIfRevision(ctx context.Context, key string, snap
 }
 
 func (store *FileDraftStore) put(ctx context.Context, key string, snapshot Snapshot, expected *DraftRevision, conditional bool) error {
-	path, err := store.path(key)
+	name, err := draftName(key)
 	if err != nil {
 		return err
 	}
@@ -108,7 +126,13 @@ func (store *FileDraftStore) put(ctx context.Context, key string, snapshot Snaps
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	existing, exists, err := readDraftFile(path)
+	root, err := store.openRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	existing, info, err := readDraftFile(root, name)
+	exists := info != nil
 	if err != nil {
 		return err
 	}
@@ -131,11 +155,11 @@ func (store *FileDraftStore) put(ctx context.Context, key string, snapshot Snaps
 	if len(encoded) > MaxDraftBytes {
 		return ErrDraftTooLarge
 	}
-	return privatefile.WriteFile(ctx, store.root, ".draft-*", path, encoded)
+	return privatefile.WriteIn(ctx, root, name, encoded)
 }
 
 func (store *FileDraftStore) ClearIfRevision(ctx context.Context, key string, expected DraftRevision) (bool, error) {
-	path, err := store.path(key)
+	name, err := draftName(key)
 	if err != nil {
 		return false, err
 	}
@@ -147,70 +171,102 @@ func (store *FileDraftStore) ClearIfRevision(ctx context.Context, key string, ex
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	draft, exists, err := readDraftFile(path)
-	if err != nil || !exists || !expected.Matches(draft) {
+	root, err := store.openRoot()
+	if err != nil {
 		return false, err
 	}
-	if err := os.Remove(path); err != nil {
+	defer root.Close()
+	draft, info, err := readDraftFile(root, name)
+	if err != nil || info == nil || !expected.Matches(draft) {
 		return false, err
 	}
-	return true, store.syncDirectory()
+	current, err := root.Lstat(name)
+	if err != nil {
+		return false, err
+	}
+	if !current.Mode().IsRegular() || !os.SameFile(info, current) {
+		return false, ErrDraftConflict
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := root.Remove(name); err != nil {
+		return false, err
+	}
+	return true, privatefile.SyncRoot(root)
 }
 
-func (store *FileDraftStore) path(key string) (string, error) {
+func (store *FileDraftStore) openRoot() (*os.Root, error) {
+	root, err := os.OpenRoot(store.root)
+	if err != nil {
+		return nil, err
+	}
+	info, err := root.Stat(".")
+	if err != nil || !os.SameFile(store.identity, info) {
+		root.Close()
+		return nil, errors.New("behavior: draft directory changed")
+	}
+	return root, nil
+}
+
+func draftName(key string) (string, error) {
 	if len(key) == 0 || len(key) > MaxDraftKeyBytes || !utf8.ValidString(key) {
 		return "", errors.New("behavior: draft key must be valid UTF-8 and 1..4096 bytes")
 	}
 	digest := sha256.Sum256([]byte(key))
-	return filepath.Join(store.root, hex.EncodeToString(digest[:])+".json"), nil
+	return hex.EncodeToString(digest[:]) + ".json", nil
 }
 
-func (store *FileDraftStore) syncDirectory() error {
-	return privatefile.SyncDirectory(store.root)
-}
-
-func readDraftFile(path string) (Snapshot, bool, error) {
-	info, err := os.Lstat(path)
+// A nil file identity denotes a missing draft.
+func readDraftFile(root *os.Root, name string) (Snapshot, os.FileInfo, error) {
+	info, err := root.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
-		return Snapshot{}, false, nil
+		return Snapshot{}, nil, nil
 	}
 	if err != nil {
-		return Snapshot{}, false, err
+		return Snapshot{}, nil, err
 	}
-	if !info.Mode().IsRegular() || privatefile.Check(path) != nil {
-		return Snapshot{}, false, errors.New("behavior: draft must be an owner-only regular file")
+	if !info.Mode().IsRegular() {
+		return Snapshot{}, nil, errors.New("behavior: draft must be an owner-only regular file")
 	}
 	if info.Size() > MaxDraftBytes {
-		return Snapshot{}, false, ErrDraftTooLarge
+		return Snapshot{}, nil, ErrDraftTooLarge
 	}
-	file, err := os.Open(path)
+	file, err := root.Open(name)
 	if err != nil {
-		return Snapshot{}, false, err
+		return Snapshot{}, nil, err
 	}
 	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return Snapshot{}, nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) || privatefile.CheckFile(file) != nil {
+		return Snapshot{}, nil, errors.New("behavior: draft must be an owner-only regular file")
+	}
 	encoded, err := io.ReadAll(io.LimitReader(file, MaxDraftBytes+1))
 	if err != nil {
-		return Snapshot{}, false, err
+		return Snapshot{}, nil, err
 	}
 	if len(encoded) > MaxDraftBytes {
-		return Snapshot{}, false, ErrDraftTooLarge
+		return Snapshot{}, nil, ErrDraftTooLarge
 	}
 	decoder := json.NewDecoder(bytes.NewReader(encoded))
 	decoder.DisallowUnknownFields()
 	var disk draftFile
 	if err := decoder.Decode(&disk); err != nil {
-		return Snapshot{}, false, fmt.Errorf("behavior: invalid draft file: %w", err)
+		return Snapshot{}, nil, fmt.Errorf("behavior: invalid draft file: %w", err)
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		return Snapshot{}, false, errors.New("behavior: draft file has trailing content")
+		return Snapshot{}, nil, errors.New("behavior: draft file has trailing content")
 	}
 	if disk.Format != 1 {
-		return Snapshot{}, false, errors.New("behavior: unsupported draft format")
+		return Snapshot{}, nil, errors.New("behavior: unsupported draft format")
 	}
 	if err := validateDraftSnapshot(disk.Snapshot); err != nil {
-		return Snapshot{}, false, err
+		return Snapshot{}, nil, err
 	}
-	return disk.Snapshot, true, nil
+	return disk.Snapshot, opened, nil
 }
 
 func snapshotSaveToken(snapshot Snapshot) uint64 {
