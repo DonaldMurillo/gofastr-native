@@ -99,7 +99,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             "spotlight/v1": "available",
             "open-url/v1": "available",
             "app-settings/v1": "available",
-            "keep-awake/v1": "available",
+            "keep-awake/v1": keepAwakeOperations.isEmpty ? "unavailable" : "available",
             "system-handoff/v1": handoffOperations.isEmpty ? "unavailable" : "available",
             "ar/v1": "available",
             "audio/v1": "available",
@@ -108,6 +108,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             "print/v1": GofastrPrint.isPrintingAvailable ? "available" : "unavailable"
         ]) { _, native in native }
             .merging(speechCapabilities.facts) { _, native in native }
+    }
+
+    static var keepAwakeOperations: [String] {
+        MobileKeepAwakeEnvironment.advertisedOperations
     }
 
     static var handoffOperations: [String] {
@@ -237,7 +241,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             }
             let owner: AnyHashable = (presenter as? NativeScreenController).map { AnyHashable($0.keepAwakeOwner) } ?? AnyHashable(ObjectIdentifier(presenter))
             let canApply = canPresent && presenter.viewIfLoaded?.window != nil && presenter.presentedViewController == nil
-            finish(token, controller.perform(keepAwake, owner: owner, canApply: canApply))
+            finish(token, controller.perform(keepAwake, owner: owner, canApply: canApply, supportsKeepAwake: MobileKeepAwakeEnvironment.supportsKeepAwake))
             return
         }
         if let speech = request.speech, speech.isStatus {
@@ -246,6 +250,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             return
         }
         if let storeReview = request.storeReview {
+            if nativeServices && canPresent { releasePresentingScreenOverrides() }
             MobileStoreReviewCoordinator.perform(
                 storeReview,
                 nativeServices: nativeServices,
@@ -319,6 +324,9 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             guard #available(iOS 15.0, *) else {
                 finish(token, MobileServiceResult(status: "unsupported", message: "In-app purchases require iOS 15 or later."))
                 return
+            }
+            if iap.operation == "purchase" || iap.operation == "sync" {
+                releasePresentingScreenOverrides()
             }
             durableServiceActive = true
             Task { @MainActor in
@@ -489,6 +497,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             }
         }
         else if let signIn = request.authentication {
+            releasePresentingScreenOverrides()
             let task = MobileAuthentication(anchor: window) { [weak self] result in
                 guard let self, self.settlement.active == token else { return }
                 self.authentication = nil
@@ -506,6 +515,15 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     /// request (not a continuation or deferred reply) while its screen is
     /// still in the foreground. Same meaning as MobileServiceExtensionContext.canPresent.
     private var canPresent: Bool { admittedAction && isForegroundActive() }
+
+    private func releasePresentingScreenOverrides() {
+        guard let presenter else { return }
+        if let screen = presenter as? NativeScreenController {
+            screen.releaseScreenOverrides()
+            return
+        }
+        keepAwakeController?.release(owner: AnyHashable(ObjectIdentifier(presenter)))
+    }
 
     private var clipboardForegroundActive: Bool {
         guard let presenter, let window = presenter.viewIfLoaded?.window,
@@ -668,6 +686,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func performAudioRoute(_ request: MobileAudioRouteSelectionRequest, token: UUID) {
+        if nativeServices && allowAudioRouteSelection && canPresent { releasePresentingScreenOverrides() }
         let coordinator = MobileAudioRouteCoordinator()
         audioRouteCoordinator = coordinator
         let routePresenter = audioRoutePickerPresenterFactory?(presenter) ?? GofastrAudioRoutePickerPresenter(
@@ -715,6 +734,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func performPasskeys(_ request: MobilePasskeyRequest, token: UUID) {
+        if nativeServices && canPresent && passkeysConfiguration.isAvailable { releasePresentingScreenOverrides() }
         let passkeysSession = MobilePasskeysController(
             configuration: passkeysConfiguration,
             presenter: UIKitPasskeysPresenter(presenter: presenter),
@@ -732,6 +752,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func performPrint(_ request: MobilePrintRequest, token: UUID) {
+        if nativeServices && canPresent && GofastrPrint.isPrintingAvailable { releasePresentingScreenOverrides() }
         let anchor = presenter?.viewIfLoaded
         let printSession = MobilePrintController(
             presenter: UIKitPrintPresenter(anchorView: anchor),

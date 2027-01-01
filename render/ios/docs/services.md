@@ -18,7 +18,8 @@ the user returns. Check the relevant permission separately after returning.
 
 Check `contract.OperationSupport(nativeui.CapabilityKeepAwake, keepawake.Set)`
 for `nativeui.SupportAvailable`. UIKit advertises `set` under `keep-awake/v1`
-for native hosts only; the iOS WebView bridge does not advertise or execute it.
+on iOS and iPadOS native hosts, reports `unavailable` on Mac Catalyst, and
+never advertises or executes it in the iOS WebView bridge.
 
 An explicit foreground screen action with `keepawake.Request{Enabled: true}`
 disables `UIApplication.shared.isIdleTimerDisabled` while that screen owns the

@@ -589,10 +589,16 @@ final class MobileHost {
     let backend: GofastrNativeBackend
     let foreground: MobileForegroundCoordinator
     let bookmarkStore: MobileBookmarkStore
+    weak var hostWindow: UIWindow?
     let keepAwake = MobileKeepAwakeController(
         readIdleTimerDisabled: { UIApplication.shared.isIdleTimerDisabled },
         writeIdleTimerDisabled: { UIApplication.shared.isIdleTimerDisabled = $0 }
     )
+
+    func releaseAllScreenOverrides(in window: UIWindow?) {
+        _ = window
+        keepAwake.releaseAll()
+    }
     var navigationChanged: (() -> Void)?
     var resetTabs: (() -> Bool)?
     var openServiceRoute: ((String) -> Bool)?
@@ -653,8 +659,8 @@ final class MobileHost {
         self.foreground = foreground
         self.bookmarkStore = bookmarkStore
         self.foreground.onModalPresentation = { [weak self] source in
-            guard let self, let screen = source as? NativeScreenController else { return }
-            self.keepAwake.release(owner: screen.keepAwakeOwner)
+            guard self != nil, let screen = source as? NativeScreenController else { return }
+            screen.releaseScreenOverrides()
         }
     }
 
@@ -798,7 +804,9 @@ final class MobileHost {
         if GofastrServiceRunner.microphoneRecordingAvailable { operations["audio/v1"]?.insert("record", at: 0) }
         operations["store-review/v1"] = ["request"]
         operations["app-settings/v1"] = ["open-app"]
-        operations["keep-awake/v1"] = ["set"]
+        if capabilities["keep-awake/v1"] == "available" {
+            operations["keep-awake/v1"] = ["set"].filter { GofastrServiceRunner.keepAwakeOperations.contains($0) }
+        }
         if capabilities["system-handoff/v1"] == "available" { operations["system-handoff/v1"] = GofastrServiceRunner.handoffOperations }
         if viewport == nil { viewport = MobileViewport.current(in: nil) }
         let negotiation = MobileHelloNegotiation(capabilities: capabilities, operations: operations)
@@ -1140,6 +1148,7 @@ public final class GofastrNativeRenderer {
     private func makeWindow(_ window: UIWindow) -> UIWindow {
         window.tintColor = MobileAppearance.accent
         self.window = window
+        host.hostWindow = window
         let launch = MobileLaunchViewController(theme: loadLaunchTheme())
         let navigation = UINavigationController(rootViewController: launch)
         navigation.navigationBar.prefersLargeTitles = true
@@ -1198,6 +1207,21 @@ public final class GofastrNativeRenderer {
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.resume() })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in self?.checkpoint() })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
+            self.host.releaseAllScreenOverrides(in: self.window)
+        })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
+            self.suspend()
+            MobileComponentExtensions.leftSinceAction = true
+            self.host.publishVisibility(false)
+            self.lockProtectedScreens()
+        })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
+            self.suspend()
+        })
         return window
     }
 
@@ -1804,6 +1828,20 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     let keepAwakeOwner = UUID()
     var keepAwakeController: MobileKeepAwakeController { host.keepAwake }
 
+    private var isSceneForegroundActive: Bool {
+        guard let scene = viewIfLoaded?.window?.windowScene else { return true }
+        return scene.activationState == .foregroundActive
+    }
+
+    func releaseScreenOverrides() {
+        host.keepAwake.release(owner: keepAwakeOwner)
+    }
+
+    override func present(_ viewControllerToPresent: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
+        releaseScreenOverrides()
+        super.present(viewControllerToPresent, animated: flag, completion: completion)
+    }
+
     deinit {
         let keepAwake = host.keepAwake
         let owner = keepAwakeOwner
@@ -2032,7 +2070,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             navigation.navigationBar.isUserInteractionEnabled = true
         }
         liveVisible = false
-        host.keepAwake.release(owner: keepAwakeOwner)
+        if let coordinator = transitionCoordinator, coordinator.isInteractive {
+            coordinator.animate(alongsideTransition: nil) { [weak self] context in
+                if !context.isCancelled {
+                    self?.releaseScreenOverrides()
+                }
+            }
+        } else {
+            releaseScreenOverrides()
+        }
         remaskSecureFields()
         if isBeingRemovedFromHierarchy {
             clearSecureFields()
@@ -2077,6 +2123,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        releaseScreenOverrides()
         if isBeingRemovedFromHierarchy {
             closeSession()
         }
@@ -3732,7 +3779,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         guard !privacyRevoked, !ownerClosed else { return }
         composerDraft.flush()
         ownerClosed = true
-        host.keepAwake.release(owner: keepAwakeOwner)
+        releaseScreenOverrides()
         host.foreground.cancelFileStream(ownedBy: self)
         clearSecureFields()
         mediaRefreshGeneration.cancel()
@@ -3759,7 +3806,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func retireProtectedScreen() {
         guard protectionReturnRoute != nil, !privacyRevoked else { return }
         privacyRevoked = true
-        host.keepAwake.release(owner: keepAwakeOwner)
+        releaseScreenOverrides()
         discardQueuedViewActions()
         clearSecureFields()
         host.foreground.cancel(ownedBy: self)
@@ -6156,6 +6203,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     && self.viewIfLoaded?.window != nil
                     && (self.navigationController == nil || self.navigationController?.topViewController === self)
                     && UIApplication.shared.applicationState == .active
+                    && self.isSceneForegroundActive
             }, allowAudioRouteSelection: host.supportsAudioRouteSelection, passkeysConfiguration: host.backend.passkeys,
                composerImagePasteToken: isImagePaste ? pasteToken : nil, openRoute: { [weak host] route in
                 host?.openServiceRoute?(route) ?? false
@@ -6275,7 +6323,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                             settle(self, context.isCancelled ? "cancelled" : "completed")
                         }
                     } else {
-                        self.host.keepAwake.release(owner: self.keepAwakeOwner)
+                        self.releaseScreenOverrides()
                         let sheet = UINavigationController(rootViewController: controller)
                         sheet.sheetPresentationController?.detents = [.medium(), .large()]
                         sheet.sheetPresentationController?.prefersGrabberVisible = true
@@ -6326,7 +6374,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             } else if navigation.kind == "push" {
                 navigationController?.pushViewController(destination, animated: true)
             } else {
-                host.keepAwake.release(owner: keepAwakeOwner)
+                releaseScreenOverrides()
                 let sheet = UINavigationController(rootViewController: destination)
                 sheet.sheetPresentationController?.detents = [.medium(), .large()]
                 sheet.sheetPresentationController?.prefersGrabberVisible = true

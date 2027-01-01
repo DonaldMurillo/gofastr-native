@@ -27,6 +27,10 @@ final class MobileKeepAwakeController {
         self.writeIdleTimerDisabled = writeIdleTimerDisabled
     }
 
+    static func advertisedOperations(supportsKeepAwake: Bool) -> [String] {
+        supportsKeepAwake ? ["set"] : []
+    }
+
     var hasActiveOwners: Bool { !activeOwners.isEmpty }
     var activeOwnerCount: Int { activeOwners.count }
 
@@ -36,9 +40,13 @@ final class MobileKeepAwakeController {
 
     func perform(_ request: MobileKeepAwakeRequest,
                  owner: AnyHashable,
-                 canApply: Bool) -> MobileServiceResult {
+                 canApply: Bool,
+                 supportsKeepAwake: Bool = true) -> MobileServiceResult {
         guard canApply else {
             return MobileServiceResult(status: "cancelled", message: "The screen left the foreground.")
+        }
+        guard supportsKeepAwake else {
+            return MobileServiceResult(status: "unsupported", message: "Keep-awake is unavailable on this platform.")
         }
         if request.enabled {
             enable(owner: owner)
@@ -61,6 +69,7 @@ final class MobileKeepAwakeController {
                 appliedDisable = false
             }
         } else if !readIdleTimerDisabled() {
+            baselineIdleTimerDisabled = false
             writeIdleTimerDisabled(true)
             appliedDisable = true
         }
@@ -106,3 +115,21 @@ final class MobileKeepAwakeController {
         }
     }
 }
+
+#if canImport(UIKit)
+import UIKit
+
+enum MobileKeepAwakeEnvironment {
+    static var supportsKeepAwake: Bool {
+        #if targetEnvironment(macCatalyst)
+        return false
+        #else
+        return true
+        #endif
+    }
+
+    static var advertisedOperations: [String] {
+        MobileKeepAwakeController.advertisedOperations(supportsKeepAwake: supportsKeepAwake)
+    }
+}
+#endif
