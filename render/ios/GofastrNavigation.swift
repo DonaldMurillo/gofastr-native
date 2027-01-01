@@ -485,16 +485,33 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
               tabModels.indices.contains(target), navigations.indices.contains(target),
               selectedViewController === current else { return }
         let targetNav = navigations[target]
+        let source = current.topViewController as? NativeScreenController
         if item.push != true, activeMenuRoutes[target] == item.route,
            targetNav.viewControllers.first is NativeScreenController {
             if selectedIndex == target {
-                if targetNav.viewControllers.count > 1,
-                   targetNav.viewControllers.dropFirst().allSatisfy({ ($0 as? NativeScreenController)?.navigationBlocked != true }) {
+                guard targetNav.viewControllers.count > 1 else { return }
+                let departing = targetNav.viewControllers.dropFirst().compactMap { $0 as? NativeScreenController }
+                guard departing.allSatisfy({ !$0.navigationBlocked && !$0.hasUncertainEditor }),
+                      departing.dropLast().allSatisfy({ !$0.hasDirtyForm }) else { return }
+                guard let top = targetNav.topViewController as? NativeScreenController else {
+                    targetNav.popToRootViewController(animated: true)
+                    return
+                }
+                switching = true
+                top.prepareForNavigation { [weak self] safe in
+                    guard let self, !self.cancelled else { return }
+                    self.switching = false
+                    guard safe, self.selectedViewController === targetNav,
+                          targetNav.topViewController === top, top.navigationStillSafe,
+                          self.activeMenuRoutes[target] == item.route else { return }
+                    let currentDeparting = targetNav.viewControllers.dropFirst().compactMap { $0 as? NativeScreenController }
+                    guard currentDeparting.allSatisfy({ !$0.navigationBlocked && !$0.hasUncertainEditor }),
+                          currentDeparting.dropLast().allSatisfy({ !$0.hasDirtyForm }) else { return }
                     targetNav.popToRootViewController(animated: true)
                 }
                 return
             }
-            guard let source = current.topViewController as? NativeScreenController else {
+            guard let source else {
                 (targetNav.topViewController as? NativeScreenController)?.skipRefreshOnAppear = true
                 selectedIndex = target
                 return
@@ -504,6 +521,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
                 guard let self, !self.cancelled else { return }
                 self.switching = false
                 guard safe, self.selectedViewController === current,
+                      current.topViewController === source, source.navigationStillSafe,
                       self.activeMenuRoutes[target] == item.route,
                       targetNav.viewControllers.first is NativeScreenController else { return }
                 (targetNav.topViewController as? NativeScreenController)?.skipRefreshOnAppear = true
@@ -511,11 +529,14 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
             }
             return
         }
+        let canReplaceTargetStack: () -> Bool = {
+            targetNav.viewControllers.allSatisfy {
+                guard let existing = $0 as? NativeScreenController else { return true }
+                return !existing.navigationBlocked && !existing.hasUncertainEditor && (existing === source || !existing.hasDirtyForm)
+            }
+        }
         if item.push != true {
-            guard targetNav.viewControllers.allSatisfy({
-                guard let screen = $0 as? NativeScreenController else { return true }
-                return !screen.navigationBlocked && !screen.hasUncertainEditor
-            }) else { return }
+            guard canReplaceTargetStack() else { return }
         }
         let openItem = { [weak self] in
             guard let self, !self.cancelled, self.selectedViewController === current else { return }
@@ -528,10 +549,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
                     self.persist()
                     return
                 }
-                guard targetNav.viewControllers.allSatisfy({
-                    guard let existing = $0 as? NativeScreenController else { return true }
-                    return !existing.navigationBlocked && !existing.hasUncertainEditor
-                }) else {
+                guard canReplaceTargetStack() else {
                     controller.closeSession()
                     return
                 }
@@ -542,7 +560,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
                 self.selectedIndex = target
             }
         }
-        guard let source = current.topViewController as? NativeScreenController else {
+        guard let source else {
             openItem()
             return
         }
@@ -550,7 +568,8 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         source.prepareForNavigation { [weak self] safe in
             guard let self, !self.cancelled else { return }
             self.switching = false
-            guard safe, self.selectedViewController === current, current.topViewController === source else { return }
+            guard safe, self.selectedViewController === current,
+                  current.topViewController === source, source.navigationStillSafe else { return }
             openItem()
         }
     }
