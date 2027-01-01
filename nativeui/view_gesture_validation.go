@@ -232,6 +232,9 @@ func validateGestureDraggable(drag *DragSource) error {
 	if drag.HoldDelayMs != 0 && (drag.HoldDelayMs < 50 || drag.HoldDelayMs > 3000) {
 		return errors.New("nativeui: invalid draggable holdDelayMs")
 	}
+	if drag.HandleID != "" && !behavior.SafeToken(drag.HandleID) {
+		return errors.New("nativeui: invalid draggable handleId")
+	}
 	if drag.ExtractFromID != "" && !behavior.SafeToken(drag.ExtractFromID) {
 		return errors.New("nativeui: invalid draggable extractFromId")
 	}
