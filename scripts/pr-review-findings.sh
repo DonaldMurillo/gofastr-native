@@ -32,7 +32,8 @@ for arg in "$@"; do
   esac
 done
 
-head_sha=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha // ""' 2>/dev/null || true)
+pr_meta=$(gh api "repos/$REPO/pulls/$PR" --jq '[.head.sha // "", .user.login // ""] | @tsv' 2>/dev/null || true)
+IFS=$'\t' read -r head_sha pr_author <<<"$pr_meta"
 head_short="${head_sha:0:7}"
 if [ "$GATE" = "1" ] && [ -z "$head_sha" ]; then
   echo "GATE: could not determine pull request head SHA; refusing to pass blind." >&2
@@ -105,16 +106,19 @@ body_mustfix_count=$(printf '%s\n' "$body_mustfix" | grep -c '^  ! ' || true)
 
 # Detect zero substantive review coverage on the current head when bots only posted quota/rate-limit/skip notices.
 skip_re="usage limits? reached|reached your [^.\\n]*usage limits?|review limit reached|review (was )?skipped|skipped review|(you have |you've )(exceeded|hit|reached) (the |your )?(review |api )?rate limit|exceeds? (the |your )?file limit|not enough credits"
-substantive_pr_reviews=$(jq -r --arg skip "$skip_re" --arg sha "$head_sha" '
+substantive_pr_reviews=$(jq -r --arg skip "$skip_re" --arg sha "$head_sha" --arg author "$pr_author" '
   map(select(
-    ($sha != "" and (.commit_id // "") == $sha) and (
+    ($sha != "" and (.commit_id // "") == $sha) and
+    ($author == "" or (.user.login // "") != $author) and (
       .state == "APPROVED" or .state == "CHANGES_REQUESTED" or
       (((.body // "") | length > 0) and (.user.type != "Bot" or ((.body // "") | test($skip; "i") | not)))
     )
   )) | length' <<<"$reviews_json")
-substantive_line_comments=$(jq -r --arg sha "$head_sha" '
+substantive_line_comments=$(jq -r --arg sha "$head_sha" --arg author "$pr_author" '
   map(select(
-    ($sha != "" and (.commit_id // "") == $sha) and ((.body // "") | length > 0)
+    ($sha != "" and (.commit_id // "") == $sha) and
+    ($author == "" or (.user.login // "") != $author) and
+    ((.body // "") | length > 0)
   )) | length' <<<"$line_comments_json")
 substantive_bot_summaries=$(jq -r --arg skip "$skip_re" --arg sha "$head_sha" --arg short "$head_short" '
   map(select(

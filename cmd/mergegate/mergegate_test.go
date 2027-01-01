@@ -514,7 +514,7 @@ func TestPRReviewFindingsGate(t *testing.T) {
 	fakeGH := filepath.Join(binDir, "gh")
 	if err := os.WriteFile(fakeGH, []byte(`#!/usr/bin/env bash
 case "$*" in
-  *"pulls/9 --jq"*) printf '%s\n' "${HEAD_SHA-abc1234567}" ;;
+  *"pulls/9 --jq"*) printf '%s\t%s\n' "${HEAD_SHA-abc1234567}" "${PR_AUTHOR-author}" ;;
   *"pulls/9/comments"*) printf '%s\n' "${LINE_COMMENTS:-[]}" ;;
   *"pulls/9/reviews"*) printf '%s\n' "${REVIEWS:-[]}" ;;
   *"issues/9/comments"*) printf '%s\n' "${ISSUE_COMMENTS:-[]}" ;;
@@ -535,6 +535,7 @@ esac
 		{"active changes requested", []string{"9", "--gate"}, []string{`REVIEWS=[{"user":{"login":"alice","type":"User"},"state":"CHANGES_REQUESTED","commit_id":"abc1234567","body":"fix bug"},{"user":{"login":"alice","type":"User"},"state":"COMMENTED","commit_id":"abc1234567","body":"note"}]`}, 1, "active CHANGES_REQUESTED"},
 		{"bot quota notice blocks", []string{"9", "--gate"}, []string{`ISSUE_COMMENTS=[{"user":{"login":"review-bot","type":"Bot"},"created_at":"2026-01-01T00:00:00Z","body":"Review limit reached"}]`}, 1, "0 substantive reviews cover"},
 		{"unreviewed head without skip notice blocks", []string{"9", "--gate"}, nil, 1, "0 substantive reviews cover current head"},
+		{"author self comment does not satisfy review coverage", []string{"9", "--gate"}, []string{`REVIEWS=[{"user":{"login":"author","type":"User"},"state":"COMMENTED","commit_id":"abc1234567","body":"fixed"}]`, `LINE_COMMENTS=[{"user":{"login":"author","type":"User"},"commit_id":"abc1234567","path":"a.go","line":1,"body":"reply"}]`}, 1, "0 substantive reviews cover current head"},
 		{"stale approval does not cover new head", []string{"9", "--gate"}, []string{`HEAD_SHA=def7890123`, `REVIEWS=[{"user":{"login":"alice","type":"User"},"state":"APPROVED","commit_id":"abc1234567","body":"lgtm"}]`, `ISSUE_COMMENTS=[{"user":{"login":"review-bot","type":"Bot"},"created_at":"2026-01-01T00:00:00Z","body":"Review limit reached"}]`}, 1, "0 substantive reviews cover"},
 		{"stale must-fix summary ignored on new head", []string{"9", "--gate"}, []string{`HEAD_SHA=def7890123`, `REVIEWS=[{"user":{"login":"alice","type":"User"},"state":"APPROVED","commit_id":"def7890123","body":"lgtm"}]`, `ISSUE_COMMENTS=[{"user":{"login":"gofastr-agent-review","type":"Bot"},"created_at":"2026-01-01T00:00:00Z","body":"<!-- gofastr-agent-review summary -->\n### Must be fixed\nChanges requested on abc1234"}]`}, 0, "GATE: all review threads resolved."},
 		{"gofastr summary skip notice blocks", []string{"9", "--gate"}, []string{`ISSUE_COMMENTS=[{"user":{"login":"gofastr-agent-review","type":"Bot"},"created_at":"2026-01-01T00:00:00Z","body":"<!-- gofastr-agent-review summary -->\n### Summary\nReview skipped for abc1234: usage limit reached"}]`}, 1, "0 substantive reviews cover"},
