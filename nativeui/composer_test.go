@@ -862,7 +862,15 @@ func TestComposerPersistence(t *testing.T) {
 	save(first, 4, map[string]string{"text": ""}, "draft")
 	save(first, 5, map[string]string{"text": "old"}, "draft")
 	open("new")
-	save(second, 2, map[string]string{"text": ""}, "")
+	refresh := presentationCommand(t, rt, Command{Connection: conn, Kind: "open", Route: "/chat", ComposerSource: second})
+	if refresh.Error != nil || refresh.Instance == second {
+		t.Fatalf("refresh: %+v", refresh)
+	}
+	save(second, 2, map[string]string{"text": "late"}, "")
+	save(refresh.Instance, 3, map[string]string{"text": "next"}, "")
+	save(second, 3, map[string]string{"text": ""}, "stale")
+	open("next")
+	save(refresh.Instance, 4, map[string]string{"text": ""}, "")
 	open("seed")
 	room = "b"
 	open("other")

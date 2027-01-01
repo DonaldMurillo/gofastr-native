@@ -6,26 +6,24 @@ final class MobileCommandSequencer {
     }
     private var pending: [String: Pending] = [:]
     private weak var privacyLock: Operation?
-    private var draftWrites: [Pending] = []
+    private weak var lastComposerWrite: Operation?
 
     func prepare(_ operation: Operation, kind: String, instance: String?, afterPrivacyLock: Bool = false) {
         if kind == "lock" { privacyLock = operation }
         if afterPrivacyLock, let privacyLock, !privacyLock.isFinished {
             operation.addDependency(privacyLock)
         }
-        // A quick reopen can use a different instance. Read the store only
-        // after outstanding composer checkpoints (including clears) finish.
+        // Keep composer writes ordered across a refresh that swaps Go
+        // instances. A quick reopen must also wait for a pending clear.
         if kind == "composer-draft" || kind == "open" {
-            draftWrites.removeAll { $0.operation?.isFinished != false }
-            if kind == "open" {
-                for write in draftWrites { if let previous = write.operation { operation.addDependency(previous) } }
-            } else {
-                draftWrites.append(Pending(operation: operation))
-            }
+            if let previous = lastComposerWrite, !previous.isFinished { operation.addDependency(previous) }
+            if kind == "composer-draft" { lastComposerWrite = operation }
         }
         guard kind != "watch", let instance, !instance.isEmpty else { return }
         pending = pending.filter { $0.value.operation?.isFinished == false }
-        if let previous = pending[instance]?.operation { operation.addDependency(previous) }
+        if let previous = pending[instance]?.operation, !operation.dependencies.contains(previous) {
+            operation.addDependency(previous)
+        }
         // A replacement open names the source for draft ownership. The source
         // can still checkpoint while the new screen is being read.
         if !["open", "action", "respond", "file-result", "service-result"].contains(kind) {

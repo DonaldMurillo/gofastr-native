@@ -1522,7 +1522,13 @@ final class CheckpointEvents: @unchecked Sendable {
         sequencer.prepare(close, kind: "close", instance: "chat")
         sequencer.prepare(reopen, kind: "open", instance: nil)
         precondition([close, reopen].allSatisfy { op in op.dependencies.contains { $0 === write } })
+        let late = BlockOperation {}, clear = BlockOperation {}
+        sequencer.prepare(late, kind: "composer-draft", instance: "source")
+        sequencer.prepare(clear, kind: "composer-draft", instance: "replacement")
+        precondition(clear.dependencies.contains { $0 === late })
         write.start()
+        late.start()
+        clear.start()
         let events = CheckpointEvents()
         let saveStarted = DispatchSemaphore(value: 0)
         let releaseSave = DispatchSemaphore(value: 0)

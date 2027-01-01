@@ -56,6 +56,10 @@ type Command struct {
 	Pressure        *motion.Pressure        `json:"pressure,omitempty"`
 	StepCount       *motion.StepCount       `json:"stepCount,omitempty"`
 
+	// ComposerSource identifies an open being refreshed in place. The same
+	// mounted UIKit bar continues its checkpoint sequence across instances.
+	ComposerSource string `json:"composerSource,omitempty"`
+
 	// DraftNumbers carries entered text for writable number fields whose Values
 	// entries were normalized for submission. Hello replies advertise support.
 	DraftNumbers map[string]string `json:"draftNumbers,omitempty"`

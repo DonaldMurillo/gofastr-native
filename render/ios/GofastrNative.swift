@@ -861,8 +861,9 @@ final class MobileHost {
     }
 
     func open(_ route: String, values: [String: String] = [:], from source: String? = nil, replacing: Bool = false,
-              completion: @escaping (Result<MobileReply, Error>) -> Void) {
+              composerSource: String? = nil, completion: @escaping (Result<MobileReply, Error>) -> Void) {
         var fields: [String: Any] = ["kind": "open", "route": route, "values": values]
+        if let composerSource { fields["composerSource"] = composerSource }
         if let source, replacing || supportsRetainingOpen {
             fields[replacing ? "instance" : "retaining"] = source
         }
@@ -2188,7 +2189,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                                 completion: @escaping (Result<MobileReply, Error>) -> Void) -> Bool {
         guard let source = instance else { return false }
         let current = revision
-        host.open(screen.route, values: values) { [weak self, host] result in
+        host.open(screen.route, values: values, composerSource: screen.composer?.persistDraft == true ? source : nil) { [weak self, host] result in
             guard let self, current == self.revision, self.instance == source else {
                 host.closeStale(result, keeping: source)
                 return
@@ -4105,7 +4106,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard !listLoading else { return }
             listLoading = true
             cancelWatch()
-            host.open(screen.route, values: [:]) { [weak self, host] result in
+            host.open(screen.route, composerSource: screen.composer?.persistDraft == true ? currentInstance : nil) { [weak self, host] result in
                 guard let self, current == self.revision, self.instance == currentInstance else {
                     host.closeStale(result, keeping: currentInstance)
                     return

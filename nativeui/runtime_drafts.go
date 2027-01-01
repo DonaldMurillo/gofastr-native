@@ -16,21 +16,31 @@ type composerDraft struct {
 	stored   *behavior.DraftRevision
 }
 
+// A read-only refresh keeps the bar mounted. A checkpoint can arrive on
+// the source after the replacement opens, so share the revision cursor
+// (under draftWrites), never a copy. A fresh navigation has no source.
+func (runtime *Runtime) retainedComposer(session *runtimeSession, cmd Command) *composerDraft {
+	source := runtime.sessions[cmd.ComposerSource] // caller holds runtime.mu
+	if source == nil || source.connection != session.connection || cmd.Kind != "open" {
+		return nil
+	}
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	if source.closed || source.screen.Route != session.screen.Route ||
+		source.screen.composerDraftKey() != session.screen.composerDraftKey() {
+		return nil
+	}
+	return source.composerDraft
+}
+
 func (runtime *Runtime) restoreInputs(ctx context.Context, session *runtimeSession, command Command) (string, *ActionError) {
 	if c := session.screen.Composer; c != nil && c.PersistDraft {
-		d := &composerDraft{key: "composer/v1/" + c.DraftKey}
-		snapshot, found, err := runtime.options.Drafts.Load(ctx, d.key)
-		if err != nil {
-			return "", draftFailure()
-		}
-		if found {
-			text, ok := snapshot.Current["text"]
-			if !ok || !c.validDraftText(text) {
-				return "", commandFailure("draft", "The saved composer draft cannot be restored safely.")
+		d := runtime.retainedComposer(session, command)
+		if d == nil {
+			d = &composerDraft{key: "composer/v1/" + c.DraftKey}
+			if failure := d.restore(ctx, runtime.options.Drafts, c); failure != nil {
+				return "", failure
 			}
-			rev := snapshot.DraftRevision()
-			d.stored = &rev
-			c.InitialText = text
 		}
 		session.composerDraft = d
 	}
@@ -38,6 +48,24 @@ func (runtime *Runtime) restoreInputs(ctx context.Context, session *runtimeSessi
 		return runtime.restoreDraft(ctx, session, session.instance, command)
 	}
 	return "", nil
+}
+
+func (d *composerDraft) restore(ctx context.Context, store behavior.DraftStore, c *Composer) *ActionError {
+	snapshot, found, err := store.Load(ctx, d.key)
+	if err != nil {
+		return commandFailure("draft", "Local composer draft recovery is unavailable.")
+	}
+	if !found {
+		return nil
+	}
+	text, ok := snapshot.Current["text"]
+	if !ok || !c.validDraftText(text) {
+		return commandFailure("draft", "The saved composer draft cannot be restored safely.")
+	}
+	rev := snapshot.DraftRevision()
+	d.stored = &rev
+	c.InitialText = text
+	return nil
 }
 
 func (runtime *Runtime) checkpointComposer(ctx context.Context, session *runtimeSession, cmd Command) *ActionError {
@@ -49,12 +77,12 @@ func (runtime *Runtime) checkpointComposer(ctx context.Context, session *runtime
 	if !ok || len(cmd.Values) != 1 || !c.validDraftText(text) {
 		return commandFailure("invalid_request", "Invalid composer draft.")
 	}
+	runtime.draftWrites.Lock()
+	defer runtime.draftWrites.Unlock()
 	if cmd.Revision <= d.revision {
 		return commandFailure("stale", "A newer composer draft is already present.")
 	}
 	d.revision = cmd.Revision
-	runtime.draftWrites.Lock()
-	defer runtime.draftWrites.Unlock()
 	store := runtime.options.Drafts
 	if text == "" {
 		if d.stored == nil {
