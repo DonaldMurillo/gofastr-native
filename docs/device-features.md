@@ -16,7 +16,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Locale and time zone | `deviceinfo.ReadLocale`, `AppEvents.SubscribeLocale` | Activity language and system time zone snapshots and foreground changes | Unavailable |
 | [Thermal status](deviceinfo.md#thermal-status-on-android) | `deviceinfo.ReadThermal`, `AppEvents.SubscribeThermal` | Pressure snapshot and foreground changes on API 29 and later | Unavailable |
 | Keep-awake | `ServiceRequest.KeepAwake` | [Foreground window flag](android.md#keep-awake) (`keep-awake/v1`) | [`UIApplication.isIdleTimerDisabled`](../render/ios/docs/services.md#keep-awake) (`keep-awake/v1`, UIKit only) |
-| Status-bar icons | `ServiceRequest.StatusBar` | [Foreground screen override](android.md#status-bar-appearance) (`status-bar/v1`) | Unavailable |
+| Status-bar icons | `ServiceRequest.StatusBar` | [Foreground screen override](android.md#status-bar-appearance) (`status-bar/v1`) | [`preferredStatusBarStyle` hierarchy](../render/ios/docs/services.md#status-bar-appearance) (`status-bar/v1`, UIKit only) |
 | Store review | `ServiceRequest.StoreReview` | [Foreground store handoff](store-review.md) when an app store is installed (`store-review/v1`) | `SKStoreReviewController` [foreground handoff](store-review.md) (`store-review/v1`, UIKit only) |
 | In-app browser | `ServiceRequest.Browser` | [Custom Tabs](android.md#in-app-browsing) when a provider is installed (`browser/v1`) | SFSafariViewController (`browser/v1`) |
 | Open web URL in another app | `ServiceRequest.OpenURL` | `ACTION_VIEW` handoff (`open-url/v1`), see [Android](android.md#opening-web-urls-and-receiving-android-app-links) | `UIApplication.open` completion (`open-url/v1`), see [iOS](ios-web-links.md) |
@@ -177,7 +177,7 @@ Capabilities marked `real-device-required` — including `keep-awake/v1`,
 `motion/v1`, `location/v1`, `secure-storage/v1`, `passkeys/v1`, `push/v1`,
 `background-refresh/v1`, `background-jobs/v1`, `audio/v1`,
 `speech-recognition/v1`, `text-to-speech/v1`, `iap/v1`, `photos/v1`,
-`widgets/v1`, `viewport/v1`, `screen-orientation/v1`, and `window-brightness/v1` — cannot be signed off
+`widgets/v1`, `viewport/v1`, `screen-orientation/v1`, `status-bar/v1`, and `window-brightness/v1` — cannot be signed off
 by unit tests or simulators alone. Running `gofastr-native inspect --pkg <pkg>`
 reports every required `real-device-required` capability as
 `Pending real-device check` with the hardware reason.

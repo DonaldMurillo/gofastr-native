@@ -61,6 +61,28 @@ resigning active, entering the background, resetting tabs, or stopping the
 renderer restores the app’s declared orientation mask. Physical-device rotation
 verification remains pending real hardware (`VerifyRealDevice`).
 
+## Status-bar appearance
+
+Check `contract.OperationSupport(nativeui.CapabilityStatusBar, string(operation))`
+for `nativeui.SupportAvailable`. UIKit advertises `light-icons`, `dark-icons`,
+and `reset` under `status-bar/v1` when view-controller-based status-bar
+appearance is active (the default unless `UIViewControllerBasedStatusBarAppearance`
+is explicitly `false`). Mac Catalyst reports `status-bar/v1` as `unavailable`,
+and the iOS WebView bridge never advertises or executes it.
+
+`MobileNavigationController` and `MobileTabController` forward
+`childForStatusBarStyle` to the active `NativeScreenController`, whose
+`preferredStatusBarStyle` returns `.lightContent`, `.darkContent`, or `.default`
+(following the screen’s theme and dynamic Light/Dark Mode appearance). Card
+modal sheets (`.pageSheet` / `.formSheet`) without
+`modalPresentationCapturesStatusBarAppearance` respect UIKit’s system-controlled
+status bar and report `light-icons`/`dark-icons` as `unsupported`. Status-bar
+visibility and safe-area insets are left untouched. Leaving the screen,
+presenting a sheet, switching tabs, closing or retiring the screen, resigning
+active, entering the background, resetting tabs, or stopping the renderer
+restores `.default`. Physical-device contrast verification against real hardware
+cutouts remains pending real hardware (`VerifyRealDevice`).
+
 ## Snapshots and speech
 
 UIKit advertises [network status](../../../docs/network-status.md) and

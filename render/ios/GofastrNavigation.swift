@@ -1,6 +1,8 @@
 import UIKit
 
 class MobileNavigationController: UINavigationController {
+    override var childForStatusBarStyle: UIViewController? { topViewController }
+
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         topViewController?.supportedInterfaceOrientations ?? super.supportedInterfaceOrientations
     }
@@ -165,6 +167,10 @@ private final class MobileTabMenuPopoverController: UITableViewController, UIPop
 }
 
 final class MobileTabController: UITabBarController, UITabBarControllerDelegate, UINavigationControllerDelegate {
+    override var childForStatusBarStyle: UIViewController? {
+        (selectedViewController as? UINavigationController)?.topViewController ?? selectedViewController
+    }
+
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         let active = (selectedViewController as? UINavigationController)?.topViewController ?? selectedViewController
         return active?.supportedInterfaceOrientations ?? super.supportedInterfaceOrientations

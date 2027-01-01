@@ -33,6 +33,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/securestore"
 	"github.com/DonaldMurillo/gofastr-native/device/settings"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/device/statusbar"
 	"github.com/DonaldMurillo/gofastr-native/device/storereview"
 	"github.com/DonaldMurillo/gofastr-native/device/widgets"
 	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
@@ -2426,6 +2427,117 @@ enum ScreenOrientationChecks {
         var oldGo = MobileHelloNegotiation(capabilities: ["screen-orientation/v1": "available"], operations: ["screen-orientation/v1": ["portrait", "landscape", "reset"]])
         precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "screen-orientation/v1""#))
         precondition(oldGo.capabilities["screen-orientation/v1"] == nil && oldGo.operations["screen-orientation/v1"] == nil)
+    }
+}
+`
+
+func TestStatusBarWiring(t *testing.T) {
+	assertNativeOnlyDispatch(t, "status-bar/v1", "if let statusBar = request.statusBar")
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"status-bar/v1": statusBarOperations.isEmpty ? "unavailable" : "available"`,
+			"|| request.statusBar != nil",
+			"MobileStatusBarEnvironment.advertisedOperations",
+		},
+		"GofastrNative.swift": {
+			`operations["status-bar/v1"] = ["light-icons", "dark-icons", "reset"]`,
+			"override var preferredStatusBarStyle: UIStatusBarStyle",
+			"host.releaseAllStatusBar(in: window)",
+			"host.releaseStatusBar(owner: keepAwakeOwner, from: self, in: viewIfLoaded?.window)",
+			"var statusBarController: MobileStatusBarController { host.statusBar }",
+		},
+		"GofastrNavigation.swift": {
+			"override var childForStatusBarStyle: UIViewController? { topViewController }",
+			"(selectedViewController as? UINavigationController)?.topViewController ?? selectedViewController",
+		},
+		"GofastrStatusBar.swift": {
+			"UIViewControllerBasedStatusBarAppearance",
+			"setNeedsStatusBarAppearanceUpdate",
+			"modalPresentationCapturesStatusBarAppearance",
+		},
+		"GofastrComponents.swift": {`"status-bar/v1"`},
+	}, "%s is missing status-bar wiring")
+}
+
+func TestStatusBarSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	lightReq := nativeui.ServiceRequest{ID: "appearance", StatusBar: &statusbar.Request{Operation: statusbar.LightIcons}}
+	darkReq := nativeui.ServiceRequest{ID: "appearance", StatusBar: &statusbar.Request{Operation: statusbar.DarkIcons}}
+	resetReq := nativeui.ServiceRequest{ID: "appearance", StatusBar: &statusbar.Request{Operation: statusbar.Reset}}
+	runFoundationChecks(t, "statusbar-checks", "", statusBarSwiftChecks, "status-bar checks do not compile", "status-bar contract regression", nil,
+		writeJSON(t, dir, "light.json", lightReq), writeJSON(t, dir, "dark.json", darkReq), writeJSON(t, dir, "reset.json", resetReq))
+}
+
+const statusBarSwiftChecks = `
+@main
+enum StatusBarChecks {
+    static func main() throws {
+        let lightReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let darkReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        let resetReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[3])))
+        try lightReq.validate()
+        try darkReq.validate()
+        try resetReq.validate()
+
+        let badHide = Data(#"{"id":"appearance","statusBar":{"operation":"hide"}}"#.utf8)
+        precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: badHide).validate()) == nil)
+        let commitReq = Data(#"{"id":"appearance","commit":true,"statusBar":{"operation":"dark-icons"}}"#.utf8)
+        precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: commitReq).validate()) == nil)
+
+        precondition(MobileStatusBarController.isViewControllerBased(infoDictionary: nil))
+        precondition(MobileStatusBarController.isViewControllerBased(infoDictionary: ["UIViewControllerBasedStatusBarAppearance": true]))
+        precondition(!MobileStatusBarController.isViewControllerBased(infoDictionary: ["UIViewControllerBasedStatusBarAppearance": false]))
+        precondition(MobileStatusBarController.advertisedOperations(viewControllerBased: true, supportsStatusBar: true) == ["light-icons", "dark-icons", "reset"])
+        precondition(MobileStatusBarController.advertisedOperations(viewControllerBased: false, supportsStatusBar: true).isEmpty)
+        precondition(MobileStatusBarController.advertisedOperations(viewControllerBased: true, supportsStatusBar: false).isEmpty)
+
+        let controller = MobileStatusBarController()
+        var refreshes = 0
+
+        let cancelled = controller.perform(lightReq.statusBar!, owner: "s1", canApply: false, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: true, applyAppearance: { refreshes += 1 })
+        precondition(cancelled.status == "cancelled" && !controller.hasOverride && refreshes == 0)
+
+        let noVCBased = controller.perform(lightReq.statusBar!, owner: "s1", canApply: true, viewControllerBased: false, supportsStatusBar: true, controlsStatusBarAppearance: true, applyAppearance: { refreshes += 1 })
+        precondition(noVCBased.status == "unsupported" && refreshes == 0)
+
+        let cardSheet = controller.perform(lightReq.statusBar!, owner: "sheet", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: false, applyAppearance: { refreshes += 1 })
+        precondition(cardSheet.status == "unsupported" && refreshes == 0)
+        let cardSheetDark = controller.perform(darkReq.statusBar!, owner: "sheet", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: false, applyAppearance: { refreshes += 1 })
+        precondition(cardSheetDark.status == "unsupported" && refreshes == 0)
+        let cardSheetReset = controller.perform(resetReq.statusBar!, owner: "sheet", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: false, applyAppearance: { refreshes += 1 })
+        precondition(cardSheetReset.status == "completed" && refreshes == 0)
+
+        // Reset when idle completes without redundant appearance refresh.
+        let idleReset = controller.perform(resetReq.statusBar!, owner: "s1", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: true, applyAppearance: { refreshes += 1 })
+        precondition(idleReset.status == "completed" && !controller.hasOverride && refreshes == 0)
+
+        let okLight = controller.perform(lightReq.statusBar!, owner: "s1", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: true, applyAppearance: { refreshes += 1 })
+        precondition(okLight.status == "completed" && controller.effectiveStyle(for: "s1") == .lightIcons && controller.effectiveStyle(for: "s2") == .defaultTheme && refreshes == 1)
+
+        let okDark = controller.perform(darkReq.statusBar!, owner: "s1", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: true, applyAppearance: { refreshes += 1 })
+        precondition(okDark.status == "completed" && controller.effectiveStyle(for: "s1") == .darkIcons && refreshes == 2)
+
+        controller.release(owner: "s2", applyAppearance: { refreshes += 1 })
+        precondition(controller.effectiveStyle(for: "s1") == .darkIcons && refreshes == 2)
+
+        controller.release(owner: "s1", applyAppearance: { refreshes += 1 })
+        precondition(!controller.hasOverride && controller.effectiveStyle(for: "s1") == .defaultTheme && refreshes == 3)
+
+        _ = controller.perform(lightReq.statusBar!, owner: "s1", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: true, applyAppearance: { refreshes += 1 })
+        let okReset = controller.perform(resetReq.statusBar!, owner: "s1", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: true, applyAppearance: { refreshes += 1 })
+        precondition(okReset.status == "completed" && !controller.hasOverride && refreshes == 5)
+
+        _ = controller.perform(darkReq.statusBar!, owner: "s1", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: true, applyAppearance: { refreshes += 1 })
+        controller.releaseAll(applyAppearance: { refreshes += 1 })
+        precondition(!controller.hasOverride && refreshes == 7)
+
+        var legacy = MobileHelloNegotiation(capabilities: ["status-bar/v1": "available"], operations: ["status-bar/v1": ["light-icons", "dark-icons", "reset"]])
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["status-bar/v1"] == nil && legacy.operations.isEmpty)
+        var oldGo = MobileHelloNegotiation(capabilities: ["status-bar/v1": "available"], operations: ["status-bar/v1": ["light-icons", "dark-icons", "reset"]])
+        precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "status-bar/v1""#))
+        precondition(oldGo.capabilities["status-bar/v1"] == nil && oldGo.operations["status-bar/v1"] == nil)
     }
 }
 `

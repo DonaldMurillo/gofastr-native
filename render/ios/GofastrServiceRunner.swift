@@ -17,6 +17,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private let passkeysConfiguration: MobilePasskeysConfiguration
     private let keepAwakeController: MobileKeepAwakeController?
     private let orientationController: MobileScreenOrientationController?
+    private let statusBarController: MobileStatusBarController?
     private let audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)?
     private let queue: DispatchQueue
     private let notifications: MobileNotificationCoordinator
@@ -61,6 +62,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
          passkeysConfiguration: MobilePasskeysConfiguration = .disabled,
          keepAwakeController: MobileKeepAwakeController? = nil,
          orientationController: MobileScreenOrientationController? = nil,
+         statusBarController: MobileStatusBarController? = nil,
          composerImagePasteToken: Int? = nil,
          audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)? = nil,
          queue: DispatchQueue? = nil,
@@ -75,6 +77,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         self.passkeysConfiguration = passkeysConfiguration
         self.keepAwakeController = keepAwakeController
         self.orientationController = orientationController
+        self.statusBarController = statusBarController
         self.audioRoutePickerPresenterFactory = audioRoutePickerPresenterFactory
         self.queue = queue ?? DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
         self.notifications = notificationCoordinator
@@ -104,6 +107,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             "app-settings/v1": "available",
             "keep-awake/v1": keepAwakeOperations.isEmpty ? "unavailable" : "available",
             "screen-orientation/v1": screenOrientationOperations.isEmpty ? "unavailable" : "available",
+            "status-bar/v1": statusBarOperations.isEmpty ? "unavailable" : "available",
             "system-handoff/v1": handoffOperations.isEmpty ? "unavailable" : "available",
             "ar/v1": "available",
             "audio/v1": "available",
@@ -120,6 +124,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
 
     static var screenOrientationOperations: [String] {
         MobileScreenOrientationEnvironment.advertisedOperations
+    }
+
+    static var statusBarOperations: [String] {
+        MobileStatusBarEnvironment.advertisedOperations
     }
 
     static var handoffOperations: [String] {
@@ -172,7 +180,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         queue.async {
             let decoded = Result { () throws -> MobileServiceRequest in
                 let request = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(requestJSON.utf8))
-                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil || request.keepAwake != nil || request.orientation != nil {
+                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil {
                     throw MobileServiceFailure.unsupported
                 }
                 if request.passkey != nil, !allowPasskeys {
@@ -232,7 +240,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.handoff != nil || request.print != nil || request.storeReview != nil || request.passkey != nil || request.audioRoute != nil || request.keepAwake != nil || request.orientation != nil {
+        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.handoff != nil || request.print != nil || request.storeReview != nil || request.passkey != nil || request.audioRoute != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
@@ -274,6 +282,29 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 },
                 refreshAfterRollback: { [weak window] in
                     MobileScreenOrientationEnvironment.refreshSupportedOrientations(in: window)
+                }
+            )
+            finish(token, result)
+            return
+        }
+        if let statusBar = request.statusBar {
+            guard let presenter,
+                  let controller = statusBarController ?? (presenter as? NativeScreenController)?.statusBarController else {
+                finish(token, MobileServiceResult(status: "cancelled", message: "The screen left the foreground."))
+                return
+            }
+            let owner: AnyHashable = (presenter as? NativeScreenController).map { AnyHashable($0.keepAwakeOwner) } ?? AnyHashable(ObjectIdentifier(presenter))
+            let window = presenter.viewIfLoaded?.window
+            let canApply = canPresent && window != nil && presenter.presentedViewController == nil
+            let result = controller.perform(
+                statusBar,
+                owner: owner,
+                canApply: canApply,
+                viewControllerBased: MobileStatusBarEnvironment.isViewControllerBased,
+                supportsStatusBar: MobileStatusBarEnvironment.supportsStatusBar,
+                controlsStatusBarAppearance: MobileStatusBarEnvironment.controlsStatusBarAppearance(for: presenter),
+                applyAppearance: { [weak presenter, weak window] in
+                    MobileStatusBarEnvironment.refreshStatusBarAppearance(from: presenter, in: window)
                 }
             )
             finish(token, result)
@@ -563,6 +594,12 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             let window = presenter.viewIfLoaded?.window
             orientationController.release(owner: owner, declared: MobileScreenOrientationEnvironment.declaredMask()) { [weak window] mask, onRejected in
                 MobileScreenOrientationEnvironment.applyMask(mask, in: window, onRejected: onRejected)
+            }
+        }
+        if let statusBarController {
+            let window = presenter.viewIfLoaded?.window
+            statusBarController.release(owner: owner) { [weak presenter, weak window] in
+                MobileStatusBarEnvironment.refreshStatusBarAppearance(from: presenter, in: window)
             }
         }
     }

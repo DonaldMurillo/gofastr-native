@@ -112,7 +112,7 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 			return fail("unsupported", "Local network access requests are unavailable in this window.")
 		}
 	}
-	if a := def.StatusBar; a != nil && (r != "android" || unavail(CapabilityStatusBar, string(a.Operation))) {
+	if a := def.StatusBar; a != nil && (!rendererIn(r, "android", "uikit") || unavail(CapabilityStatusBar, string(a.Operation))) {
 		return fail("unsupported", "Status-bar appearance is unavailable in this window.")
 	}
 	if p := def.Passkey; p != nil {

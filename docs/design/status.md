@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- UIKit supports [status-bar appearance](../../render/ios/docs/services.md#status-bar-appearance)
+  through `status-bar/v1` (`light-icons`, `dark-icons`, `reset`) using
+  `childForStatusBarStyle` forwarding across `MobileNavigationController` and
+  `MobileTabController`, `NativeScreenController.preferredStatusBarStyle`,
+  dynamic appearance/theme refresh, card-sheet system-control gating, and
+  restoration on navigation, backgrounding, or stop. The iOS WebView bridge
+  remains isolated. Go tests, CLI inspection profile checks, and macOS Swift
+  contract/compile checks cover the implementation; physical-device status-bar
+  cutout contrast verification is NOT RUN (`real-device-required`).
 - UIKit supports [screen orientation](../../render/ios/docs/services.md#screen-orientation)
   through `screen-orientation/v1` (`portrait`, `landscape`, `reset`) using
   `supportedInterfaceOrientations` forwarding and iOS 16+
