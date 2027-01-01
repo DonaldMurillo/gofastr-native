@@ -1007,11 +1007,18 @@
         statusText = 'Reconnecting\u2026';
         tone = 'amber';
       }
+      const noRoute = S.joined && (S.phase === 'connecting' || S.phase === 'ringing')
+        && S.peers.size > 0 && [...S.peers.values()].every(peer => peer.pc && peer.noCandidates);
+      if (noRoute) {
+        statusText = 'No media connection';
+        tone = 'amber';
+      }
       statusPill.setAttribute('data-tone', tone);
       statusTextEl.textContent = statusText;
 
-      noticeEl.textContent = S.notice;
-      noticeEl.hidden = !S.notice;
+      const notice = S.notice || (noRoute ? 'Check your network or browser settings, then rejoin the call.' : '');
+      noticeEl.textContent = notice;
+      noticeEl.hidden = !notice;
 
       joinBtn.hidden = !canJoin;
       const joinLabel = isRinging ? 'Answer' : (isHuddle ? 'Join Huddle' : 'Join Call');
@@ -1122,6 +1129,16 @@
         makeOffer();
       };
 
+      // A browser with no usable network route can finish gathering and
+      // stay in "new" indefinitely without a connection failure event.
+      peer.noCandidates = false;
+      pc.onicegatheringstatechange = () => {
+        if (disposed || peer.pc !== pc) return;
+        const sdp = pc.localDescription?.sdp;
+        peer.noCandidates = pc.iceGatheringState === 'complete' && !!sdp && !/^a=candidate:/m.test(sdp);
+        syncUI();
+      };
+
       pc.onicecandidate = ev => {
         if (disposed || peer.pc !== pc) return;
         if (ev && ev.candidate) {
@@ -1161,6 +1178,7 @@
         if (disposed || peer.pc !== pc) return;
         peer.state = pc.connectionState;
         if (pc.connectionState === 'connected') {
+          peer.noCandidates = false;
           peer.restartedIce = false;
         } else if (pc.connectionState === 'failed' && !peer.restartedIce && typeof pc.restartIce === 'function') {
           peer.restartedIce = true;

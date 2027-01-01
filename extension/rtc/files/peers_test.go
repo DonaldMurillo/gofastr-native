@@ -794,10 +794,23 @@ func TestFilesWithChromeInBothDirections(t *testing.T) {
 				eventually(t, "the page is in", func() bool { return page[bool](t, ctx, `!!self?.id`) })
 				ada = s.join(t, "ada", everywhere)
 			}
+			defer func() {
+				if t.Failed() && ctx.Err() == nil {
+					diagnostic, cancel := context.WithTimeout(ctx, 2*time.Second)
+					defer cancel()
+					state, err := chromedp.Run(diagnostic, chromedp.Evaluate[string](`JSON.stringify({
+						connection: pc?.connectionState, signaling: pc?.signalingState,
+						gathering: pc?.iceGatheringState, localCandidates: pc?.localDescription?.sdp.match(/^a=candidate:/gm)?.length ?? 0,
+						channel: dc?.readyState, log
+					})`))
+					if err == nil {
+						t.Logf("Chrome peer: %s", state)
+					}
+				}
+			}()
 			eventually(t, "the link is ready", func() bool { return linkOf(ada, "p-web").Link == files.LinkReady })
-			sdp := page[string](t, ctx, `pc.localDescription.sdp + (pc.remoteDescription?.sdp || '')`)
-			if !strings.Contains(sdp, ".local ") {
-				t.Fatalf("Chrome offered no mDNS name, so this test proves nothing about them:\n%s", sdp)
+			if !page[bool](t, ctx, `pc.localDescription.sdp.includes('.local ')`) {
+				t.Fatal("Chrome offered no mDNS name, so this test proves nothing about them")
 			}
 			if peer := linkOf(ada, "p-web"); peer.Relayed || peer.Reason != "" || peer.Name != "WEB" {
 				t.Fatalf("%+v", peer)

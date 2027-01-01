@@ -462,7 +462,14 @@ func both(t *testing.T, ctx context.Context, call *voice.Call, what string) {
 			return
 		}
 	}
-	log, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`JSON.stringify(log)+' '+pc?.connectionState+' '+pc?.signalingState+' '+pc?.remoteDescription?.sdp`))
+	log, err := chromedp.Run(ctx, chromedp.Evaluate[string](`JSON.stringify({
+		connection: pc?.connectionState, signaling: pc?.signalingState,
+		gathering: pc?.iceGatheringState, localCandidates: pc?.localDescription?.sdp.match(/^a=candidate:/gm)?.length ?? 0,
+		remoteCandidates: pc?.remoteDescription?.sdp.match(/^a=candidate:/gm)?.length ?? 0, log
+	})`))
+	if err != nil {
+		t.Fatalf("%s: read Chrome peer state: %v", what, err)
+	}
 	t.Fatalf("%s: Chrome hears %.3f, state %+v, page %s", what, heard, call.State(), log)
 }
 
@@ -539,7 +546,10 @@ func TestSoundReturnsAfterChromeLosesTheNetwork(t *testing.T) {
 				}
 				for _, outage := range []time.Duration{3 * time.Second, 30 * time.Second} {
 					cut.Store(true)
-					eventually(t, "the call loses Chrome", func() bool { return !call.State().Peers[0].Connected })
+					eventually(t, "the call loses Chrome", func() bool {
+						peers := call.State().Peers
+						return len(peers) == 1 && !peers[0].Connected
+					})
 					time.Sleep(outage)
 					cut.Store(false)
 					both(t, ctx, call, "sound returns after "+outage.String())
