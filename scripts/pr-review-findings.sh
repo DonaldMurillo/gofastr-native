@@ -10,8 +10,9 @@
 #   1. any line-comment thread is unresolved
 #   2. any reviewer has an active CHANGES_REQUESTED review
 #   3. the latest GoFastr Agent Review summary lists unaddressed "### Must be fixed"
-#   4. bots only posted usage/rate-limit skip notices with 0 substantive reviews
-#      (pass --allow-unreviewed only after running an independent review)
+#   4. 0 substantive reviews cover the current head commit (whether bots hit
+#      usage/rate limits or no reviewer has reviewed the latest commit yet;
+#      pass --allow-unreviewed only after running an independent review)
 set -euo pipefail
 
 REPO="${GOFASTR_REPO:-DonaldMurillo/gofastr-native}"
@@ -157,9 +158,13 @@ if [ "$GATE" = "1" ]; then
     printf '%s\n' "$body_mustfix"
     failed=1
   fi
-  if [ "$ALLOW_UNREVIEWED" != "1" ] && [ "$substantive_reviews" = "0" ] && [ "$skipped_bot_notices" != "0" ]; then
+  if [ "$ALLOW_UNREVIEWED" != "1" ] && [ "$substantive_reviews" = "0" ]; then
     echo
-    echo "GATE: all automated reviewers hit usage/size limits ($skipped_bot_notices skip notice(s)) and 0 substantive reviews exist. Run an adversarial review or pass --allow-unreviewed after verifying."
+    if [ "$skipped_bot_notices" != "0" ]; then
+      echo "GATE: all automated reviewers hit usage/size limits ($skipped_bot_notices skip notice(s)) and 0 substantive reviews cover $head_short. Run an adversarial review or pass --allow-unreviewed after verifying."
+    else
+      echo "GATE: 0 substantive reviews cover current head $head_short. Wait for a review of the latest commit or pass --allow-unreviewed after verifying."
+    fi
     failed=1
   fi
   if [ "$failed" != "0" ]; then
