@@ -23,10 +23,13 @@ private final class RootOnlyTabNavigationController: MobileNavigationController 
 }
 
 final class MobileTabController: UITabBarController, UITabBarControllerDelegate, UINavigationControllerDelegate {
-    override var childForStatusBarStyle: UIViewController? { selectedViewController }
+    override var childForStatusBarStyle: UIViewController? {
+        (selectedViewController as? UINavigationController)?.topViewController ?? selectedViewController
+    }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        selectedViewController?.supportedInterfaceOrientations ?? super.supportedInterfaceOrientations
+        let active = (selectedViewController as? UINavigationController)?.topViewController ?? selectedViewController
+        return active?.supportedInterfaceOrientations ?? super.supportedInterfaceOrientations
     }
 
     private let host: MobileHost

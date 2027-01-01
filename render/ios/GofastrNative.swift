@@ -589,6 +589,7 @@ final class MobileHost {
     let backend: GofastrNativeBackend
     let foreground: MobileForegroundCoordinator
     let bookmarkStore: MobileBookmarkStore
+    weak var hostWindow: UIWindow?
     let keepAwake = MobileKeepAwakeController(
         readIdleTimerDisabled: { UIApplication.shared.isIdleTimerDisabled },
         writeIdleTimerDisabled: { UIApplication.shared.isIdleTimerDisabled = $0 }
@@ -597,21 +598,40 @@ final class MobileHost {
     let statusBar = MobileStatusBarController()
     var navigationChanged: (() -> Void)?
 
+    func releaseAllScreenOverrides(in window: UIWindow?) {
+        keepAwake.releaseAll()
+        releaseAllOrientation(in: window)
+        releaseAllStatusBar(in: window)
+    }
+
     func effectiveSupportedInterfaceOrientations() -> UIInterfaceOrientationMask {
         orientation.effectiveMask(declared: MobileScreenOrientationEnvironment.declaredMask()).uiInterfaceOrientationMask
     }
 
     func releaseOrientation(owner: AnyHashable, in window: UIWindow?) {
+        let targetWindow = window ?? hostWindow
         let declared = MobileScreenOrientationEnvironment.declaredMask()
-        orientation.release(owner: owner, declared: declared) { [weak window] mask, onRejected in
-            MobileScreenOrientationEnvironment.applyMask(mask, in: window, onRejected: onRejected)
+        orientation.release(owner: owner, declared: declared) { [weak targetWindow] mask, onRejected in
+            MobileScreenOrientationEnvironment.applyMask(mask, in: targetWindow, onRejected: onRejected)
         }
     }
 
     func releaseAllOrientation(in window: UIWindow?) {
+        let targetWindow = window ?? hostWindow
         let declared = MobileScreenOrientationEnvironment.declaredMask()
-        orientation.releaseAll(declared: declared) { [weak window] mask, onRejected in
-            MobileScreenOrientationEnvironment.applyMask(mask, in: window, onRejected: onRejected)
+        orientation.releaseAll(declared: declared) { [weak targetWindow] mask, onRejected in
+            MobileScreenOrientationEnvironment.applyMask(mask, in: targetWindow, onRejected: onRejected)
+        }
+    }
+
+    func recheckOrientationFullScreen(in window: UIWindow?) {
+        let targetWindow = window ?? hostWindow
+        let declared = MobileScreenOrientationEnvironment.declaredMask()
+        orientation.recheckFullScreenEligibility(
+            isFullScreenScene: MobileScreenOrientationEnvironment.isFullScreenScene(window: targetWindow),
+            declared: declared
+        ) { [weak targetWindow] mask, onRejected in
+            MobileScreenOrientationEnvironment.applyMask(mask, in: targetWindow, onRejected: onRejected)
         }
     }
 
@@ -620,14 +640,16 @@ final class MobileHost {
     }
 
     func releaseStatusBar(owner: AnyHashable, from controller: UIViewController?, in window: UIWindow?) {
-        statusBar.release(owner: owner) { [weak controller, weak window] in
-            MobileStatusBarEnvironment.refreshStatusBarAppearance(from: controller, in: window)
+        let targetWindow = window ?? hostWindow
+        statusBar.release(owner: owner) { [weak controller, weak targetWindow] in
+            MobileStatusBarEnvironment.refreshStatusBarAppearance(from: controller, in: targetWindow)
         }
     }
 
     func releaseAllStatusBar(in window: UIWindow?) {
-        statusBar.releaseAll { [weak window] in
-            MobileStatusBarEnvironment.refreshStatusBarAppearance(from: nil, in: window)
+        let targetWindow = window ?? hostWindow
+        statusBar.releaseAll { [weak targetWindow] in
+            MobileStatusBarEnvironment.refreshStatusBarAppearance(from: nil, in: targetWindow)
         }
     }
     var resetTabs: (() -> Bool)?
@@ -689,10 +711,8 @@ final class MobileHost {
         self.foreground = foreground
         self.bookmarkStore = bookmarkStore
         self.foreground.onModalPresentation = { [weak self] source in
-            guard let self, let screen = source as? NativeScreenController else { return }
-            self.keepAwake.release(owner: screen.keepAwakeOwner)
-            self.releaseOrientation(owner: screen.keepAwakeOwner, in: screen.viewIfLoaded?.window)
-            self.releaseStatusBar(owner: screen.keepAwakeOwner, from: screen, in: screen.viewIfLoaded?.window)
+            guard self != nil, let screen = source as? NativeScreenController else { return }
+            screen.releaseScreenOverrides()
         }
     }
 
@@ -836,7 +856,9 @@ final class MobileHost {
         if GofastrServiceRunner.microphoneRecordingAvailable { operations["audio/v1"]?.insert("record", at: 0) }
         operations["store-review/v1"] = ["request"]
         operations["app-settings/v1"] = ["open-app"]
-        operations["keep-awake/v1"] = ["set"]
+        if capabilities["keep-awake/v1"] == "available" {
+            operations["keep-awake/v1"] = ["set"].filter { GofastrServiceRunner.keepAwakeOperations.contains($0) }
+        }
         if capabilities["screen-orientation/v1"] == "available" {
             operations["screen-orientation/v1"] = ["portrait", "landscape", "reset"].filter { GofastrServiceRunner.screenOrientationOperations.contains($0) }
         }
@@ -1186,6 +1208,7 @@ public final class GofastrNativeRenderer {
     private func makeWindow(_ window: UIWindow) -> UIWindow {
         window.tintColor = MobileAppearance.accent
         self.window = window
+        host.hostWindow = window
         let launch = MobileLaunchViewController(theme: loadLaunchTheme())
         let navigation = MobileNavigationController(rootViewController: launch)
         navigation.navigationBar.prefersLargeTitles = true
@@ -1244,6 +1267,21 @@ public final class GofastrNativeRenderer {
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.resume() })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in self?.checkpoint() })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
+            self.host.releaseAllScreenOverrides(in: self.window)
+        })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
+            self.suspend()
+            MobileComponentExtensions.leftSinceAction = true
+            self.host.publishVisibility(false)
+            self.lockProtectedScreens()
+        })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
+            self.suspend()
+        })
         return window
     }
 
@@ -1864,6 +1902,22 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     var orientationController: MobileScreenOrientationController { host.orientation }
     var statusBarController: MobileStatusBarController { host.statusBar }
 
+    private var isSceneForegroundActive: Bool {
+        guard let scene = viewIfLoaded?.window?.windowScene else { return true }
+        return scene.activationState == .foregroundActive
+    }
+
+    func releaseScreenOverrides() {
+        host.keepAwake.release(owner: keepAwakeOwner)
+        host.releaseOrientation(owner: keepAwakeOwner, in: viewIfLoaded?.window)
+        host.releaseStatusBar(owner: keepAwakeOwner, from: self, in: viewIfLoaded?.window)
+    }
+
+    override func present(_ viewControllerToPresent: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
+        releaseScreenOverrides()
+        super.present(viewControllerToPresent, animated: flag, completion: completion)
+    }
+
     deinit {
         let host = self.host
         let owner = keepAwakeOwner
@@ -1953,6 +2007,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if host.orientation.isOwned(by: keepAwakeOwner), let window = viewIfLoaded?.window {
+            host.recheckOrientationFullScreen(in: window)
+        }
         sizeListHeader()
         sizeListFooter()
         attachComposerScrollObserverIfNeeded()
@@ -2067,7 +2124,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
-        coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.observeViewport() }
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            guard let self else { return }
+            self.observeViewport()
+            if self.host.orientation.isOwned(by: self.keepAwakeOwner), let window = self.viewIfLoaded?.window {
+                self.host.recheckOrientationFullScreen(in: window)
+            }
+        }
     }
 
     /// Schedules a viewport report when the window's rounded size changed.
@@ -2098,9 +2161,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             navigation.navigationBar.isUserInteractionEnabled = true
         }
         liveVisible = false
-        host.keepAwake.release(owner: keepAwakeOwner)
-        host.releaseOrientation(owner: keepAwakeOwner, in: viewIfLoaded?.window)
-        host.releaseStatusBar(owner: keepAwakeOwner, from: self, in: viewIfLoaded?.window)
+        if let coordinator = transitionCoordinator, coordinator.isInteractive {
+            coordinator.animate(alongsideTransition: nil) { [weak self] context in
+                if !context.isCancelled {
+                    self?.releaseScreenOverrides()
+                }
+            }
+        } else {
+            releaseScreenOverrides()
+        }
         remaskSecureFields()
         if isBeingRemovedFromHierarchy {
             clearSecureFields()
@@ -2145,6 +2214,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        releaseScreenOverrides()
         if isBeingRemovedFromHierarchy {
             closeSession()
         }
@@ -3802,9 +3872,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         guard !privacyRevoked, !ownerClosed else { return }
         composerDraft.flush()
         ownerClosed = true
-        host.keepAwake.release(owner: keepAwakeOwner)
-        host.releaseOrientation(owner: keepAwakeOwner, in: viewIfLoaded?.window)
-        host.releaseStatusBar(owner: keepAwakeOwner, from: self, in: viewIfLoaded?.window)
+        releaseScreenOverrides()
         host.foreground.cancelFileStream(ownedBy: self)
         clearSecureFields()
         mediaRefreshGeneration.cancel()
@@ -3831,9 +3899,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func retireProtectedScreen() {
         guard protectionReturnRoute != nil, !privacyRevoked else { return }
         privacyRevoked = true
-        host.keepAwake.release(owner: keepAwakeOwner)
-        host.releaseOrientation(owner: keepAwakeOwner, in: viewIfLoaded?.window)
-        host.releaseStatusBar(owner: keepAwakeOwner, from: self, in: viewIfLoaded?.window)
+        releaseScreenOverrides()
         discardQueuedViewActions()
         clearSecureFields()
         host.foreground.cancel(ownedBy: self)
@@ -6230,6 +6296,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     && self.viewIfLoaded?.window != nil
                     && (self.navigationController == nil || self.navigationController?.topViewController === self)
                     && UIApplication.shared.applicationState == .active
+                    && self.isSceneForegroundActive
             }, allowAudioRouteSelection: host.supportsAudioRouteSelection, passkeysConfiguration: host.backend.passkeys,
                composerImagePasteToken: isImagePaste ? pasteToken : nil, openRoute: { [weak host] route in
                 host?.openServiceRoute?(route) ?? false
@@ -6349,9 +6416,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                             settle(self, context.isCancelled ? "cancelled" : "completed")
                         }
                     } else {
-                        self.host.keepAwake.release(owner: self.keepAwakeOwner)
-                        self.host.releaseOrientation(owner: self.keepAwakeOwner, in: self.viewIfLoaded?.window)
-                        self.host.releaseStatusBar(owner: self.keepAwakeOwner, from: self, in: self.viewIfLoaded?.window)
+                        self.releaseScreenOverrides()
                         let sheet = MobileNavigationController(rootViewController: controller)
                         sheet.sheetPresentationController?.detents = [.medium(), .large()]
                         sheet.sheetPresentationController?.prefersGrabberVisible = true
@@ -6402,9 +6467,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             } else if navigation.kind == "push" {
                 navigationController?.pushViewController(destination, animated: true)
             } else {
-                host.keepAwake.release(owner: keepAwakeOwner)
-                host.releaseOrientation(owner: keepAwakeOwner, in: viewIfLoaded?.window)
-                host.releaseStatusBar(owner: keepAwakeOwner, from: self, in: viewIfLoaded?.window)
+                releaseScreenOverrides()
                 let sheet = MobileNavigationController(rootViewController: destination)
                 sheet.sheetPresentationController?.detents = [.medium(), .large()]
                 sheet.sheetPresentationController?.prefersGrabberVisible = true
