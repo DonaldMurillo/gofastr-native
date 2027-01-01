@@ -514,7 +514,7 @@ func TestPRReviewFindingsGate(t *testing.T) {
 	fakeGH := filepath.Join(binDir, "gh")
 	if err := os.WriteFile(fakeGH, []byte(`#!/usr/bin/env bash
 case "$*" in
-  *"pulls/9 --jq"*) printf '%s\t%s\n' "${HEAD_SHA-abc1234567}" "${PR_AUTHOR-author}" ;;
+  *"pulls/9 --jq"*) printf '%s|%s\n' "${HEAD_SHA-abc1234567}" "${PR_AUTHOR-author}" ;;
   *"pulls/9/comments"*) printf '%s\n' "${LINE_COMMENTS:-[]}" ;;
   *"pulls/9/reviews"*) printf '%s\n' "${REVIEWS:-[]}" ;;
   *"issues/9/comments"*) printf '%s\n' "${ISSUE_COMMENTS:-[]}" ;;
