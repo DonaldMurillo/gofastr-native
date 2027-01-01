@@ -113,7 +113,7 @@ func TestComponentsUIKitContracts(t *testing.T) {
 			`toggle.isOn ? "true" : "false"`, `"native.field.\(field.key)"`, `"native.row-action.\(row.id).\(action.id)"`, `preferredFont(forTextStyle: .body)`,
 		},
 		"GofastrNavigation.swift": {
-			`UITabBarController`, `UINavigationController(rootViewController: placeholder)`, `"native.tab.\(tab.id)"`,
+			`UITabBarController`, `MobileNavigationController(rootViewController: placeholder)`, `"native.tab.\(tab.id)"`,
 			`screen.prepareForNavigation`, `openRestorationRoute`, `self.host.open(route, completion: completion)`, `self.navigations[index].tabBarItem.isEnabled = false`,
 			`MobileNavigationMetadata.maximumDepth`, `MobileNavigationMetadata.maximumTabs`, `hasUncertainEditor`, `MobileRestorationSafety.canOpen`, `view.isUserInteractionEnabled = false`,
 			`"compose": "square.and.pencil"`, `"share": "square.and.arrow.up"`, `UIImage(systemName: "square.grid.2x2")`, `placeholder.title = tab.label`,

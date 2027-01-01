@@ -26,7 +26,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | [Passkeys](passkeys.md) | `ServiceRequest.Passkey` | Opt-in platform `CredentialManager` (`passkeys/v1`, `create` and `sign-in`) on API 34+ with `--android-passkeys-rp-id` | Unavailable |
 | Home-screen summary | `ServiceRequest.Widget` | AppWidgetProvider and RemoteViews | WidgetKit extension and App Group snapshot |
 | Foreground location | `ServiceRequest.Location` | LocationManager, coarse/fine runtime permission, bounded updates | CoreLocation, when-in-use authorization, bounded updates |
-| App orientation | `ServiceRequest.Orientation` | [Foreground activity preference](android.md#app-orientation) | Unavailable |
+| App orientation | `ServiceRequest.Orientation` | [Foreground activity preference](android.md#app-orientation) | [`UIWindowScene` geometry preferences](../render/ios/docs/services.md#screen-orientation) (`screen-orientation/v1`, UIKit only, iOS 16+) |
 | Barcode scanner | `ServiceRequest.Scan` | Live, still camera or selected image via opt-in `extension/barcode` | Live AVFoundation or Photos picker with Vision, see [scanner](scanner.md) |
 | Network status | `ServiceRequest.Network`, `AppEvents.SubscribeNetwork` | ConnectivityManager snapshots and foreground changes with `--network-status` | One-shot snapshot (`network/v1`) |
 | Calendar events | `ServiceRequest.Calendar` | System editor with an unknown save outcome | EventKitUI editor and EventKit store operations (`--calendar`), see [calendar events](calendar-events.md) |

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- UIKit supports [screen orientation](../../render/ios/docs/services.md#screen-orientation)
+  through `screen-orientation/v1` (`portrait`, `landscape`, `reset`) using
+  `supportedInterfaceOrientations` forwarding and iOS 16+
+  `UIWindowScene.requestGeometryUpdate(.iOS(interfaceOrientations:))`,
+  filtered by bundle orientation declarations and gated against Mac Catalyst
+  and non-fullscreen iPad multitasking scenes. The iOS WebView bridge remains
+  isolated. Go tests, CLI inspection profile checks, and macOS Swift
+  contract/compile checks cover the implementation; physical-device rotation
+  verification is NOT RUN (`real-device-required`).
 - UIKit supports [keep-awake](../../render/ios/docs/services.md#keep-awake)
   through `keep-awake/v1` (`set`) using `UIApplication.shared.isIdleTimerDisabled`
   with multi-owner tracking, prior-state restoration, and release on screen

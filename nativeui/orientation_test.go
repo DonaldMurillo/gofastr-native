@@ -42,6 +42,10 @@ func TestOrientationAdmissionAndSettlement(t *testing.T) {
 		{"fallback", "android", SupportFallback, []string{"reset"}, false},
 		{"webview", "webview", SupportAvailable, []string{"reset"}, false},
 		{"native Android", "android", SupportAvailable, []string{"portrait", "landscape", "reset"}, true},
+		{"native UIKit", "uikit", SupportAvailable, []string{"portrait", "landscape", "reset"}, true},
+		{"UIKit missing capability", "uikit", "", nil, false},
+		{"UIKit missing operation", "uikit", SupportAvailable, []string{"portrait"}, false},
+		{"UIKit fallback", "uikit", SupportFallback, []string{"reset"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0

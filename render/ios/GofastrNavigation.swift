@@ -1,6 +1,12 @@
 import UIKit
 
-private final class RootOnlyTabNavigationController: UINavigationController {
+class MobileNavigationController: UINavigationController {
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        topViewController?.supportedInterfaceOrientations ?? super.supportedInterfaceOrientations
+    }
+}
+
+private final class RootOnlyTabNavigationController: MobileNavigationController {
     override func pushViewController(_ viewController: UIViewController, animated: Bool) {
         viewController.hidesBottomBarWhenPushed = !viewControllers.isEmpty
         super.pushViewController(viewController, animated: animated)
@@ -15,6 +21,10 @@ private final class RootOnlyTabNavigationController: UINavigationController {
 }
 
 final class MobileTabController: UITabBarController, UITabBarControllerDelegate, UINavigationControllerDelegate {
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        selectedViewController?.supportedInterfaceOrientations ?? super.supportedInterfaceOrientations
+    }
+
     private let host: MobileHost
     private let tabModels: [MobileTab]
     private let initial: NativeScreenController
@@ -50,7 +60,7 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
             placeholder.view.backgroundColor = chrome?.canvas ?? .systemBackground
             let navigation = tab.hideBarOnPush == true
                 ? RootOnlyTabNavigationController(rootViewController: placeholder)
-                : UINavigationController(rootViewController: placeholder)
+                : MobileNavigationController(rootViewController: placeholder)
             navigation.navigationBar.prefersLargeTitles = true
             navigation.delegate = self
             let symbol = tab.icon ?? tab.id

@@ -26,6 +26,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
+	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/passkeys"
 	"github.com/DonaldMurillo/gofastr-native/device/push"
 	"github.com/DonaldMurillo/gofastr-native/device/refresh"
@@ -2210,6 +2211,129 @@ enum KeepAwakeChecks {
         var oldGo = MobileHelloNegotiation(capabilities: ["keep-awake/v1": "available"], operations: ["keep-awake/v1": ["set"]])
         precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "keep-awake/v1""#))
         precondition(oldGo.capabilities["keep-awake/v1"] == nil && oldGo.operations["keep-awake/v1"] == nil)
+    }
+}
+`
+
+func TestScreenOrientationWiring(t *testing.T) {
+	assertNativeOnlyDispatch(t, "screen-orientation/v1", "if let orientation = request.orientation")
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"screen-orientation/v1": screenOrientationOperations.isEmpty ? "unavailable" : "available"`,
+			"|| request.orientation != nil",
+			"MobileScreenOrientationEnvironment.advertisedOperations",
+		},
+		"GofastrNative.swift": {
+			`operations["screen-orientation/v1"] = ["portrait", "landscape", "reset"]`,
+			"override var supportedInterfaceOrientations: UIInterfaceOrientationMask",
+			"host.releaseAllOrientation(in: window)",
+			"host.releaseOrientation(owner: keepAwakeOwner, in: viewIfLoaded?.window)",
+			"var orientationController: MobileScreenOrientationController { host.orientation }",
+		},
+		"GofastrNavigation.swift": {
+			"class MobileNavigationController: UINavigationController",
+			"override var supportedInterfaceOrientations: UIInterfaceOrientationMask",
+		},
+		"GofastrScreenOrientation.swift": {
+			"UIWindowScene.GeometryPreferences.iOS",
+			"requestGeometryUpdate",
+			"setNeedsUpdateOfSupportedInterfaceOrientations",
+		},
+		"GofastrComponents.swift": {`"screen-orientation/v1"`},
+	}, "%s is missing screen-orientation wiring")
+}
+
+func TestScreenOrientationSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	portraitReq := nativeui.ServiceRequest{ID: "orientation", Orientation: &orientation.Request{Operation: orientation.Portrait}}
+	landscapeReq := nativeui.ServiceRequest{ID: "orientation", Orientation: &orientation.Request{Operation: orientation.Landscape}}
+	resetReq := nativeui.ServiceRequest{ID: "orientation", Orientation: &orientation.Request{Operation: orientation.Reset}}
+	runFoundationChecks(t, "orientation-checks", "", screenOrientationSwiftChecks, "screen-orientation checks do not compile", "screen-orientation contract regression", nil,
+		writeJSON(t, dir, "portrait.json", portraitReq), writeJSON(t, dir, "landscape.json", landscapeReq), writeJSON(t, dir, "reset.json", resetReq))
+}
+
+const screenOrientationSwiftChecks = `
+@main
+enum ScreenOrientationChecks {
+    static func main() throws {
+        let portraitReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let landscapeReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        let resetReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[3])))
+        try portraitReq.validate()
+        try landscapeReq.validate()
+        try resetReq.validate()
+
+        let badOp = Data(#"{"id":"orientation","orientation":{"operation":"sensor"}}"#.utf8)
+        precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: badOp).validate()) == nil)
+        let commitReq = Data(#"{"id":"orientation","commit":true,"orientation":{"operation":"landscape"}}"#.utf8)
+        precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: commitReq).validate()) == nil)
+
+        let iphoneInfo: [String: Any] = ["UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"]]
+        let iphoneDeclared = MobileOrientationMask.declaredMask(infoDictionary: iphoneInfo, isPad: false)
+        precondition(iphoneDeclared == .allButUpsideDown)
+        precondition(MobileOrientationMask.advertisedOperations(declared: iphoneDeclared, supportsGeometryUpdate: true) == ["portrait", "landscape", "reset"])
+        precondition(MobileOrientationMask.advertisedOperations(declared: iphoneDeclared, supportsGeometryUpdate: false).isEmpty)
+
+        let portraitOnlyInfo: [String: Any] = ["UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"]]
+        let portraitOnly = MobileOrientationMask.declaredMask(infoDictionary: portraitOnlyInfo, isPad: false)
+        precondition(MobileOrientationMask.advertisedOperations(declared: portraitOnly, supportsGeometryUpdate: true) == ["portrait", "reset"])
+
+        let ipadInfo: [String: Any] = [
+            "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
+            "UISupportedInterfaceOrientations~ipad": ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationPortraitUpsideDown", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"]
+        ]
+        precondition(MobileOrientationMask.declaredMask(infoDictionary: ipadInfo, isPad: true) == .all)
+
+        let controller = MobileScreenOrientationController()
+        var appliedMasks: [MobileOrientationMask] = []
+        var asyncReject: (() -> Void)?
+        var rollbackRefreshes = 0
+
+        let bgResult = controller.perform(landscapeReq.orientation!, owner: "s1", canApply: false, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })
+        precondition(bgResult.status == "cancelled" && appliedMasks.isEmpty && !controller.hasOverride)
+
+        let catalystResult = controller.perform(landscapeReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: false, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })
+        precondition(catalystResult.status == "unsupported" && appliedMasks.isEmpty)
+
+        let splitViewResult = controller.perform(landscapeReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: false, declared: .all, applyMask: { mask, _ in appliedMasks.append(mask) })
+        precondition(splitViewResult.status == "unsupported" && appliedMasks.isEmpty)
+
+        let undeclaredLandscape = controller.perform(landscapeReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: portraitOnly, applyMask: { mask, _ in appliedMasks.append(mask) })
+        precondition(undeclaredLandscape.status == "unsupported" && appliedMasks.isEmpty)
+
+        let okLandscape = controller.perform(landscapeReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { mask, reject in
+            appliedMasks.append(mask)
+            asyncReject = reject
+        }, refreshAfterRollback: { rollbackRefreshes += 1 })
+        precondition(okLandscape.status == "completed" && appliedMasks == [.landscape] && controller.effectiveMask(declared: iphoneDeclared) == .landscape)
+
+        // Asynchronous OS rejection rolls back the rejected override.
+        asyncReject?()
+        precondition(!controller.hasOverride && controller.effectiveMask(declared: iphoneDeclared) == iphoneDeclared && rollbackRefreshes == 1)
+
+        // Synchronous rejection reports unsupported and rolls back.
+        let syncReject = controller.perform(portraitReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { _, reject in reject() }, refreshAfterRollback: { rollbackRefreshes += 1 })
+        precondition(syncReject.status == "unsupported" && !controller.hasOverride && rollbackRefreshes == 2)
+
+        // Release on screen departure and reset restore declared mask.
+        appliedMasks.removeAll()
+        let okPortrait = controller.perform(portraitReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })
+        precondition(okPortrait.status == "completed" && appliedMasks == [.portrait] && controller.isOwned(by: "s1"))
+        controller.release(owner: "other", declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })
+        precondition(controller.hasOverride && appliedMasks == [.portrait])
+        controller.release(owner: "s1", declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })
+        precondition(!controller.hasOverride && appliedMasks == [.portrait, iphoneDeclared])
+
+        let okResetNoop = controller.perform(resetReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })
+        precondition(okResetNoop.status == "completed" && appliedMasks == [.portrait, iphoneDeclared])
+
+        var legacy = MobileHelloNegotiation(capabilities: ["screen-orientation/v1": "available"], operations: ["screen-orientation/v1": ["portrait", "landscape", "reset"]])
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["screen-orientation/v1"] == nil && legacy.operations.isEmpty)
+        var oldGo = MobileHelloNegotiation(capabilities: ["screen-orientation/v1": "available"], operations: ["screen-orientation/v1": ["portrait", "landscape", "reset"]])
+        precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "screen-orientation/v1""#))
+        precondition(oldGo.capabilities["screen-orientation/v1"] == nil && oldGo.operations["screen-orientation/v1"] == nil)
     }
 }
 `
