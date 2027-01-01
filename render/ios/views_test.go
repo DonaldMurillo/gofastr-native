@@ -1338,7 +1338,58 @@ enum ViewPrimitiveChecks {
             host.handleDragGesture(src: other, view: source, state: .cancelled, pt: finger, touches: 1)
         }
         precondition(sent.isEmpty, "no drag above dropped: \(sent)")
+        func handleTree(handleID: String?) -> MobileViewNode {
+            let handleJSON = handleID.map { #","handleId":"\#($0)""# } ?? ""
+            return node("""
+            {"kind":"vstack","children":[
+              {"id":"outside","kind":"box","style":{"width":32,"height":32}},
+              {"id":"card","kind":"hstack","style":{"width":320,"height":56},
+               "gestures":{"draggable":{"payload":"pin-1","holdDelayMs":350,"snapshotSource":true\(handleJSON)}},
+               "children":[
+                 {"id":"grip","kind":"text","text":"≡","style":{"width":28,"height":44}},
+                 {"id":"more","kind":"button","label":"More","action":"open_menu"}]}]}
+            """)
+        }
+        host.reconcile(handleTree(handleID: "grip"), components: [])
+        host.layoutIfNeeded()
+        guard let card = all(host).first(where: { $0.accessibilityIdentifier == "card" }),
+              let grip = all(host).first(where: { $0.accessibilityIdentifier == "grip" }) else {
+            fatalError("card and grip must mount")
+        }
+        guard let handlePan = grip.gestureRecognizers?.compactMap({ $0 as? MobileDragSourcePanRecognizer }).first else {
+            fatalError("DragHandle must install an instant pan recognizer on the handle view")
+        }
+        precondition(handlePan.isHandle && handlePan.dragSourceView === card && grip.isUserInteractionEnabled,
+                     "DragHandle recognizer must bind to the parent draggable card and enable interaction")
+        guard let cardHold = card.gestureRecognizers?.compactMap({ $0 as? MobileDragSourceHoldRecognizer }).first else {
+            fatalError("DragHandle must keep the parent HoldDelayMs recognizer intact")
+        }
+        let scrollPan = UIScrollView().panGestureRecognizer
+        let edgePan = UIScreenEdgePanGestureRecognizer()
+        precondition(handlePan.gestureRecognizer(handlePan, shouldBeRequiredToFailBy: scrollPan) &&
+                     handlePan.gestureRecognizer(handlePan, shouldBeRequiredToFailBy: cardHold) &&
+                     !handlePan.gestureRecognizer(handlePan, shouldBeRequiredToFailBy: edgePan),
+                     "handle pan must win over scroll and hold without blocking screen-edge back swipe")
+        host.reconcile(handleTree(handleID: "outside"), components: [])
+        host.layoutIfNeeded()
+        guard let outside = all(host).first(where: { $0.accessibilityIdentifier == "outside" }) else { fatalError("outside must mount") }
+        precondition(!(outside.gestureRecognizers ?? []).contains { $0 is MobileDragSourcePanRecognizer },
+                     "non-descendant handleId must be ignored")
+        precondition(!(grip.gestureRecognizers ?? []).contains { $0 is MobileDragSourcePanRecognizer },
+                     "old handle recognizer must detach when handleId changes")
         host.dispose()
+        let anchorHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+        var anchoredView: UIView?
+        anchorHost.onAction = { _, _ in anchoredView = anchorHost.takeActionAnchorView() }
+        anchorHost.reconcile(handleTree(handleID: nil), components: [])
+        anchorHost.layoutIfNeeded()
+        guard let moreBtn = all(anchorHost).first(where: { $0.accessibilityIdentifier == "more" }) as? UIButton else {
+            fatalError("more button must mount")
+        }
+        moreBtn.sendActions(for: .primaryActionTriggered)
+        precondition(anchoredView === moreBtn && anchorHost.takeActionAnchorView() == nil,
+                     "button action must record and clear its popover anchor view")
+        anchorHost.dispose()
     }
     // A card board: a place among items, the early placement and its undo,
     // moving without dragging, and the reading place of a thread.

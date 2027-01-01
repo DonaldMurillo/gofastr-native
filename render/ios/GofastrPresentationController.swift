@@ -6,6 +6,7 @@ final class MobilePresentationTask: NSObject, MobileForegroundTask, UIAdaptivePr
     private weak var source: UIViewController?
     private let submission: (String, [String]) -> Void
     private let focus: MobileForegroundFocus
+    private let anchor: MobilePopoverAnchor
     private var controller: UIViewController?
     private var selectionController: MobileSelectionController?
     private var pending = false
@@ -13,12 +14,14 @@ final class MobilePresentationTask: NSObject, MobileForegroundTask, UIAdaptivePr
     private var message: String?
 
     init(_ model: MobilePresentation, identifier: String, source: UIViewController, focus: MobileForegroundFocus,
+         anchor: MobilePopoverAnchor = .none,
          respond: @escaping (String, [String]) -> Void) {
         self.model = model
         self.identifier = identifier
         self.source = source
         submission = respond
         self.focus = focus
+        self.anchor = anchor
         super.init()
     }
 
@@ -61,9 +64,7 @@ final class MobilePresentationTask: NSObject, MobileForegroundTask, UIAdaptivePr
             }
             if let popover = alert.popoverPresentationController {
                 popover.delegate = self
-                popover.barButtonItem = source.navigationItem.rightBarButtonItems?.last
-                popover.sourceView = source.view
-                popover.sourceRect = CGRect(x: source.view.bounds.midX, y: source.view.safeAreaInsets.top, width: 1, height: 1)
+                anchor.apply(to: popover, fallback: source)
             }
             controller = alert
         }

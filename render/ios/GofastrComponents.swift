@@ -1268,6 +1268,7 @@ struct MobileViewDragSource: Decodable, Equatable {
     let excludeTargetId: String?
     let snapshotSource: Bool?
     let holdDelayMs: Int?
+    let handleId: String?
     let extractFromId: String?
     let edgeScroll: Bool?
     let moveLabel: String?

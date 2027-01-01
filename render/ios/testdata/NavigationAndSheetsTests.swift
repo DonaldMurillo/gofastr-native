@@ -1344,4 +1344,52 @@ final class NavigationAndSheetsTests: XCTestCase {
         table.delegate?.tableView?(table, didSelectRowAt: row)
         XCTAssertEqual(response, "choose")
     }
+
+    func testMenuPopoverAnchorsToTriggerInsteadOfTrailingNavButton() async throws {
+        let source = UIViewController()
+        let doneButton = UIBarButtonItem(title: "Done", style: .done, target: nil, action: nil)
+        source.navigationItem.rightBarButtonItems = [doneButton]
+        let trigger = UIButton(frame: CGRect(x: 280, y: 220, width: 36, height: 36))
+        source.view.addSubview(trigger)
+        let window = try await mount(source)
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+
+        let menu = MobilePresentation(
+            id: "row-menu",
+            kind: "menu",
+            title: "Row options",
+            message: nil,
+            choices: [MobilePresentationChoice(id: "delete", label: "Delete", role: "destructive", disabled: false)],
+            selection: nil,
+            dismissible: true,
+            commit: false
+        )
+        let foreground = MobileForegroundCoordinator()
+        XCTAssertTrue(foreground.show(menu, identifier: "menu-view", from: source, anchor: .view(trigger)) { _, _ in })
+        let alertFromView = try XCTUnwrap(source.presentedViewController as? UIAlertController)
+        if let popover = alertFromView.popoverPresentationController {
+            XCTAssertNil(popover.barButtonItem)
+            XCTAssertTrue(popover.sourceView === trigger)
+            XCTAssertEqual(popover.sourceRect, trigger.bounds)
+        }
+        foreground.cancel()
+        try await waitUntil { source.presentedViewController == nil }
+
+        XCTAssertTrue(foreground.show(menu, identifier: "menu-nav", from: source, anchor: .barButtonItem(doneButton)) { _, _ in })
+        let alertFromNav = try XCTUnwrap(source.presentedViewController as? UIAlertController)
+        if let popover = alertFromNav.popoverPresentationController {
+            XCTAssertTrue(popover.barButtonItem === doneButton)
+        }
+        foreground.cancel()
+        try await waitUntil { source.presentedViewController == nil }
+
+        XCTAssertTrue(foreground.show(menu, identifier: "menu-none", from: source, anchor: .none) { _, _ in })
+        let alertUnanchored = try XCTUnwrap(source.presentedViewController as? UIAlertController)
+        if let popover = alertUnanchored.popoverPresentationController {
+            XCTAssertNil(popover.barButtonItem)
+            XCTAssertTrue(popover.sourceView === source.view)
+        }
+        foreground.cancel()
+    }
 }
