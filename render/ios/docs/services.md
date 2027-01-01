@@ -83,6 +83,34 @@ active, entering the background, resetting tabs, or stopping the renderer
 restores `.default`. Physical-device contrast verification against real hardware
 cutouts remains pending real hardware (`VerifyRealDevice`).
 
+## Display brightness
+
+Check `contract.OperationSupport(nativeui.CapabilityWindowBrightness, string(operation))`
+for `nativeui.SupportAvailable`. UIKit advertises `set` and `reset` under
+`window-brightness/v1` on iOS and iPadOS, reports `unavailable` on Mac Catalyst,
+and keeps the iOS WebView bridge isolated.
+
+Unlike Android’s per-window `WindowManager.LayoutParams.screenBrightness`, iOS
+only exposes display-wide `UIWindowScene.screen.brightness`. Because an override
+affects the entire display rather than an isolated window:
+
+- `set` requires an active, unobstructed, full-screen scene; non-fullscreen iPad
+  multitasking scenes (Split View, Slide Over, Stage Manager) report
+  `unsupported` rather than altering the display shared with other apps.
+- Repeated `set` calls on the active screen preserve the original pre-override
+  user brightness as the baseline.
+- `UIScreen.brightnessDidChangeNotification` and a tolerance check (`0.005`)
+  detect external user or system adjustments (Control Center, hardware dimmer,
+  auto-brightness). Once the user changes brightness after an override, UIKit
+  yields ownership so `reset`, navigation, backgrounding, or renderer stop never
+  overwrites the user’s newer setting.
+- Leaving the screen, presenting a modal sheet, closing or retiring the screen,
+  resigning active, entering the background, resetting tabs, terminating, or
+  stopping the renderer restores the baseline when still owned and unmodified.
+
+Physical-device backlight verification (including Control Center interaction and
+auto-brightness) remains pending real hardware (`VerifyRealDevice`).
+
 ## Snapshots and speech
 
 UIKit advertises [network status](../../../docs/network-status.md) and

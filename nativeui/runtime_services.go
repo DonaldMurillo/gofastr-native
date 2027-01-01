@@ -177,7 +177,7 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 			return fail("unsupported", "AppKit text sharing is unavailable for this request.")
 		}
 	}
-	if b := def.Brightness; b != nil && (r != "android" || unavail(CapabilityWindowBrightness, string(b.Operation))) {
+	if b := def.Brightness; b != nil && (!rendererIn(r, "android", "uikit") || unavail(CapabilityWindowBrightness, string(b.Operation))) {
 		return fail("unsupported", "This window cannot change app brightness.")
 	}
 	if req := def.Speech; req != nil {
