@@ -2231,6 +2231,18 @@ enum KeepAwakeChecks {
         controller.releaseAll()
         precondition(!idleDisabled && writes == [true, true, false])
 
+        // Deallocating the controller while active restores the baseline idle timer state.
+        var deinitIdle = false
+        do {
+            let scoped = MobileKeepAwakeController(
+                readIdleTimerDisabled: { deinitIdle },
+                writeIdleTimerDisabled: { deinitIdle = $0 }
+            )
+            _ = scoped.perform(enableReq.keepAwake!, owner: "scoped", canApply: true)
+            precondition(deinitIdle)
+        }
+        precondition(!deinitIdle)
+
         var legacy = MobileHelloNegotiation(capabilities: ["keep-awake/v1": "available"], operations: ["keep-awake/v1": ["set"]])
         precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
         precondition(legacy.capabilities["keep-awake/v1"] == nil && legacy.operations.isEmpty)
