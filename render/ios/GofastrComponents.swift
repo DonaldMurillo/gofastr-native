@@ -442,6 +442,15 @@ struct MobileListSelectionState {
     }
 }
 
+struct MobileTabItem: Decodable, Equatable {
+    let id: String
+    let label: String
+    let route: String
+    let icon: String?
+    let badge: String?
+    let push: Bool?
+}
+
 struct MobileTab: Decodable, Equatable {
     let id: String
     let label: String
@@ -451,6 +460,10 @@ struct MobileTab: Decodable, Equatable {
     let badge: String?
     let badgeColor: String?
     let sheet: Bool?
+    var items: [MobileTabItem]?
+
+    var isMenuTab: Bool { !(items?.isEmpty ?? true) }
+    var isRegularTab: Bool { sheet != true && !isMenuTab }
 }
 
 struct MobileRequirement: Decodable {

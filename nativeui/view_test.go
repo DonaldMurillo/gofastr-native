@@ -811,7 +811,7 @@ func TestTabBadgeValidationAndWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	var back Tab
-	if err := json.Unmarshal(raw, &back); err != nil || back != tabs[0] {
+	if err := json.Unmarshal(raw, &back); err != nil || !reflect.DeepEqual(back, tabs[0]) {
 		t.Fatalf("round-trip mismatch: %+v err=%v", back, err)
 	}
 	rt, err := NewRuntime(app, RuntimeOptions{})
@@ -839,6 +839,10 @@ func TestTabBadgeValidationAndWire(t *testing.T) {
 		{"control badge", Tab{ID: "home", Label: "Home", Route: "/home", Badge: "1\n2"}, "invalid tab badge"},
 		{"bad color", Tab{ID: "home", Label: "Home", Route: "/home", Badge: "3", BadgeColor: "red"}, "invalid tab badgeColor"},
 		{"all sheet tabs", Tab{ID: "home", Label: "Home", Route: "/home", Sheet: true}, "at least one tab must not be a sheet"},
+		{"sheet and items", Tab{ID: "home", Label: "Home", Route: "/home", Sheet: true, Items: []TabItem{{ID: "chat", Label: "Chat", Route: "/chat"}}}, "cannot combine sheet and items"},
+		{"bad item route", Tab{ID: "home", Label: "Home", Route: "/home", Items: []TabItem{{ID: "x", Label: "X", Route: "/missing"}}}, "invalid tab item destination"},
+		{"duplicate item", Tab{ID: "home", Label: "Home", Route: "/home", Items: []TabItem{{ID: "c", Label: "Chat", Route: "/chat"}, {ID: "c", Label: "Chat 2", Route: "/chat"}}}, "invalid or duplicate tab item"},
+		{"bad item badge", Tab{ID: "home", Label: "Home", Route: "/home", Items: []TabItem{{ID: "c", Label: "Chat", Route: "/chat", Badge: "1\n2"}}}, "invalid tab item badge"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := app.validateTabs(Screen{Tabs: []Tab{tc.tab}, ActiveTab: "home"})
@@ -853,5 +857,14 @@ func TestTabBadgeValidationAndWire(t *testing.T) {
 	}
 	if err := app.validateTabs(Screen{Tabs: moreTabs, ActiveTab: "home"}); err != nil {
 		t.Fatalf("validateTabs with sheet tab failed: %v", err)
+	}
+	menuTabs := []Tab{
+		{ID: "home", Label: "Home", Route: "/home"},
+		{ID: "more", Label: "More", Route: "/chat", Badge: "5", Items: []TabItem{
+			{ID: "chat", Label: "Chat", Route: "/chat?tab=more", Badge: "5"},
+		}},
+	}
+	if err := app.validateTabs(Screen{Tabs: menuTabs, ActiveTab: "home"}); err != nil {
+		t.Fatalf("validateTabs with menu items failed: %v", err)
 	}
 }

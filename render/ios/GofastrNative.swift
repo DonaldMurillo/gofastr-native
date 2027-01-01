@@ -1753,6 +1753,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     var navigationBlocked: Bool { privacyRevoked || !host.active || busy || operationUnconfirmed || host.foreground.isActive || editor?.pending == true || editor?.unknown == true }
     var hasUncertainEditor: Bool { operationUnconfirmed || editor?.pending == true || editor?.unknown == true }
     var navigationStillSafe: Bool { !navigationBlocked && navigationPermit == bufferRevision }
+    var hasDirtyForm: Bool { dirty }
     private var dirty: Bool { screen.form != nil && fieldValues != baseline }
     private var reorderGuard: MobileListReorderGuard {
         MobileListReorderGuard(
