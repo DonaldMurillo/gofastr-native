@@ -29,6 +29,7 @@ func axTestScene(t *testing.T, checked bool, selectedRow int) accSnapshot {
 		TextInput("password", Field{Label: "Password", Value: "secret", secure: true, Change: func(string) {}}),
 		TextInput("id", Field{Label: "ID", Value: "n-1", ReadOnly: true}),
 		Checkbox("pin", Toggle{Label: "Pin", Checked: checked, Change: func(bool) {}}),
+		Slider("gain", Range{Label: "Gain", Min: -12, Max: 12, Step: 3, Value: 0, Change: func(float64) {}}),
 		Status("ready"),
 		VirtualTable("table", Table{
 			Key: "rows", Columns: []Column{{Title: "Name"}}, Count: 3,
@@ -131,6 +132,8 @@ func TestAXRefusesWhatTheSceneWouldNotKeep(t *testing.T) {
 		handled bool
 	}{
 		{editable, "setAccessibilityValue:", true, true},
+		{accElement{Role: accSliderRole, Value: "3"}, "accessibilityPerformIncrement", false, true},
+		{accElement{Role: accProgressRole, Enabled: true}, "accessibilityPerformDecrement", false, true},
 		{readOnly, "setAccessibilityValue:", false, true},
 		{readOnly, "setAccessibilityFocused:", true, true},
 		{disabled, "accessibilityPerformPress", false, true},
@@ -246,6 +249,7 @@ func TestAXElementObjects(t *testing.T) {
 		SetText:  func(key, value string) { log = append(log, "set:"+key+"="+value) },
 		Select:   func(key string, row int) { log = append(log, fmt.Sprintf("select:%s/%d", key, row)) },
 		SetFocus: func(key string) { log = append(log, "focus:"+key) },
+		SetRange: func(key string, v float64) { log = append(log, fmt.Sprintf("range:%s=%g", key, v)) },
 	})
 	mustErr(t, err)
 	defer p.Close()
@@ -308,9 +312,13 @@ func TestAXElementObjects(t *testing.T) {
 	id.Send(selAXSetValue, axString("rewritten"))
 	title.Send(selAXSetFocused, true)
 	node("table", 2).Send(selAXSetSelected, true)
+	gain := node("gain", -1)
+	for _, sel := range []objc.SEL{selAXIncrement, selAXDecrement} {
+		mustErrIf(t, !objc.Send[bool](gain, selAXSelectorAllowed, sel) || !objc.Send[bool](gain, sel), "slider action refused")
+	}
 	mustErrIf(t, len(log) != 0, "actions ran before the drain: %v", log)
 	p.Drain()
-	want := []string{"toggle:pin", "set:title=typed", "focus:title", "select:table/2"}
+	want := []string{"toggle:pin", "set:title=typed", "focus:title", "select:table/2", "range:gain=3", "range:gain=-3"}
 	mustErrIf(t, fmt.Sprint(log) != fmt.Sprint(want), "drained %v, want %v", log, want)
 	// A republish keeps objects whose element stays and retires the rest.
 	var s scene

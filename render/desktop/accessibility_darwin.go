@@ -100,6 +100,8 @@ var (
 	selAXExpanded         = objc.RegisterName("isAccessibilityExpanded")
 	selAXSetExpanded      = objc.RegisterName("setAccessibilityExpanded:")
 	selAXPress            = objc.RegisterName("accessibilityPerformPress")
+	selAXIncrement        = objc.RegisterName("accessibilityPerformIncrement")
+	selAXDecrement        = objc.RegisterName("accessibilityPerformDecrement")
 	selAXRows             = objc.RegisterName("accessibilityRows")
 	selAXVisibleRows      = objc.RegisterName("accessibilityVisibleRows")
 	selAXSelectedRows     = objc.RegisterName("accessibilitySelectedRows")
@@ -294,6 +296,20 @@ func axEditable(e accElement) bool {
 	return (e.Role == accInputRole || e.Role == accAreaRole) && e.Enabled && !e.ReadOnly && !e.Password
 }
 
+func axSliderAction(direction float64) func(accElement) (accPending, bool) {
+	return func(e accElement) (accPending, bool) {
+		if e.Role != accSliderRole || !e.Enabled || e.ReadOnly {
+			return accPending{}, false
+		}
+		kind, _, value := axValue(e)
+		if kind != axNumberValue {
+			return accPending{}, false
+		}
+		step := sliderKeyStep(e.Min, e.Max, e.Step)
+		return accPending{verb: "setrange", key: e.Key, value: max(e.Min, min(e.Max, value+direction*step))}, true
+	}
+}
+
 // axPressAction is what AXPress does on the element.
 func axPressAction(e accElement) (accPending, bool) {
 	if !e.Enabled {
@@ -349,6 +365,9 @@ func axAllowed(e accElement, sel string) (allowed, handled bool) {
 	switch sel {
 	case "setAccessibilityValue:":
 		return axEditable(e), true
+	case "accessibilityPerformIncrement", "accessibilityPerformDecrement":
+		_, ok := axSliderAction(1)(e)
+		return ok, true
 	case "accessibilityPerformPress":
 		_, ok := axPressAction(e)
 		return ok, true
@@ -507,7 +526,7 @@ func axNotes(prev, next *accSnapshot) []axNote {
 		}
 		k1, s1, n1 := axValue(*was)
 		k2, s2, n2 := axValue(*e)
-		if k1 != k2 || s1 != s2 || n1 != n2 || (e.Role == accProgressRole && was.Max != e.Max) {
+		if k1 != k2 || s1 != s2 || n1 != n2 || e.progressMaxChanged(was) {
 			add(axNote{Name: "AXValueChanged", Index: i})
 		}
 		if axLabel(*was) != axLabel(*e) || axTitle(*was) != axTitle(*e) {
@@ -864,6 +883,17 @@ func (n *axNode) childIDs(keep func(accElement) bool) []objc.ID {
 	return n.provider.related(func(*axProvider) []int { return n.children }, keep)
 }
 
+func axRangeBound(self objc.ID, sel objc.SEL) objc.ID {
+	_, e, ok := axLookup(self)
+	if !ok || !e.Role.hasRange() {
+		return 0
+	}
+	if sel == selAXMinValue {
+		return axNumber(e.Min)
+	}
+	return axNumber(e.Max)
+}
+
 func axRegisterElementClass() (objc.Class, map[axCaps]objc.MethodDef, error) {
 	str := func(get func(accElement) string) func(objc.ID, objc.SEL) objc.ID {
 		return func(self objc.ID, _ objc.SEL) objc.ID {
@@ -873,16 +903,6 @@ func axRegisterElementClass() (objc.Class, map[axCaps]objc.MethodDef, error) {
 			}
 			return axStringOrNil(get(e))
 		}
-	}
-	bound := func(self objc.ID, sel objc.SEL) objc.ID {
-		_, e, ok := axLookup(self)
-		if !ok || (e.Role != accSliderRole && e.Role != accProgressRole) {
-			return 0
-		}
-		if sel == selAXMinValue {
-			return axNumber(e.Min)
-		}
-		return axNumber(e.Max)
 	}
 	flag := func(get func(accElement) bool) func(objc.ID, objc.SEL) bool {
 		return func(self objc.ID, _ objc.SEL) bool {
@@ -932,8 +952,8 @@ func axRegisterElementClass() (objc.Class, map[axCaps]objc.MethodDef, error) {
 			}
 			return fmt.Sprintf("%s/%d", e.Key, e.Row)
 		})},
-		{Cmd: selAXMinValue, Fn: bound},
-		{Cmd: selAXMaxValue, Fn: bound},
+		{Cmd: selAXMinValue, Fn: axRangeBound},
+		{Cmd: selAXMaxValue, Fn: axRangeBound},
 		{Cmd: selAXValue, Fn: func(self objc.ID, _ objc.SEL) objc.ID {
 			_, e, ok := axLookup(self)
 			if !ok {
@@ -963,6 +983,8 @@ func axRegisterElementClass() (objc.Class, map[axCaps]objc.MethodDef, error) {
 		})},
 		{Cmd: selAXExpanded, Fn: flag(func(e accElement) bool { return e.Expanded })},
 		{Cmd: selAXPress, Fn: queue(axPressAction)},
+		{Cmd: selAXIncrement, Fn: queue(axSliderAction(1))},
+		{Cmd: selAXDecrement, Fn: queue(axSliderAction(-1))},
 		{Cmd: selAXParent, Fn: func(self objc.ID, _ objc.SEL) objc.ID {
 			n, e, ok := axLookup(self)
 			if !ok {

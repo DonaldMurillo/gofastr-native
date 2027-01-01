@@ -976,7 +976,7 @@ func (h atspiPropertiesHandler) GetAll(msg dbus.Message, iface string) (map[stri
 			}
 			out["NSelectedChildren"] = dbus.MakeVariant(int32(len(b.tree.selected(n))))
 		case atspiValue:
-			if n.kind != atspiElementNode || (e.Role != accSliderRole && e.Role != accProgressRole) {
+			if n.kind != atspiElementNode || !e.Role.hasRange() {
 				return atspiErrNotSupported
 			}
 			lo, hi, step, current := atspiValueInfo(e)
