@@ -28,8 +28,8 @@ private final class MobileTabMenuPopoverController: UITableViewController, UIPop
         super.init(style: .plain)
         modalPresentationStyle = .popover
         overrideUserInterfaceStyle = interfaceStyle
-        let width = min(252, max(204, maxWidth - 32))
-        let height = CGFloat(min(items.count, 7)) * 46 + 8
+        let width = min(272, max(224, maxWidth - 32))
+        let height = CGFloat(min(items.count, 7)) * 46 + 12
         preferredContentSize = CGSize(width: width, height: height)
     }
 
@@ -41,10 +41,10 @@ private final class MobileTabMenuPopoverController: UITableViewController, UIPop
         tableView.backgroundColor = .clear
         tableView.rowHeight = 46
         tableView.separatorColor = .separator
-        tableView.separatorInset = UIEdgeInsets(top: 0, left: 46, bottom: 0, right: 0)
+        tableView.separatorInset = UIEdgeInsets(top: 0, left: 48, bottom: 0, right: 16)
         tableView.isScrollEnabled = items.count > 7
-        tableView.tableHeaderView = UIView(frame: CGRect(x: 0, y: 0, width: 0, height: 4))
-        tableView.tableFooterView = UIView(frame: CGRect(x: 0, y: 0, width: 0, height: 4))
+        tableView.tableHeaderView = UIView(frame: CGRect(x: 0, y: 0, width: 0, height: 6))
+        tableView.tableFooterView = UIView(frame: CGRect(x: 0, y: 0, width: 0, height: 6))
     }
 
     func adaptivePresentationStyle(for controller: UIPresentationController) -> UIModalPresentationStyle { .none }
@@ -58,6 +58,9 @@ private final class MobileTabMenuPopoverController: UITableViewController, UIPop
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         cell.backgroundColor = .clear
         cell.selectionStyle = .default
+        if indexPath.row == items.count - 1 {
+            cell.separatorInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: .greatestFiniteMagnitude)
+        }
         let isSelected = item.push != true && item.route == selectedRoute
         let badge = (item.badge?.isEmpty == false) ? item.badge : nil
         cell.accessibilityIdentifier = "native.tab.menu.\(item.id)"
@@ -89,8 +92,16 @@ private final class MobileTabMenuPopoverController: UITableViewController, UIPop
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         stack.addArrangedSubview(titleLabel)
 
+        if isSelected {
+            let check = UIImageView(image: UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+            check.tintColor = accent ?? .tintColor
+            check.contentMode = .scaleAspectFit
+            check.setContentHuggingPriority(.required, for: .horizontal)
+            stack.addArrangedSubview(check)
+        }
+
         if let badge {
-            let pill = UILabel()
+            let pill = UIView()
             pill.translatesAutoresizingMaskIntoConstraints = false
             pill.backgroundColor = UIColor(red: 225.0 / 255.0, green: 29.0 / 255.0, blue: 72.0 / 255.0, alpha: 1)
             pill.clipsToBounds = true
@@ -101,33 +112,34 @@ private final class MobileTabMenuPopoverController: UITableViewController, UIPop
                     pill.heightAnchor.constraint(equalToConstant: 8),
                 ])
             } else {
-                pill.text = "  \(badge)  "
-                pill.font = .systemFont(ofSize: 12, weight: .bold)
-                pill.textColor = .white
-                pill.textAlignment = .center
+                let badgeLabel = UILabel()
+                badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+                badgeLabel.text = badge
+                badgeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+                badgeLabel.textColor = .white
+                badgeLabel.textAlignment = .center
+                badgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+                badgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+                pill.addSubview(badgeLabel)
                 pill.layer.cornerRadius = 10
                 pill.setContentHuggingPriority(.required, for: .horizontal)
                 pill.setContentCompressionResistancePriority(.required, for: .horizontal)
                 NSLayoutConstraint.activate([
                     pill.heightAnchor.constraint(equalToConstant: 20),
                     pill.widthAnchor.constraint(greaterThanOrEqualToConstant: 20),
+                    badgeLabel.centerXAnchor.constraint(equalTo: pill.centerXAnchor),
+                    badgeLabel.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
+                    badgeLabel.leadingAnchor.constraint(greaterThanOrEqualTo: pill.leadingAnchor, constant: 6),
+                    badgeLabel.trailingAnchor.constraint(lessThanOrEqualTo: pill.trailingAnchor, constant: -6),
                 ])
             }
             stack.addArrangedSubview(pill)
         }
 
-        if isSelected {
-            let check = UIImageView(image: UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
-            check.tintColor = accent ?? .tintColor
-            check.contentMode = .scaleAspectFit
-            check.setContentHuggingPriority(.required, for: .horizontal)
-            stack.addArrangedSubview(check)
-        }
-
         cell.contentView.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -14),
+            stack.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
             stack.topAnchor.constraint(equalTo: cell.contentView.topAnchor),
             stack.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor),
         ])
