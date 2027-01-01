@@ -2120,7 +2120,12 @@ func TestKeepAwakeWiring(t *testing.T) {
 			"UIApplication.shared.isIdleTimerDisabled",
 			"host.keepAwake.releaseAll()",
 			"host.keepAwake.release(owner: keepAwakeOwner)",
+			"self.foreground.onModalPresentation",
 			"var keepAwakeController: MobileKeepAwakeController { host.keepAwake }",
+		},
+		"GofastrForeground.swift": {
+			"var onModalPresentation: ((UIViewController) -> Void)?",
+			"releasesScreenOverrides: true",
 		},
 		"GofastrComponents.swift": {`"keep-awake/v1"`},
 	}, "%s is missing keep-awake wiring")
