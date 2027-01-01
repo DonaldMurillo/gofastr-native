@@ -670,3 +670,52 @@ func TestViewOnMultiTapValidationAndPatch(t *testing.T) {
 		{"vector-only needs a11y", Box(VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)).OnMultiTap(MultiTapAction{Action: "decrement"}), "accessibilityLabel"},
 	})
 }
+
+func TestLiveActivityValidationAndWire(t *testing.T) {
+	valid := &LiveActivity{
+		ID:             "chat-unread",
+		Title:          "Leah Brooks",
+		Subtitle:       "#launch",
+		Body:           "Shipped the prototype build.",
+		Badge:          "2",
+		LeadingIcon:    "bars",
+		LeadingTintHex: "#FFFFFF",
+		TrailingIcon:   "message",
+		AccentHex:      "#34D399",
+		Route:          "/chat/3",
+		AlertRevision:  "msg-42",
+	}
+	scr := Screen{Route: "/home", Title: "Home", Text: "Hi", LiveActivity: valid}
+	if err := validateScreen(scr, nil); err != nil {
+		t.Fatalf("valid LiveActivity rejected: %v", err)
+	}
+	raw, err := json.Marshal(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back LiveActivity
+	if err := json.Unmarshal(raw, &back); err != nil || back != *valid {
+		t.Fatalf("round-trip mismatch: %+v err=%v", back, err)
+	}
+	cases := []struct {
+		name string
+		la   LiveActivity
+		want string
+	}{
+		{"bad id", LiveActivity{ID: "bad id", Title: "Hi"}, "invalid liveActivity id"},
+		{"blank title", LiveActivity{ID: "a", Title: "   "}, "invalid liveActivity title"},
+		{"bad color", LiveActivity{ID: "a", Title: "Hi", AccentHex: "green"}, "invalid liveActivity color"},
+		{"bad icon", LiveActivity{ID: "a", Title: "Hi", TrailingIcon: "rocket"}, "invalid liveActivity trailingIcon"},
+		{"bad route", LiveActivity{ID: "a", Title: "Hi", Route: "https://example.com"}, "invalid liveActivity route"},
+		{"bad alert rev", LiveActivity{ID: "a", Title: "Hi", AlertRevision: "bad rev"}, "invalid liveActivity alertRevision"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			la := tc.la
+			err := validateScreen(Screen{Route: "/home", Title: "Home", Text: "Hi", LiveActivity: &la}, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

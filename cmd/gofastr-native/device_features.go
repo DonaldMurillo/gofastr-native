@@ -66,6 +66,8 @@ func validateDeviceFeatures(a app, platform string) error {
 		cmdflags.CheckRule{Bad: a.SignInWithApple && notIOSNative, Msg: "--sign-in-with-apple requires the native iOS renderer"},
 		cmdflags.CheckRule{Bad: len(a.IOSPasskeysRPIDs) > 0 && notIOSNative, Msg: "--ios-passkeys-rp-id requires the native iOS renderer"},
 		cmdflags.CheckRule{Bad: a.Push && notIOSNative, Msg: "--push requires the iOS native renderer"},
+		cmdflags.CheckRule{Bad: a.LiveActivities && notIOSNative, Msg: "--live-activities requires the iOS native renderer"},
+		cmdflags.CheckRule{Bad: a.LiveActivities && a.URLScheme == "", Msg: "--live-activities requires --url-scheme for Live Activity navigation"},
 		cmdflags.CheckRule{Bad: a.Calendar && a.Renderer != "native" && !(a.Renderer == "webview" && isIOS), Msg: "--calendar requires --renderer native on this platform"},
 		cmdflags.CheckRule{Bad: (a.ReceiveShares || a.SecureStorage || a.Widgets || a.BackgroundRefresh || a.AppGroup != "" || a.BiometricUsage != "") && a.Renderer != "native", Msg: "device feature flags require --renderer native"},
 		cmdflags.CheckRule{Bad: a.Calendar && (strings.TrimSpace(a.CalendarUsage) == "" || !uitext.Plain(a.CalendarUsage, 512)), Msg: "--calendar requires a plain nonempty --calendar-usage of at most 512 bytes"},

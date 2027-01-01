@@ -45,6 +45,9 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 	if err := validateLoadEarlier(screen, actions); err != nil {
 		return definitionPart("load-earlier", err)
 	}
+	if err := validateLiveActivity(screen.LiveActivity); err != nil {
+		return definitionPart("live-activity", err)
+	}
 	if screen.Composer != nil {
 		if err := validateComposerConfig(screen, actions); err != nil {
 			return err
@@ -84,6 +87,55 @@ func validateScreenContent(screen Screen, actions map[string]Handle) error {
 		}
 	}
 	return nil
+}
+
+func validateLiveActivity(la *LiveActivity) error {
+	if la == nil {
+		return nil
+	}
+	if !uitext.Token(la.ID, 64) {
+		return errors.New("nativeui: invalid liveActivity id")
+	}
+	if strings.TrimSpace(la.Title) == "" || !uitext.Plain(la.Title, 120) {
+		return errors.New("nativeui: invalid liveActivity title")
+	}
+	if !uitext.Plain(la.Subtitle, 120) || !uitext.Plain(la.Body, 240) || !uitext.Plain(la.Badge, 12) || !uitext.Plain(la.LeadingText, 4) {
+		return errors.New("nativeui: invalid liveActivity text field")
+	}
+	if err := validateLiveActivityTokens(la); err != nil {
+		return err
+	}
+	if la.Route != "" && !uitext.LocalRoute(la.Route) {
+		return errors.New("nativeui: invalid liveActivity route")
+	}
+	if la.AlertRevision != "" && !uitext.Token(la.AlertRevision, 64) {
+		return errors.New("nativeui: invalid liveActivity alertRevision")
+	}
+	return nil
+}
+
+func validateLiveActivityTokens(la *LiveActivity) error {
+	for _, hex := range []string{la.LeadingTintHex, la.AccentHex} {
+		if hex != "" && !validHexColor(hex) {
+			return fmt.Errorf("nativeui: invalid liveActivity color %q", hex)
+		}
+	}
+	if la.LeadingIcon != "" && !validLiveActivityIcon(la.LeadingIcon) {
+		return fmt.Errorf("nativeui: invalid liveActivity leadingIcon %q", la.LeadingIcon)
+	}
+	if la.TrailingIcon != "" && !validLiveActivityIcon(la.TrailingIcon) {
+		return fmt.Errorf("nativeui: invalid liveActivity trailingIcon %q", la.TrailingIcon)
+	}
+	return nil
+}
+
+func validLiveActivityIcon(icon string) bool {
+	switch icon {
+	case "app", "bars", "message", "chat", "bell", "check", "call", "sparkle", "clock", "person", "dot":
+		return true
+	default:
+		return false
+	}
 }
 
 func validateComposerHeader(screen Screen, actions map[string]Handle, compIDs map[string]bool, viewNodeCount *int) error {

@@ -421,6 +421,7 @@ struct MobileScreen: Decodable {
     let protection: MobileScreenProtection?
     var scrollTo: MobileScrollTo?
     var loadEarlier: MobileLoadEarlier?
+    var liveActivity: MobileLiveActivity?
 }
 
 struct MobileScreenProtection: Decodable {
@@ -1741,6 +1742,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewDidAppear(animated)
         applyTheme(allowSharedChrome: true)
         liveVisible = true
+        syncLiveActivity()
         yieldAutoScrollToScrollTarget()
         if !didInitialAutoScroll, screen.composer?.autoScroll == true {
             didInitialAutoScroll = true
@@ -1950,7 +1952,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
+    private func syncLiveActivity() {
+        #if canImport(ActivityKit) && os(iOS) && !targetEnvironment(macCatalyst)
+        guard #available(iOS 16.2, *), liveVisible, viewIfLoaded?.window != nil,
+              navigationController == nil || navigationController?.topViewController === self else { return }
+        let model = screen.liveActivity
+        Task { await MobileLiveActivityCoordinator.shared.sync(model) }
+        #endif
+    }
+
     private func applyChrome() {
+        syncLiveActivity()
         if title != screen.title { title = screen.title }
         if navigationItem.prompt != screen.prompt { navigationItem.prompt = screen.prompt }
         let titleMode: UINavigationItem.LargeTitleDisplayMode = screen.largeTitle == true ? .always : .never

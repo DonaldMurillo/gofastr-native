@@ -95,6 +95,9 @@
 {{end}}{{if .Push}}	<key>GofastrPush</key><true/>
 {{end}}{{if .Widgets}}	<key>GofastrWidgets</key><true/>
 	<key>GofastrWidgetScheme</key><string>{{xml .URLScheme}}</string>
+{{end}}{{if .LiveActivities}}	<key>NSSupportsLiveActivities</key><true/>
+	<key>GofastrLiveActivities</key><true/>
+	<key>GofastrLiveActivityScheme</key><string>{{xml .URLScheme}}</string>
 {{end}}{{if .BackgroundRefresh}}	<key>GofastrBackgroundRefresh</key><string>{{xml .ID}}.refresh</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>

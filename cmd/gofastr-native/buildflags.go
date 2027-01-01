@@ -32,32 +32,32 @@ type buildFlags struct {
 	androidBackgroundLocation *bool
 	contacts                  *bool
 
-	platform, pkg, id, name, version, out, hostTemplate, renderer   *string
-	cameraUsage, microphoneUsage, urlScheme, biometricUsage         *string
-	photoLibraryUsage, speechUsage                                  *string
-	iosLocalNetworkUsage, iosBonjourServices                        *string
-	iosPrivacyManifest                                              *string
-	iosAppIntents                                                   *string
-	iosNonExemptEncryption                                          *bool
-	appGroup, device, shot, existingApp, require, icon              *string
-	pushConfig, pushLibraries                                       *string
-	playBillingConfig, playBillingLibs                              *string
-	arcoreAAR                                                       *string
-	androidMapConfig                                                *string
-	healthRationale                                                 *string
-	androidDocumentScan                                             *bool
-	androidBackgroundAudio                                          *bool
-	pictureInPicture                                                *bool
-	androidScreenShare                                              *bool
-	androidJobNames                                                 *string
-	appLinkHosts                                                    *string
-	oauthRedirect                                                   *string
-	passkeysRPID                                                    *string
-	iosPasskeysRPID                                                 *iosPasskeysRPIDFlag
-	receiveShares, secureStorage, widgets, dry, devices, debugTrace *bool
-	signInWithApple, backgroundRefresh, push                        *bool
-	notifyIcon                                                      *bool
-	wait                                                            *time.Duration
+	platform, pkg, id, name, version, out, hostTemplate, renderer                   *string
+	cameraUsage, microphoneUsage, urlScheme, biometricUsage                         *string
+	photoLibraryUsage, speechUsage                                                  *string
+	iosLocalNetworkUsage, iosBonjourServices                                        *string
+	iosPrivacyManifest                                                              *string
+	iosAppIntents                                                                   *string
+	iosNonExemptEncryption                                                          *bool
+	appGroup, device, shot, existingApp, require, icon                              *string
+	pushConfig, pushLibraries                                                       *string
+	playBillingConfig, playBillingLibs                                              *string
+	arcoreAAR                                                                       *string
+	androidMapConfig                                                                *string
+	healthRationale                                                                 *string
+	androidDocumentScan                                                             *bool
+	androidBackgroundAudio                                                          *bool
+	pictureInPicture                                                                *bool
+	androidScreenShare                                                              *bool
+	androidJobNames                                                                 *string
+	appLinkHosts                                                                    *string
+	oauthRedirect                                                                   *string
+	passkeysRPID                                                                    *string
+	iosPasskeysRPID                                                                 *iosPasskeysRPIDFlag
+	receiveShares, secureStorage, widgets, liveActivities, dry, devices, debugTrace *bool
+	signInWithApple, backgroundRefresh, push                                        *bool
+	notifyIcon                                                                      *bool
+	wait                                                                            *time.Duration
 
 	// phone is set by validate for --platform android-device, which then
 	// builds exactly like android-emu but installs only on a physical phone.
@@ -107,6 +107,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		secureStorage:             fs.Bool("secure-storage", false, "enable secure storage and authentication"),
 		biometricUsage:            fs.String("biometric-usage", "", "Face ID purpose text"),
 		widgets:                   fs.Bool("widgets", false, "package a home-screen widget"),
+		liveActivities:            fs.Bool("live-activities", false, "enable iOS Live Activities and Dynamic Island (requires --url-scheme)"),
 		signInWithApple:           fs.Bool("sign-in-with-apple", false, "enable Sign in with Apple (native iOS)"),
 		backgroundRefresh:         fs.Bool("background-refresh", false, "enable periodic background refresh (iOS, Android)"),
 		androidJobNames:           fs.String("android-background-jobs", "", "comma-separated background job names (native Android)"),
@@ -385,7 +386,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.OAuthRedirect, _ = parseAndroidOAuthRedirect(*f.oauthRedirect, a.URLScheme)
 	a.AndroidPasskeysRPIDs, _ = androidcfg.ParseAndroidPasskeysRPIDs(*f.passkeysRPID)
 	a.IOSPasskeysRPIDs, _ = parseIOSPasskeysRPIDValues(f.iosPasskeysRPID.values)
-	a.ReceiveShares, a.SecureStorage, a.Widgets = *f.receiveShares, *f.secureStorage, *f.widgets
+	a.ReceiveShares, a.SecureStorage, a.Widgets, a.LiveActivities = *f.receiveShares, *f.secureStorage, *f.widgets, *f.liveActivities
 	a.NetworkStatus, a.SignInWithApple, a.BackgroundRefresh, a.Push = *f.networkStatus, *f.signInWithApple, *f.backgroundRefresh, *f.push
 	if a.AndroidBackgroundJobs, err = androidcfg.ParseAndroidBackgroundJobs(*f.androidJobNames); err != nil {
 		return fail(2, err)

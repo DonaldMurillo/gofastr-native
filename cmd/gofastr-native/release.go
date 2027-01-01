@@ -321,8 +321,8 @@ func (f *releaseFlags) resolveIOS(c releaseContext, o *releaseOptions, a app) er
 		cmdflags.CheckRule{Bad: a.SecureStorage && a.BiometricUsage == "", Msg: "iOS secure storage requires --biometric-usage for Face ID authentication"},
 		cmdflags.CheckRule{Bad: a.ReceiveShares && s.shareProfile == "", Msg: "--receive-shares on ios-device requires --share-provisioning-profile for " + a.ID + ".Share"},
 		cmdflags.CheckRule{Bad: !a.ReceiveShares && s.shareProfile != "", Msg: "--share-provisioning-profile requires --receive-shares"},
-		cmdflags.CheckRule{Bad: a.Widgets && s.widgetProfile == "", Msg: "--widgets on ios-device requires --widget-provisioning-profile for " + a.ID + ".Widget"},
-		cmdflags.CheckRule{Bad: !a.Widgets && s.widgetProfile != "", Msg: "--widget-provisioning-profile requires --widgets"},
+		cmdflags.CheckRule{Bad: (a.Widgets || a.LiveActivities) && s.widgetProfile == "", Msg: "--widgets or --live-activities on ios-device requires --widget-provisioning-profile for " + a.ID + ".Widget"},
+		cmdflags.CheckRule{Bad: !(a.Widgets || a.LiveActivities) && s.widgetProfile != "", Msg: "--widget-provisioning-profile requires --widgets or --live-activities"},
 		cmdflags.CheckRule{Bad: c.sub == "run" && c.device == "", Msg: "run --platform ios-device requires --device <exact CoreDevice identifier or UDID>; there is no default pick"},
 		cmdflags.CheckRule{Bad: c.screenshot != "", Msg: "--screenshot is not supported on ios-device"},
 	); err != nil {
@@ -443,7 +443,7 @@ func newReleaseReport(a app, platform string) *report.ReleaseReport {
 		{a.AndroidLocalNetwork, "android-local-network"}, {a.NetworkStatus, "network-status"}, {a.Push, "push"}, {a.ReceiveShares, "receive-shares"},
 		{a.SecureStorage, "secure-storage"}, {a.Calendar, "calendar"}, {a.Location, "location"},
 		{a.AndroidGeofences, "android-geofences"}, {a.AndroidBackgroundLocation, "android-background-location"},
-		{a.Widgets, "widgets"}, {a.AppGroup != "", "app-group"}, {a.SignInWithApple, "sign-in-with-apple"},
+		{a.Widgets, "widgets"}, {a.LiveActivities, "live-activities"}, {a.AppGroup != "", "app-group"}, {a.SignInWithApple, "sign-in-with-apple"},
 		{a.IOSAppIntents != "", "ios-app-intents"},
 		{a.BluetoothLE, "bluetooth-le"}, {a.AndroidNFC, "android-nfc"}, {a.AndroidSteps, "android-steps"},
 	} {
