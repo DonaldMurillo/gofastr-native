@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
@@ -279,7 +280,7 @@ func TestRefreshCannotRollBackNewerRender(t *testing.T) {
 	}
 }
 
-func TestRefreshRestoresLockAfterPanic(t *testing.T) {
+func TestRefreshRecoversAfterCallbackPanic(t *testing.T) {
 	fail := false
 	h := newViewPatchHarness(t, true, func() Screen {
 		if fail {
@@ -287,15 +288,11 @@ func TestRefreshRestoresLockAfterPanic(t *testing.T) {
 		}
 		return Screen{Title: "List", View: listView("x")}
 	})
-	func() {
-		defer func() {
-			if recover() != "render failed" {
-				t.Error("expected render panic")
-			}
-		}()
-		fail = true
-		h.send("refresh-view", h.opened.ViewRevision)
-	}()
+	fail = true
+	r := h.send("refresh-view", h.opened.ViewRevision)
+	if r.Error == nil || r.Error.Code != "internal" || strings.Contains(r.Error.Message, "render failed") || r.Changed || r.ViewPatch != nil || r.Screen != nil {
+		t.Fatalf("refresh failure: %+v", r)
+	}
 	fail = false
 	if r := h.send("refresh-view", h.opened.ViewRevision); r.Error != nil || r.Changed {
 		t.Fatalf("refresh after failure: %+v", r)
