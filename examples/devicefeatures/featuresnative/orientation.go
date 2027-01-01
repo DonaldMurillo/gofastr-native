@@ -17,7 +17,7 @@ var orientationChoices = []struct {
 }
 
 func orientationActions(contract nativeui.Contract) []nativeui.Action {
-	if contract.Renderer != "android" {
+	if contract.Renderer != "android" && contract.Renderer != "uikit" {
 		return nil
 	}
 	var actions []nativeui.Action
@@ -43,9 +43,13 @@ func newOrientationRoute() nativeui.Route {
 		Path: "/features/orientation",
 		Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
 			contract, _ := nativeui.RendererContract(ctx)
+			prompt := "Android decides whether to rotate. The app restores its previous preference when you leave this screen."
+			if contract.Renderer == "uikit" {
+				prompt = "iOS decides whether to rotate based on app declarations and scene mode. The app restores its previous preference when you leave this screen."
+			}
 			return nativeui.Screen{
 				Title:    "App orientation",
-				Prompt:   "Android decides whether to rotate. The app restores its previous preference when you leave this screen.",
+				Prompt:   prompt,
 				Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityScreenOrientation}},
 				Actions:  orientationActions(contract),
 				Form: &nativeui.Form{

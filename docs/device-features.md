@@ -26,7 +26,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | [Passkeys](passkeys.md) | `ServiceRequest.Passkey` | Opt-in platform `CredentialManager` (`passkeys/v1`, `create` and `sign-in`) on API 34+ with `--android-passkeys-rp-id` | Unavailable |
 | Home-screen summary | `ServiceRequest.Widget` | AppWidgetProvider and RemoteViews | WidgetKit extension and App Group snapshot |
 | Foreground location | `ServiceRequest.Location` | LocationManager, coarse/fine runtime permission, bounded updates | CoreLocation, when-in-use authorization, bounded updates |
-| App orientation | `ServiceRequest.Orientation` | [Foreground activity preference](android.md#app-orientation) | Unavailable |
+| App orientation | `ServiceRequest.Orientation` | [Foreground activity preference](android.md#app-orientation) | [`UIWindowScene` geometry preferences](../render/ios/docs/services.md#screen-orientation) (`screen-orientation/v1`, UIKit only, iOS 16+) |
 | Barcode scanner | `ServiceRequest.Scan` | Live, still camera or selected image via opt-in `extension/barcode` | Live AVFoundation or Photos picker with Vision, see [scanner](scanner.md) |
 | Network status | `ServiceRequest.Network`, `AppEvents.SubscribeNetwork` | ConnectivityManager snapshots and foreground changes with `--network-status` | One-shot snapshot (`network/v1`) |
 | Calendar events | `ServiceRequest.Calendar` | System editor with an unknown save outcome | EventKitUI editor and EventKit store operations (`--calendar`), see [calendar events](calendar-events.md) |
@@ -177,7 +177,7 @@ Capabilities marked `real-device-required` — including `keep-awake/v1`,
 `motion/v1`, `location/v1`, `secure-storage/v1`, `passkeys/v1`, `push/v1`,
 `background-refresh/v1`, `background-jobs/v1`, `audio/v1`,
 `speech-recognition/v1`, `text-to-speech/v1`, `iap/v1`, `photos/v1`,
-`widgets/v1`, `viewport/v1`, and `window-brightness/v1` — cannot be signed off
+`widgets/v1`, `viewport/v1`, `screen-orientation/v1`, and `window-brightness/v1` — cannot be signed off
 by unit tests or simulators alone. Running `gofastr-native inspect --pkg <pkg>`
 reports every required `real-device-required` capability as
 `Pending real-device check` with the hardware reason.

@@ -140,40 +140,44 @@ func TestDemoStatusBarUsesAdvertisedOperations(t *testing.T) {
 }
 
 func TestDemoOrientationUsesAdvertisedActionsAndKeepsDraft(t *testing.T) {
-	mustErr(t, Start(t.TempDir()))
-	t.Cleanup(func() { _ = Stop() })
-	send := demoCommand(t)
-	hello := &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "webview",
-		Capabilities: map[nativeui.Capability]nativeui.Support{
-			nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
-		}}
-	connected := send(nativeui.Command{Kind: "hello", Hello: hello})
-	opened := send(nativeui.Command{Kind: "open", Route: Root(), Connection: connected.Connection})
-	mustErrIf(t, slices.ContainsFunc(opened.Screen.List.Rows, func(row nativeui.Row) bool { return row.ID == "orientation" }),
-		"a WebView without orientation support advertised the demo")
-	hello.Renderer = "android"
-	hello.Capabilities[nativeui.CapabilityScreenOrientation] = nativeui.SupportAvailable
-	hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityScreenOrientation: {"landscape", "reset"}}
-	connected = send(nativeui.Command{Kind: "hello", Hello: hello})
-	opened = send(nativeui.Command{Kind: "open", Route: Root(), Connection: connected.Connection})
-	index := slices.IndexFunc(opened.Screen.List.Rows, func(row nativeui.Row) bool { return row.ID == "orientation" })
-	mustErrIf(t, index == -1, "orientation demo missing from the native Android list")
-	opened = send(nativeui.Command{Kind: "open", Route: opened.Screen.List.Rows[index].Destination, Connection: connected.Connection})
-	if actions := opened.Screen.Actions; len(actions) != 2 || actions[0].ID != "landscape" || actions[1].ID != "reset" {
-		t.Fatalf("orientation actions = %+v", actions)
+	for _, renderer := range []string{"android", "uikit"} {
+		t.Run(renderer, func(t *testing.T) {
+			mustErr(t, Start(t.TempDir()))
+			t.Cleanup(func() { _ = Stop() })
+			send := demoCommand(t)
+			hello := &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "webview",
+				Capabilities: map[nativeui.Capability]nativeui.Support{
+					nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+				}}
+			connected := send(nativeui.Command{Kind: "hello", Hello: hello})
+			opened := send(nativeui.Command{Kind: "open", Route: Root(), Connection: connected.Connection})
+			mustErrIf(t, slices.ContainsFunc(opened.Screen.List.Rows, func(row nativeui.Row) bool { return row.ID == "orientation" }),
+				"a WebView without orientation support advertised the demo")
+			hello.Renderer = renderer
+			hello.Capabilities[nativeui.CapabilityScreenOrientation] = nativeui.SupportAvailable
+			hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityScreenOrientation: {"landscape", "reset"}}
+			connected = send(nativeui.Command{Kind: "hello", Hello: hello})
+			opened = send(nativeui.Command{Kind: "open", Route: Root(), Connection: connected.Connection})
+			index := slices.IndexFunc(opened.Screen.List.Rows, func(row nativeui.Row) bool { return row.ID == "orientation" })
+			mustErrIf(t, index == -1, "orientation demo missing from the native %s list", renderer)
+			opened = send(nativeui.Command{Kind: "open", Route: opened.Screen.List.Rows[index].Destination, Connection: connected.Connection})
+			if actions := opened.Screen.Actions; len(actions) != 2 || actions[0].ID != "landscape" || actions[1].ID != "reset" {
+				t.Fatalf("orientation actions = %+v", actions)
+			}
+			command := nativeui.Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance,
+				Revision: 1, Action: "landscape", RequestID: "landscape", Values: map[string]string{"sample": "Keep this draft"}}
+			send(command)
+			command.Kind = "complete"
+			admitted := send(command)
+			mustErrIf(t, admitted.ServiceID == "" || admitted.Response.Service.Orientation.Operation != orientation.Landscape || !admitted.Editor.DraftStored,
+				"orientation admission or draft storage failed: %+v", admitted)
+			command.Kind, command.RequestID, command.ServiceID = "service-result", "result", admitted.ServiceID
+			command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "App orientation request accepted."}
+			observed := send(command)
+			mustErrIf(t, observed.Response.Announcement != command.ServiceResult.Message || observed.Editor.Values["sample"] != "Keep this draft" || !observed.Editor.Dirty,
+				"orientation result or draft mismatch: %+v", observed)
+		})
 	}
-	command := nativeui.Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance,
-		Revision: 1, Action: "landscape", RequestID: "landscape", Values: map[string]string{"sample": "Keep this draft"}}
-	send(command)
-	command.Kind = "complete"
-	admitted := send(command)
-	mustErrIf(t, admitted.ServiceID == "" || admitted.Response.Service.Orientation.Operation != orientation.Landscape || !admitted.Editor.DraftStored,
-		"orientation admission or draft storage failed: %+v", admitted)
-	command.Kind, command.RequestID, command.ServiceID = "service-result", "result", admitted.ServiceID
-	command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "App orientation request accepted."}
-	observed := send(command)
-	mustErrIf(t, observed.Response.Announcement != command.ServiceResult.Message || observed.Editor.Values["sample"] != "Keep this draft" || !observed.Editor.Dirty,
-		"orientation result or draft mismatch: %+v", observed)
 }
 
 func TestDemoKeepAwakeThroughBinding(t *testing.T) {

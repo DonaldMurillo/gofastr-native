@@ -85,7 +85,7 @@ var capabilityMatrix = map[Capability]CapabilitySpec{
 	CapabilityRepeatingNotifications: {Capability: CapabilityRepeatingNotifications, Renderers: []string{"android"}, Verification: VerifyRealDevice, RealDeviceReason: "OS-scheduled repeating notification triggers across Doze and reboot require a physical device"},
 	CapabilityRichText:               {Capability: CapabilityRichText, Renderers: allRenderers, Verification: VerifyEmulator},
 	CapabilityScanner:                {Capability: CapabilityScanner, Renderers: mobileWebRenderers, Verification: VerifyRealDevice, RealDeviceReason: "live barcode scanning and camera focus require physical camera hardware"},
-	CapabilityScreenOrientation:      {Capability: CapabilityScreenOrientation, Renderers: []string{"android"}, Verification: VerifyRealDevice, RealDeviceReason: "physical device rotation locking and sensor orientation changes require a physical device"},
+	CapabilityScreenOrientation:      {Capability: CapabilityScreenOrientation, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "physical device rotation locking and sensor orientation changes require a physical device"},
 	CapabilitySecondaryWindows:       {Capability: CapabilitySecondaryWindows, Renderers: desktopWinRenderers, Verification: VerifyEmulator},
 	CapabilitySectionedList:          {Capability: CapabilitySectionedList, Renderers: allRenderers, Verification: VerifyEmulator},
 	CapabilitySecureStorage:          {Capability: CapabilitySecureStorage, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "Secure Enclave/Keystore hardware backing, biometric enrollment invalidation, and lockout require a physical device"},

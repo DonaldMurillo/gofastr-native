@@ -144,7 +144,7 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 			return fail("unsupported", "Store review is unavailable in this window.")
 		}
 	}
-	if o := def.Orientation; o != nil && (r != "android" || unavail(CapabilityScreenOrientation, string(o.Operation))) {
+	if o := def.Orientation; o != nil && (!rendererIn(r, "android", "uikit") || unavail(CapabilityScreenOrientation, string(o.Operation))) {
 		return fail("unsupported", "This screen cannot request an app orientation.")
 	}
 	// Hello strips locale reads from renderers that cannot provide a snapshot.

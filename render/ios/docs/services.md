@@ -34,6 +34,33 @@ or stopping the renderer releases ownership so the device is never left
 permanently awake. Physical-device idle-timer verification remains pending real
 hardware (`VerifyRealDevice`).
 
+## Screen orientation
+
+Check `contract.OperationSupport(nativeui.CapabilityScreenOrientation, string(operation))`
+for `nativeui.SupportAvailable`. On iOS 16 and later, UIKit advertises the
+subset of `portrait`, `landscape`, and `reset` permitted by the app bundle’s
+`UISupportedInterfaceOrientations` (and `UISupportedInterfaceOrientations~ipad`
+on iPad). Mac Catalyst, iPadOS apps without `UIRequiresFullScreen = true`
+(where iPadOS rejects geometry orientation locks), and apps without supported
+orientation declarations report `screen-orientation/v1` as `unavailable`, and the
+iOS WebView bridge never advertises or executes it.
+
+An explicit, non-committing foreground screen action applies the requested
+orientation mask through the UIKit controller hierarchy
+(`MobileNavigationController`, `MobileTabController`, `NativeScreenController`),
+calls `setNeedsUpdateOfSupportedInterfaceOrientations()`, and dispatches
+`UIWindowScene.requestGeometryUpdate(.iOS(interfaceOrientations:))`. Card modal
+sheets (`.pageSheet` / `.formSheet`), non-fullscreen iPad multitasking scenes
+(Split View, Slide Over, Stage Manager), and undeclared orientations report
+`unsupported`. If a fullscreen iPad window is resized out of fullscreen, an
+active override is released back to the declared mask. If UIKit rejects a
+geometry update via its error handler, the controller removes that pending
+override without restoring any previously rejected mask. Leaving the screen,
+presenting a modal sheet, switching tabs, closing or retiring the screen,
+resigning active, entering the background, resetting tabs, or stopping the
+renderer restores the app’s declared orientation mask. Physical-device rotation
+verification remains pending real hardware (`VerifyRealDevice`).
+
 ## Snapshots and speech
 
 UIKit advertises [network status](../../../docs/network-status.md) and
