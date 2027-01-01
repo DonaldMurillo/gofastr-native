@@ -97,7 +97,7 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 		rep.IOS.CertificateSHA1 = identity
 	}
 	decode := !r.dryRun || profileDecoderInjected
-	exact := a.AppGroup != "" || a.ReceiveShares || a.hasIOSWidgetExtension() || a.Push
+	exact := a.AppGroup != "" || a.ReceiveShares || a.Widgets || a.Push
 	distributionKind := ""
 	for _, id := range signer.order {
 		b := signer.bundles[id]

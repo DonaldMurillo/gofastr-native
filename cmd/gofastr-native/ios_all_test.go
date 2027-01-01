@@ -691,6 +691,15 @@ func TestIOSDeviceDryRunPlan(t *testing.T) {
 	}
 	stdout, _ = assertCLI(t, 0, "", append(args, "--profile", "release", "--build-number", "4")...)
 	checkIOSSigningPlan(t, planText(stdout), 3, false)
+
+	wildcard := newFakeProfile("*")
+	wildcardPath := filepath.Join(t.TempDir(), "wildcard.mobileprovision")
+	mustWrite(t, wildcardPath, "cms")
+	injectProfileDecoder(t, func(_ *runner, _ string) ([]byte, error) { return wildcard.xml(), nil })
+	liveArgs := []string{"build", "--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run", "--id", id, "--out", t.TempDir(), "--team-id", testTeam, "--sign-identity", wildcard.sha1(),
+		"--provisioning-profile", wildcardPath, "--live-activities", "--url-scheme", "notes-live", "--widget-provisioning-profile", wildcardPath}
+	liveOut, _ := assertCLI(t, 0, "", liveArgs...)
+	checkIOSSigningPlan(t, planText(liveOut), 2, false)
 }
 
 func TestIOSUniversalLinkProfileGrants(t *testing.T) {
