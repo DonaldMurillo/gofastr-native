@@ -1908,7 +1908,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         func item(_ action: MobileAction) -> UIBarButtonItem {
             let image = symbol(action)
-            var button: UIBarButtonItem?
+            weak var button: UIBarButtonItem?
             let item = UIBarButtonItem(title: image == nil ? action.label : nil,
                 image: image,
                 primaryAction: UIAction { [weak self] _ in
@@ -1923,7 +1923,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         var trailing: [UIBarButtonItem] = []
         if let primary = plan.primary { trailing.append(item(primary)) }
         if !plan.overflow.isEmpty {
-            var moreItem: UIBarButtonItem?
+            weak var moreItem: UIBarButtonItem?
             let actions = plan.overflow.map { action in
                 UIAction(title: action.label, image: symbol(action), identifier: UIAction.Identifier("native.action.\(action.id)")) { [weak self] _ in
                     self?.perform(action.id, popoverAnchor: .barButtonItem(moreItem))
@@ -6729,7 +6729,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
                         UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
                     }
                     let attrs: UIMenuElement.Attributes = item.disabled == true ? .disabled : []
-                    return UIAction(title: item.label, image: itemImage, attributes: attrs) { [weak self] _ in
+                    return UIAction(title: item.label, image: itemImage, attributes: attrs) { [weak self, weak button] _ in
                         guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true, item.disabled != true else { return }
                         if let prefix = item.activateTrigger, !prefix.isEmpty {
                             self.activateTrigger(prefix: prefix)
@@ -6753,7 +6753,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
                     self.toggleDictation(actionID: action.id, config: dictate)
                 }, for: .touchUpInside)
             } else {
-                button.addAction(UIAction { [weak self] _ in
+                button.addAction(UIAction { [weak self, weak button] _ in
                     guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true else { return }
                     self.stopDictationIfActive()
                     self.actionAnchorView = button
