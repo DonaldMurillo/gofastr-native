@@ -228,6 +228,7 @@ func TestIOSDeviceFeatureExtensionsCompileAgainstSimulatorSDK(t *testing.T) {
 		t.Skip(err)
 	}
 	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "ios", controlSource), "not valid swift")
 	must(t, buildIOSFeatureExtensions(r, a, dir, filepath.Join(dir, "FeatureTest.app"), sdk, simArch()+"-apple-ios16.0-simulator"))
 	for _, name := range []string{"Share", "Widget"} {
 		bundle := filepath.Join(dir, "FeatureTest.app", "PlugIns", name+".appex")

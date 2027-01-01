@@ -33,7 +33,7 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 	}
 	controlsFile := filepath.Join(work, "ios", controlSource)
 	_, controlsErr := os.Stat(controlsFile)
-	hasControls := controlsErr == nil || (r.dryRun && a.IOSControls)
+	hasControls := a.IOSControls && (controlsErr == nil || r.dryRun)
 	features := []iosExtensionFeature{
 		{a.ReceiveShares, "Share", "GofastrShareExtension", "ShareExtension.plist.tmpl", "GofastrIncomingShares.swift", nil, shareextension.Sources, []string{"UIKit", "Social", "UniformTypeIdentifiers"}, nil},
 		{a.hasIOSWidgetExtension(), "Widget", "GofastrWidgetExtension", "WidgetExtension.plist.tmpl", "GofastrWidgets.swift", []string{"GofastrLiveActivities.swift"}, widgetSources.(fs.ReadFileFS), []string{"SwiftUI", "UIKit", "WidgetKit"}, []string{"ActivityKit"}},

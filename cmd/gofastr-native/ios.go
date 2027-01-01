@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -215,6 +217,11 @@ func prepareIOSHost(r *runner, a app, directory string) ([]string, error) {
 	if err := r.do("generate the Swift host and Info.plist", func() error {
 		if err := writeRendered("templates/ios/App.swift.tmpl", src, a); err != nil {
 			return err
+		}
+		if a.IOSAppIntents == "" {
+			if err := os.Remove(filepath.Join(directory, controlSource)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 		a.CameraUsage = a.iosCameraUsage()
 		merged, notes := mergeIOSExtensionPlist(a)

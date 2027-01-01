@@ -405,11 +405,14 @@ func TestIOSAppIntentsHost(t *testing.T) {
 	r := &runner{ctx: context.Background(), out: io.Discard}
 	a, dir := nativeApp(t), t.TempDir()
 	path := filepath.Join(dir, "renderer", intentSource)
+	staleControl := filepath.Join(dir, controlSource)
+	mustWrite(t, staleControl, "stale control")
 	plain := mustVal(prepareIOSHost(r, a, dir))(t)
 	if slices.Contains(plain, path) {
 		t.Fatal("default host includes App Intents")
 	}
 	assertNotExists(t, path)
+	assertNotExists(t, staleControl)
 	plainApp := mustReadStr(t, filepath.Join(dir, "App.swift"))
 	assertNotContainsAny(t, "default host", plainApp, "Iosintentbind", "openAppIntent")
 	assertContainsAll(t, "default host quickactions and spotlight", plainApp, "options.shortcutItem", "performActionFor shortcutItem", "renderer.openQuickAction(", "renderer.openSpotlightActivity(")
