@@ -2778,9 +2778,11 @@ final class MobileViewTreeHost: UIView {
                 binding.recognizer.dragSourceView = next.sourceView
                 binding.recognizer.maximumNumberOfTouches = next.drag.multiTouchRemove == true ? 2 : 1
                 binding.handleView.isUserInteractionEnabled = true
+                (binding.handleView as? MobileInteractiveNodeView)?.hasDragHandleRecognizer = true
                 desired.removeValue(forKey: id)
             } else {
                 binding.handleView.removeGestureRecognizer(binding.recognizer)
+                (binding.handleView as? MobileInteractiveNodeView)?.hasDragHandleRecognizer = false
                 dragHandleBindings.removeValue(forKey: id)
             }
         }
@@ -2791,6 +2793,7 @@ final class MobileViewTreeHost: UIView {
             pan.cancelsTouchesInView = true
             pan.delaysTouchesBegan = false
             next.handleView.isUserInteractionEnabled = true
+            (next.handleView as? MobileInteractiveNodeView)?.hasDragHandleRecognizer = true
             next.handleView.addGestureRecognizer(pan)
             dragHandleBindings[id] = (next.handleView, next.sourceView, pan)
         }
@@ -2799,6 +2802,7 @@ final class MobileViewTreeHost: UIView {
     private func clearDragHandles() {
         for (_, binding) in dragHandleBindings {
             binding.handleView.removeGestureRecognizer(binding.recognizer)
+            (binding.handleView as? MobileInteractiveNodeView)?.hasDragHandleRecognizer = false
         }
         dragHandleBindings.removeAll()
     }
@@ -4217,9 +4221,13 @@ class MobileScrollView: UIScrollView {
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === panGestureRecognizer,
-           hitsDrawingSurface(at: gestureRecognizer.location(in: self)) {
-            return false
+        if gestureRecognizer === panGestureRecognizer {
+            let point = gestureRecognizer.location(in: self)
+            let delta = panGestureRecognizer.translation(in: self)
+            let start = CGPoint(x: point.x - delta.x, y: point.y - delta.y)
+            if hitsDrawingSurface(at: point) || hitsDragHandle(at: start) {
+                return false
+            }
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
@@ -4228,6 +4236,17 @@ class MobileScrollView: UIScrollView {
         var hit = hitTest(point, with: nil)
         while let view = hit, view !== self {
             if view is MobileDrawOverlayView {
+                return true
+            }
+            hit = view.superview
+        }
+        return false
+    }
+
+    func hitsDragHandle(at point: CGPoint) -> Bool {
+        var hit = hitTest(point, with: nil)
+        while let view = hit, view !== self {
+            if (view.gestureRecognizers ?? []).contains(where: { ($0 as? MobileDragSourcePanRecognizer)?.isHandle == true }) {
                 return true
             }
             hit = view.superview
@@ -4248,6 +4267,7 @@ private final class MobileInteractiveNodeView: UIView {
     var shouldIgnoreTap: (() -> Bool)?
     var hasVisualBackground = false
     var hasDragRecognizer = false
+    var hasDragHandleRecognizer = false
     var hasMotionRecognizer = false
     var hasScrubRecognizer = false
     var hasSwipeRecognizer = false
@@ -4269,7 +4289,7 @@ private final class MobileInteractiveNodeView: UIView {
         while let v = cur, v !== ancestor {
             if v is UIControl || v is UIScrollView { return true }
             if let node = v as? MobileInteractiveNodeView,
-               node.tapAction != nil || node.holdAction != nil || node.multiTapAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer || node.hasScrubRecognizer || node.hasSwipeRecognizer {
+               node.tapAction != nil || node.holdAction != nil || node.multiTapAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer || node.hasScrubRecognizer || node.hasSwipeRecognizer || node.hasDragHandleRecognizer {
                 return true
             }
             if !(v.gestureRecognizers ?? []).isEmpty { return true }
@@ -4280,7 +4300,7 @@ private final class MobileInteractiveNodeView: UIView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        if tapAction != nil || holdAction != nil || multiTapAction != nil || hasDragRecognizer || hasMotionRecognizer || hasScrubRecognizer || hasSwipeRecognizer {
+        if tapAction != nil || holdAction != nil || multiTapAction != nil || hasDragRecognizer || hasMotionRecognizer || hasScrubRecognizer || hasSwipeRecognizer || hasDragHandleRecognizer {
             if let h = hit, h !== self, Self.isInteractiveDescendant(h, stopAt: self) {
                 return h
             }
