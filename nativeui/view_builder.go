@@ -643,6 +643,10 @@ func DragSnapshotSource() DragOption { return func(d *DragSource) { d.SnapshotSo
 // DragHoldDelay requires holding for ms milliseconds (50..3000) before lifting the drag preview.
 func DragHoldDelay(ms int) DragOption { return func(d *DragSource) { d.HoldDelayMs = ms } }
 
+// DragHandle names a descendant node ID whose pan starts dragging this node
+// immediately without waiting for HoldDelayMs.
+func DragHandle(id string) DragOption { return func(d *DragSource) { d.HandleID = id } }
+
 // DragExtractFrom lifts the image/visual layer of node id into a circular drag preview
 // while animating that node inward and dimmed for the duration of the drag.
 func DragExtractFrom(id string) DragOption { return func(d *DragSource) { d.ExtractFromID = id } }

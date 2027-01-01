@@ -319,15 +319,22 @@ type inspectFailure struct {
 	Cause   string `json:"cause"`
 }
 
+type RealDeviceCheck struct {
+	Capability string `json:"capability"`
+	Status     string `json:"status"`
+	Reason     string `json:"reason"`
+}
+
 type InspectReport struct {
-	Package       string           `json:"package"`
-	Synthetic     string           `json:"synthetic"`
-	Redaction     string           `json:"redaction"`
-	RoutePatterns bool             `json:"routePatterns"`
-	Profiles      []InspectProfile `json:"profiles"`
-	Results       []inspectResult  `json:"results,omitempty"`
-	Failure       *inspectFailure  `json:"failure,omitempty"`
-	DryRun        bool             `json:"dryRun,omitempty"`
+	Package                 string            `json:"package"`
+	Synthetic               string            `json:"synthetic"`
+	Redaction               string            `json:"redaction"`
+	RoutePatterns           bool              `json:"routePatterns"`
+	Profiles                []InspectProfile  `json:"profiles"`
+	Results                 []inspectResult   `json:"results,omitempty"`
+	PendingRealDeviceChecks []RealDeviceCheck `json:"pendingRealDeviceChecks,omitempty"`
+	Failure                 *inspectFailure   `json:"failure,omitempty"`
+	DryRun                  bool              `json:"dryRun,omitempty"`
 }
 
 const (
@@ -417,6 +424,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	report.Results, report.Failure = results, failure
+	report.PendingRealDeviceChecks = pendingRealDeviceChecks(results)
 	if code := inspectPrint(report, *asJSON, stdout, stderr); code != 0 {
 		return code
 	}
@@ -860,10 +868,50 @@ func inspectPrint(report InspectReport, asJSON bool, stdout, stderr io.Writer) i
 		}
 		fmt.Fprintln(stdout)
 	}
+	inspectPrintPendingRealDevice(stdout, report.PendingRealDeviceChecks)
 	if report.Failure != nil {
 		fmt.Fprintf(stdout, "\nstopped: %s\n", report.Failure.describe())
 	}
 	return 0
+}
+
+func inspectPrintPendingRealDevice(out io.Writer, checks []RealDeviceCheck) {
+	if len(checks) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "\npending real-device checks (unit/simulator runs cannot verify):")
+	for _, check := range checks {
+		fmt.Fprintf(out, "  %s: %s (%s)\n", check.Capability, check.Status, check.Reason)
+	}
+}
+
+func pendingRealDeviceChecks(results []inspectResult) []RealDeviceCheck {
+	seen := map[nativeui.Capability]bool{}
+	for _, res := range results {
+		for _, s := range res.Screens {
+			if s.Capability != "" {
+				seen[nativeui.Capability(s.Capability)] = true
+			}
+			if s.Outline != nil {
+				for _, req := range s.Outline.Requires {
+					seen[nativeui.Capability(req.Capability)] = true
+				}
+			}
+		}
+	}
+	var out []RealDeviceCheck
+	for _, capName := range slices.Sorted(maps.Keys(seen)) {
+		spec, ok := nativeui.CapabilityInfo(capName)
+		if !ok || spec.Verification != nativeui.VerifyRealDevice {
+			continue
+		}
+		out = append(out, RealDeviceCheck{
+			Capability: string(spec.Capability),
+			Status:     "Pending real-device check",
+			Reason:     spec.RealDeviceReason,
+		})
+	}
+	return out
 }
 
 func inspectPrintOperations(out io.Writer, operations map[string][]string) {
