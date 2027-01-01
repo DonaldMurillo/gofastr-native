@@ -2321,6 +2321,34 @@ enum ScreenOrientationChecks {
         let syncReject = controller.perform(portraitReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { _, reject in reject() }, refreshAfterRollback: { rollbackRefreshes += 1 })
         precondition(syncReject.status == "unsupported" && !controller.hasOverride && rollbackRefreshes == 2)
 
+        // Overlapping requests that both reject (in order or out of order) must never leave a rejected override active.
+        var rejectFirst: (() -> Void)?
+        var rejectSecond: (() -> Void)?
+        _ = controller.perform(portraitReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { _, reject in rejectFirst = reject }, refreshAfterRollback: { rollbackRefreshes += 1 })
+        _ = controller.perform(landscapeReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { _, reject in rejectSecond = reject }, refreshAfterRollback: { rollbackRefreshes += 1 })
+        rejectFirst?()
+        precondition(controller.hasOverride && controller.effectiveMask(declared: iphoneDeclared) == .landscape)
+        rejectSecond?()
+        precondition(!controller.hasOverride && controller.effectiveMask(declared: iphoneDeclared) == iphoneDeclared)
+
+        rejectFirst = nil
+        rejectSecond = nil
+        _ = controller.perform(portraitReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { _, reject in rejectFirst = reject }, refreshAfterRollback: { rollbackRefreshes += 1 })
+        _ = controller.perform(landscapeReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { _, reject in rejectSecond = reject }, refreshAfterRollback: { rollbackRefreshes += 1 })
+        rejectSecond?()
+        precondition(controller.hasOverride && controller.effectiveMask(declared: iphoneDeclared) == .portrait)
+        rejectFirst?()
+        precondition(!controller.hasOverride && controller.effectiveMask(declared: iphoneDeclared) == iphoneDeclared)
+
+        // Releasing an earlier owner prevents a later owner's rejection from restoring the released owner's mask.
+        rejectSecond = nil
+        _ = controller.perform(portraitReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { _, _ in })
+        _ = controller.perform(landscapeReq.orientation!, owner: "s2", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { _, reject in rejectSecond = reject }, refreshAfterRollback: { rollbackRefreshes += 1 })
+        controller.release(owner: "s1", declared: iphoneDeclared, applyMask: { _, _ in })
+        precondition(controller.isOwned(by: "s2") && controller.effectiveMask(declared: iphoneDeclared) == .landscape)
+        rejectSecond?()
+        precondition(!controller.hasOverride && controller.effectiveMask(declared: iphoneDeclared) == iphoneDeclared)
+
         // Release on screen departure and reset restore declared mask.
         appliedMasks.removeAll()
         let okPortrait = controller.perform(portraitReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })

@@ -674,6 +674,7 @@ final class MobileHost {
         self.foreground.onModalPresentation = { [weak self] source in
             guard let self, let screen = source as? NativeScreenController else { return }
             self.keepAwake.release(owner: screen.keepAwakeOwner)
+            self.releaseOrientation(owner: screen.keepAwakeOwner, in: screen.viewIfLoaded?.window)
         }
     }
 
