@@ -442,12 +442,14 @@ struct MobileListSelectionState {
     }
 }
 
-struct MobileTab: Decodable {
+struct MobileTab: Decodable, Equatable {
     let id: String
     let label: String
     let route: String
     let icon: String?
     let hideBarOnPush: Bool?
+    let badge: String?
+    let badgeColor: String?
 }
 
 struct MobileRequirement: Decodable {

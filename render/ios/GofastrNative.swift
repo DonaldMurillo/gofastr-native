@@ -1815,6 +1815,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewWillAppear(animated)
         applyTheme(allowSharedChrome: true)
         applyBackButtonTitle()
+        syncTabBadges()
         liveReadRecovery.reset()
         progressView?.update(screen.progress, animated: false)
         if host.active {
@@ -2073,8 +2074,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
+    private func syncTabBadges() {
+        guard let tabs = screen.tabs, !tabs.isEmpty,
+              let tabController = tabBarController as? MobileTabController,
+              tabController.selectedViewController === navigationController,
+              navigationController?.topViewController === self else { return }
+        tabController.syncTabs(tabs)
+    }
+
     private func applyChrome() {
         syncLiveActivity()
+        syncTabBadges()
         if title != screen.title { title = screen.title }
         if navigationItem.prompt != screen.prompt { navigationItem.prompt = screen.prompt }
         applyBackButtonTitle()

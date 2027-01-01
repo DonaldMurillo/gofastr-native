@@ -357,6 +357,12 @@ type Tab struct {
 	// HideBarOnPush keeps the UIKit tab bar at this tab's root and hides
 	// it on deeper screens, including those restored at launch.
 	HideBarOnPush bool `json:"hideBarOnPush,omitempty"`
+	// Badge shows a short unread count or status bubble on the tab bar item
+	// (for example "3", "99+", or "•"). Empty clears the badge.
+	Badge string `json:"badge,omitempty"`
+	// BadgeColor optionally tints the badge background as a hex color
+	// (for example "#6366F1" or "#EF4444"). Empty uses the platform default.
+	BadgeColor string `json:"badgeColor,omitempty"`
 }
 
 // Action names a Go handler or a secondary-window destination.

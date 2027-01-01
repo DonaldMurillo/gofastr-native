@@ -787,6 +787,28 @@ print("LOCALIZATION_OK")
 	runSwiftComponentsDriver(t, "loc_check", wire, driver, "LOCALIZATION_OK", true)
 }
 
+func TestTabBadgeSwiftContract(t *testing.T) {
+	t.Parallel()
+	requireTokenMap(t, map[string][]string{
+		"GofastrComponents.swift": {"struct MobileTab: Decodable, Equatable", "let badge: String?", "let badgeColor: String?"},
+		"GofastrNavigation.swift": {"func syncTabs(_ tabs: [MobileTab]?)", "item.badgeValue = badge", "item.badgeColor = MobileViewTreeHost.color(hex: hex)"},
+		"GofastrNative.swift":     {"private func syncTabBadges()", "tabController.syncTabs(tabs)"},
+	}, "%s lost Tab.Badge wiring")
+	wire := mustVal(json.Marshal(nativeui.Tab{
+		ID: "chat", Label: "Chat", Route: "/chat", Badge: "3", BadgeColor: "#6366F1",
+	}))(t)
+	driver := `
+import Foundation
+let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+let tab = try JSONDecoder().decode(MobileTab.self, from: data)
+precondition(tab.id == "chat")
+precondition(tab.badge == "3")
+precondition(tab.badgeColor == "#6366F1")
+print("TAB_BADGE_OK")
+`
+	runSwiftComponentsDriver(t, "tab_badge_check", wire, driver, "TAB_BADGE_OK", true)
+}
+
 const viewTreeSwirlDriver = `
 import Foundation
 struct WireEnvelope: Decodable {
