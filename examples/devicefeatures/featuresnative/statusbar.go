@@ -21,7 +21,7 @@ var statusBarChoices = []struct {
 
 func statusBarActions(ctx context.Context) []nativeui.Action {
 	contract, ok := nativeui.RendererContract(ctx)
-	if !ok || contract.Renderer != "android" {
+	if !ok || (contract.Renderer != "android" && contract.Renderer != "uikit") {
 		return nil
 	}
 	var actions []nativeui.Action
@@ -49,7 +49,7 @@ func statusBarRoute() nativeui.Route {
 			actions := statusBarActions(ctx)
 			text := "The app theme returns when you leave this screen or switch apps."
 			if len(actions) == 0 {
-				text = "Status-bar controls are available in the native Android app."
+				text = "Status-bar controls are available in the native Android and iOS apps."
 			}
 			return nativeui.Screen{Title: "Status-bar icons", Text: text, Actions: actions}, nil
 		},

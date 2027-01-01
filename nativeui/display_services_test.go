@@ -39,6 +39,10 @@ func TestStatusBarServiceAdmissionAndDraft(t *testing.T) {
 		want           bool
 	}{
 		{"native Android", "android", SupportAvailable, statusbar.LightIcons, true},
+		{"native UIKit", "uikit", SupportAvailable, statusbar.LightIcons, true},
+		{"older UIKit", "uikit", SupportAvailable, "", false},
+		{"UIKit unlisted operation", "uikit", SupportAvailable, statusbar.Reset, false},
+		{"UIKit fallback operation", "uikit", SupportFallback, statusbar.LightIcons, false},
 		{"older Android", "android", SupportAvailable, "", false},
 		{"unlisted operation", "android", SupportAvailable, statusbar.Reset, false},
 		{"fallback operation", "android", SupportFallback, statusbar.LightIcons, false},
