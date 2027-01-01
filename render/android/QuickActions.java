@@ -13,6 +13,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -141,16 +142,19 @@ public final class QuickActions {
         SharedPreferences.Editor editor = prefs.edit();
         editor.putString(ITEMS_KEY, items.toString());
         List<ShortcutInfo> shortcuts = new ArrayList<>(items.length());
+        Set<String> activeIds = new HashSet<>(items.length());
         for (int i = 0; i < MAX_ITEMS; i++) {
             String key = TOKEN_PREFIX + i;
             if (i < items.length()) {
                 JSONObject item = items.getJSONObject(i);
+                String shortcutId = "gofastr." + item.getString("id");
+                activeIds.add(shortcutId);
                 String token = UUID.randomUUID().toString();
                 editor.putString(key, token);
                 Intent target = new Intent(OPEN_ACTION);
                 target.setComponent(launch.getComponent());
                 target.setData(new Uri.Builder().scheme(TOKEN_SCHEME).authority(TOKEN_HOST).appendQueryParameter("token", token).build());
-                ShortcutInfo.Builder builder = new ShortcutInfo.Builder(app, "gofastr." + item.getString("id"))
+                ShortcutInfo.Builder builder = new ShortcutInfo.Builder(app, shortcutId)
                         .setShortLabel(item.getString("title"))
                         .setIntent(target);
                 String subtitle = item.optString("subtitle", "");
@@ -171,6 +175,38 @@ public final class QuickActions {
         if (!published) {
             restorePreferences(prefs, previousItems, previousTokens);
             throw new IllegalStateException("ShortcutManager refused dynamic shortcuts");
+        }
+        syncPinnedShortcuts(manager, shortcuts, activeIds);
+    }
+
+    private static void syncPinnedShortcuts(ShortcutManager manager, List<ShortcutInfo> activeShortcuts, Set<String> activeIds) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1 || manager == null) return;
+        List<ShortcutInfo> pinned = manager.getPinnedShortcuts();
+        if (pinned == null || pinned.isEmpty()) return;
+        List<String> disable = new ArrayList<>();
+        List<String> enable = new ArrayList<>();
+        Set<String> activePinnedIds = new HashSet<>();
+        for (ShortcutInfo info : pinned) {
+            if (info == null) continue;
+            String id = info.getId();
+            if (id == null || !id.startsWith("gofastr.")) continue;
+            if (activeIds.contains(id)) {
+                activePinnedIds.add(id);
+                if (!info.isEnabled()) enable.add(id);
+            } else if (info.isEnabled()) {
+                disable.add(id);
+            }
+        }
+        if (!enable.isEmpty()) manager.enableShortcuts(enable);
+        if (!activePinnedIds.isEmpty()) {
+            List<ShortcutInfo> toUpdate = new ArrayList<>(activePinnedIds.size());
+            for (ShortcutInfo info : activeShortcuts) {
+                if (activePinnedIds.contains(info.getId())) toUpdate.add(info);
+            }
+            if (!toUpdate.isEmpty()) manager.updateShortcuts(toUpdate);
+        }
+        if (!disable.isEmpty()) {
+            manager.disableShortcuts(disable, "This shortcut is no longer available.");
         }
     }
 
@@ -198,7 +234,10 @@ public final class QuickActions {
         editor.commit();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
             ShortcutManager manager = app.getSystemService(ShortcutManager.class);
-            if (manager != null) manager.removeAllDynamicShortcuts();
+            if (manager != null) {
+                manager.removeAllDynamicShortcuts();
+                syncPinnedShortcuts(manager, Collections.emptyList(), Collections.emptySet());
+            }
         }
     }
 

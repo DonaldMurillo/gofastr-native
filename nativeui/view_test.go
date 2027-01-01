@@ -719,6 +719,13 @@ func TestLiveActivityValidationAndWire(t *testing.T) {
 		{"bad action icon", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{{ID: "x", Label: "Go", Icon: "rocket", Route: "/a"}}}, "liveActivity action icon"},
 		{"bad action route", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{{ID: "x", Label: "Go", Route: "https://example.com"}}}, "liveActivity action route"},
 		{"bad action style", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{{ID: "x", Label: "Go", Route: "/a", Style: "ghost"}}}, "liveActivity action style"},
+		{"combined actions exceed 4 KB", LiveActivity{ID: "a", Title: "Hi", Actions: []LiveActivityAction{
+			{ID: "x", Label: "One", Route: "/" + strings.Repeat("a", 2000)},
+			{ID: "y", Label: "Two", Route: "/" + strings.Repeat("b", 2000)},
+		}}, "liveActivity payload exceeds"},
+		{"slash escaping exceeds 4 KB", LiveActivity{ID: "a", Title: "Hi", Route: strings.Repeat("/a", 900), Actions: []LiveActivityAction{
+			{ID: "x", Label: "One", Route: strings.Repeat("/b", 400)},
+		}}, "liveActivity payload exceeds"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

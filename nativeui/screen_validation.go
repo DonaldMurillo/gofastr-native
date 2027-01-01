@@ -1,6 +1,8 @@
 package nativeui
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -111,7 +113,23 @@ func validateLiveActivity(la *LiveActivity) error {
 	if la.AlertRevision != "" && !uitext.Token(la.AlertRevision, 64) {
 		return errors.New("nativeui: invalid liveActivity alertRevision")
 	}
-	return validateLiveActivityActions(la.Actions)
+	if err := validateLiveActivityActions(la.Actions); err != nil {
+		return err
+	}
+	return validateLiveActivitySize(la)
+}
+
+const maxLiveActivityPayloadBytes = 3072
+
+func validateLiveActivitySize(la *LiveActivity) error {
+	encoded, err := json.Marshal(la)
+	if err != nil {
+		return errors.New("nativeui: liveActivity could not be encoded")
+	}
+	if len(encoded)+bytes.Count(encoded, []byte("/")) > maxLiveActivityPayloadBytes {
+		return errors.New("nativeui: liveActivity payload exceeds 4 KB ActivityKit budget")
+	}
+	return nil
 }
 
 func validateLiveActivityActions(actions []LiveActivityAction) error {
