@@ -1,6 +1,36 @@
 # Status
 
-## Unreleased
+## v0.18.0
+
+- **UIKit drag handles and anchored menu popovers** (`nativeui`, `render/ios`):
+  `DragHandle(id)` (`DragSource.HandleID`) scopes drag gestures to a handle
+  view, delivers touches through transparent drag handles and yields scroll
+  gestures on initial touch, and UIKit menu popovers anchor to their triggering
+  views. Covered by Go validation and UIKit Swift tests; physical device
+  touch checks remain NOT RUN.
+
+- **Screen request metadata and form commit flushing** (`nativeui`,
+  `nativeuitest`, `extension/blockeditor`, `render/ios`, `render/android`,
+  `render/webview`): `Request.Instance`, `Request.ForAction`,
+  `Request.Refresh`, `nativeuitest.Session.Screen`, `Form.ComponentsFirst` and
+  `blockeditor.Document.HideSaveButton`. Startup loading screens stay held
+  across tab restoration, and mounted components flush edits before form
+  commits and direct composer sends. Verified by Go, Android JVM, WebView and
+  UIKit Swift tests; Android emulator and physical device checks remain NOT RUN.
+
+- **UIKit and Android polish, terminal reordering, Android 17 local network
+  and icons** (`render/ios`, `render/android`, `render/tui`, `device/network`,
+  `extension/nearby`, `extension/rtc`, `cmd/gofastr-native`): view-tree
+  announcement and keyboard-anchored toasts, swipe-motion and drawer hardening,
+  empty-column drop indicators, Core Image QR fallback on iOS simulators,
+  action-origin automatic RTC joins and preserved Android WebView RTC signaling
+  bodies, list reordering in `render/tui`, Android 17 local network permission
+  requests (`LocalAccessGranted`, `--android-local-network`), target API
+  pinning against the compile SDK, and Android launcher icon generation from a
+  square PNG (`--icon`) plus a drawn native share icon (see
+  [Android icons](../android.md#launcher-and-screen-icons)). Verified by Go,
+  JVM, WebView and UIKit Swift tests; Android emulator and physical phone
+  verification remain NOT RUN.
 
 - **Merge gate, PR review gate, and native capability parity matrix**
   (`cmd/mergegate`, `scripts/pr-review-findings.sh`, `nativeui`,
@@ -59,10 +89,6 @@
   WKWebView, and AppKit native). VoiceOver/hardware accessibility pass NOT RUN.
 
 ## v0.17.0
-
-- **Android icons**. The native renderer draws the share and notes icons
-  separately. The Android build accepts a square PNG for legacy and adaptive
-  launcher icons. See [Android icons](../android.md#launcher-and-screen-icons).
 
 - **A place among items** (`nativeui`, UIKit, Android, WebView): a `DropZone`
   with `Positions` takes a drop between its items and sends `dropBefore` and
