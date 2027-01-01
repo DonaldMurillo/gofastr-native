@@ -495,6 +495,15 @@ func validateServiceResultPayload(sr *ServiceResult) error {
 	return nil
 }
 
+// Only explicitly public action failures may carry a validator's message
+// and field errors across the command boundary.
+func serviceValidationFailure(err error) *ActionError {
+	if failure := safeFailure(err); failure.Code != "internal" {
+		return failure
+	}
+	return commandFailure("validation", "Invalid service result.")
+}
+
 func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSession, command Command, reply Reply) Reply {
 	if command.RequestID == "" || len(command.RequestID) > 128 || command.ServiceID == "" || command.ServiceResult == nil {
 		reply.Error = commandFailure("invalid_request", "A service result identity is required.")
@@ -503,7 +512,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	// Validate the outcome before encoding it for the result fingerprint.
 	// The JSON encoder replaces invalid UTF-8 in a direct Handle call.
 	if err := validateServiceResultPayload(command.ServiceResult); err != nil {
-		reply.Error = commandFailure("validation", err.Error())
+		reply.Error = serviceValidationFailure(err)
 		return reply
 	}
 	fingerprint, outcome, err := serviceReceipt(command)
@@ -544,7 +553,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	// a completed purchase or a whole entitlement or update list.
 	outcome.IAP.DropOversizeJWS()
 	if err := pending.definition.accept(outcome); err != nil {
-		reply.Error = commandFailure("validation", err.Error())
+		reply.Error = serviceValidationFailure(err)
 		return reply
 	}
 	if session.contract.Renderer == "android" && outcome.MediaControlsID != "" &&
@@ -554,7 +563,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	}
 	if pending.definition.Extension != nil && outcome.Status == EffectCompleted {
 		if err := runtime.app.extensions.AcceptService(*pending.definition.Extension, outcome.Extension); err != nil {
-			reply.Error = commandFailure("validation", err.Error())
+			reply.Error = serviceValidationFailure(err)
 			return reply
 		}
 	}

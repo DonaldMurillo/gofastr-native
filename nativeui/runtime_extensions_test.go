@@ -184,7 +184,11 @@ func TestServiceExtensionThroughCommandBoundary(t *testing.T) {
 	finish := Command{Kind: "service-result", Connection: conn.Connection, Instance: opened.Instance, RequestID: "result-1", ServiceID: shown.ServiceID}
 	for _, invalid := range []ServiceResult{{Status: EffectCompleted}, {Status: EffectCompleted, Extension: `{"steps":-1}`}, {Status: EffectCompleted, Extension: `{"steps":1,"extra":true}`}, {Status: EffectCancelled, Extension: `{"steps":1}`}} {
 		finish.ServiceResult = &invalid
-		assertAudioErrCode(t, presentationCommand(t, rt, finish), "validation", "invalid service result")
+		reply := presentationCommand(t, rt, finish)
+		assertAudioErrCode(t, reply, "validation", "invalid service result")
+		if strings.Contains(reply.Error.Message, "negative steps") || strings.Contains(reply.Error.Message, "extra") {
+			t.Fatal("service leaked validator details")
+		}
 	}
 	finish.ServiceResult = &ServiceResult{Status: EffectCompleted, Extension: `{"steps":4210}`}
 	presentationCommand(t, rt, finish)

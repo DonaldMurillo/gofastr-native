@@ -14,6 +14,17 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 )
 
+// Only contain the application callback. A panic must not expose the request
+// in a renderer error or leave a live read waiting for a reply.
+func invokeScreen(render Render, ctx context.Context, req Request) (screen Screen, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("nativeui: screen callback panicked")
+		}
+	}()
+	return render(ctx, req)
+}
+
 // Render resolves and validates a screen without a JSON encode/decode boundary.
 func (app *App) Render(ctx context.Context, destination string, values map[string]string) (Screen, error) {
 	route, request, err := app.resolve(destination, values)
@@ -24,7 +35,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	request.Instance = instanceFrom(ctx)
 	request.ForAction = forActionFrom(ctx)
 	request.Refresh = refreshFrom(ctx)
-	screen, err := route.Screen(ctx, request)
+	screen, err := invokeScreen(route.Screen, ctx, request)
 	if err != nil {
 		return Screen{}, err
 	}

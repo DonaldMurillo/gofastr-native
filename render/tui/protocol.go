@@ -32,6 +32,7 @@ var minimalCapabilities = map[nativeui.Capability]nativeui.Support{
 type protocolBridge struct {
 	raw             App
 	restoreTerminal func()
+	reportPanic     func(any)
 
 	mu           sync.Mutex
 	connection   string
@@ -105,7 +106,17 @@ func (b *protocolBridge) HelloAttempts() int {
 	return b.attempts
 }
 
-func (b *protocolBridge) command(payload string) (string, error) {
+func (b *protocolBridge) command(payload string) (reply string, err error) {
+	// Run restores the terminal before propagating worker panics. Hand the
+	// failure to the loop before nativeframe treats it as a command error.
+	if b.reportPanic != nil {
+		defer func() {
+			if failure := recover(); failure != nil {
+				b.reportPanic(failure)
+				err = errors.New("tui: command interrupted")
+			}
+		}()
+	}
 	var cmd nativeui.Command
 	if err := json.Unmarshal([]byte(payload), &cmd); err != nil || cmd.Kind != "hello" || cmd.Hello == nil {
 		return b.raw.Command(payload)
