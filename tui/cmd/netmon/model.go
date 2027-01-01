@@ -45,6 +45,11 @@ var columns = []widget.TableColumn{
 
 const historyLength = 240
 
+type rowIndex struct {
+	source                 int
+	key, sortValue, search string
+}
+
 type model struct {
 	host     host
 	source   Source
@@ -52,6 +57,9 @@ type model struct {
 	now      func() time.Time
 
 	all       []Conn
+	order     []rowIndex
+	byPID     map[int]int
+	byState   map[string]int
 	rows      []Conn // filtered and sorted
 	firstSeen map[string]time.Time
 	history   []float64
@@ -110,8 +118,14 @@ func (m *model) apply(conns []Conn, err error) {
 	m.err = nil
 	now := m.now()
 	present := make(map[string]bool, len(conns))
-	for _, c := range conns {
+	m.order = make([]rowIndex, len(conns))
+	m.byPID = make(map[int]int)
+	m.byState = make(map[string]int)
+	for i, c := range conns {
 		k := c.Key()
+		m.order[i] = rowIndex{source: i, key: k}
+		m.byPID[c.PID]++
+		m.byState[c.State]++
 		present[k] = true
 		if _, ok := m.firstSeen[k]; !ok {
 			m.firstSeen[k] = now
@@ -128,7 +142,7 @@ func (m *model) apply(conns []Conn, err error) {
 	if len(m.history) > historyLength {
 		m.history = m.history[len(m.history)-historyLength:]
 	}
-	m.rebuild()
+	m.sortRows()
 }
 
 func (m *model) notify(level widget.NoticeLevel, title, text string) {
@@ -160,46 +174,55 @@ func field(c Conn, col int) string {
 	}
 }
 
-func (m *model) matches(c Conn, terms []string) bool {
-	text := strings.ToLower(strings.Join([]string{c.Proto, c.Local, c.Remote, c.State, field(c, colPID), c.Process}, " "))
-	for _, t := range terms {
-		if !strings.Contains(text, t) {
-			return false
+// Filter edits preserve the ordering of the snapshot. Compute the sort
+// keys once per refresh or column change, outside the comparison loop.
+func (m *model) sortRows() {
+	if m.sortBy != colPID {
+		for i := range m.order {
+			row := &m.order[i]
+			row.sortValue = strings.ToLower(field(m.all[row.source], m.sortBy))
 		}
 	}
-	return true
+	slices.SortFunc(m.order, func(a, b rowIndex) int {
+		var r int
+		if m.sortBy == colPID {
+			r = cmp.Compare(m.all[a.source].PID, m.all[b.source].PID)
+		} else {
+			r = strings.Compare(a.sortValue, b.sortValue)
+		}
+		if r == 0 {
+			return strings.Compare(a.key, b.key)
+		}
+		if m.desc {
+			return -r
+		}
+		return r
+	})
+	m.rebuild()
 }
 
-func (m *model) compare(a, b Conn) int {
-	var r int
-	if m.sortBy == colPID {
-		r = cmp.Compare(a.PID, b.PID)
-	} else {
-		r = strings.Compare(strings.ToLower(field(a, m.sortBy)), strings.ToLower(field(b, m.sortBy)))
-	}
-	if m.desc {
-		r = -r
-	}
-	if r == 0 {
-		r = strings.Compare(a.Key(), b.Key())
-	}
-	return r
-}
-
-// rebuild filters and sorts, keeping the selected connection selected. If
-// it went away, the selection stays at the same position.
+// rebuild keeps the selected connection when filtering the sorted snapshot.
+// If it went away, the selection stays at the same position.
 func (m *model) rebuild() {
 	terms := strings.Fields(strings.ToLower(m.filter))
-	m.rows = m.rows[:0]
-	for _, c := range m.all {
-		if m.matches(c, terms) {
-			m.rows = append(m.rows, c)
-		}
-	}
-	slices.SortFunc(m.rows, m.compare)
+	m.rows = slices.Grow(m.rows[:0], len(m.order))
 	at := -1
-	if m.selected != "" {
-		at = slices.IndexFunc(m.rows, func(c Conn) bool { return c.Key() == m.selected })
+nextRow:
+	for i := range m.order {
+		row := &m.order[i]
+		c := m.all[row.source]
+		if len(terms) > 0 && row.search == "" {
+			row.search = strings.ToLower(strings.Join([]string{c.Proto, c.Local, c.Remote, c.State, field(c, colPID), c.Process}, " "))
+		}
+		for _, term := range terms {
+			if !strings.Contains(row.search, term) {
+				continue nextRow
+			}
+		}
+		if at < 0 && row.key == m.selected {
+			at = len(m.rows)
+		}
+		m.rows = append(m.rows, c)
 	}
 	if at < 0 && len(m.rows) > 0 {
 		at = min(max(m.index, 0), len(m.rows)-1)
@@ -225,7 +248,7 @@ func (m *model) sort(col int) {
 	} else {
 		m.sortBy, m.desc = col, false
 	}
-	m.rebuild()
+	m.sortRows()
 }
 
 func (m *model) focus(key string) {
@@ -382,12 +405,7 @@ func (m *model) details() view.Element {
 			process = "unknown"
 		}
 		if c.PID != 0 {
-			same := 0
-			for _, o := range m.all {
-				if o.PID == c.PID {
-					same++
-				}
-			}
+			same := m.byPID[c.PID]
 			process += fmt.Sprintf(" (pid %d) · %d socket", c.PID, same)
 			if same != 1 {
 				process += "s"
@@ -407,10 +425,7 @@ func (m *model) details() view.Element {
 			kv("Seen for", seen.String(), cell.Style{}),
 		)
 	}
-	counts := map[string]int{}
-	for _, c := range m.all {
-		counts[c.State]++
-	}
+	counts := m.byState
 	var states []widget.Span
 	for _, s := range []string{"ESTABLISHED", "LISTEN", "TIME_WAIT", "CLOSE_WAIT"} {
 		if counts[s] > 0 {

@@ -724,3 +724,20 @@ func TestHelpDialogAboveNoticeAndEnterCloses(t *testing.T) {
 		t.Fatalf("Enter did not close help and restore table focus:\n%s", s.text())
 	}
 }
+
+func TestFilterAndCountsFollowRefresh(t *testing.T) {
+	s := newScreen(t, nil)
+	s.load(cups, firefox)
+	s.typed("/fire")
+	s.wantProcesses("firefox")
+	renamed := firefox
+	renamed.Process = "browser"
+	s.load(renamed)
+	s.wantProcesses()
+	s.key(input.KeyEscape)
+	s.key(input.KeyEscape)
+	s.wantProcesses("browser")
+	if s.shows("listen\u00a01") || !s.shows("1 socket") {
+		t.Fatalf("stale counts after refresh:\n%s", s.text())
+	}
+}
