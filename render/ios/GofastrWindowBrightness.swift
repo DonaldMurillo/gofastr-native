@@ -56,7 +56,6 @@ final class MobileWindowBrightnessController {
             let matchesApplied = appliedBrightness.map { abs(current - $0) <= Self.comparisonTolerance } ?? false
             let matchesTarget = targetBrightness.map { abs(current - $0) <= Self.comparisonTolerance } ?? false
             if matchesApplied || matchesTarget {
-                appliedBrightness = current
                 return
             }
         }

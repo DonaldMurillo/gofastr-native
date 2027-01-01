@@ -2683,6 +2683,18 @@ enum WindowBrightnessChecks {
         controller.release(owner: "s1", readBrightness: read, writeBrightness: write)
         precondition(hardwareBrightness == 0.91 && writes == [0.4])
 
+        // Cumulative sub-tolerance external steps must still yield ownership against the fixed override reference.
+        writes.removeAll()
+        hardwareBrightness = 0.72
+        _ = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        for step in 1...100 {
+            hardwareBrightness = 0.4 + Double(step) * 0.004
+            controller.externalBrightnessChanged(current: hardwareBrightness)
+        }
+        precondition(!controller.hasActiveOverride && abs(hardwareBrightness - 0.8) < 0.0001)
+        controller.release(owner: "s1", readBrightness: read, writeBrightness: write)
+        precondition(abs(hardwareBrightness - 0.8) < 0.0001 && writes == [0.4])
+
         // Even if OS skipped the notification, drift beyond tolerance on releaseAll must not overwrite user brightness.
         writes.removeAll()
         _ = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
