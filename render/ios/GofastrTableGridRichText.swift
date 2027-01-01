@@ -24,6 +24,7 @@ final class MobileSortableTableView: UIView, UITableViewDataSource, UITableViewD
     private var model: MobileTable
     private var state: MobileTableState
     private var orderedRows: [MobileTableRow]
+    private var localization = MobileScreenLocalization()
     private var busy = false
 
     private let headerContainer = UIView()
@@ -107,6 +108,12 @@ final class MobileSortableTableView: UIView, UITableViewDataSource, UITableViewD
             tableView.reloadData()
             sizeFooter()
         }
+    }
+
+    func applyLocalization(_ localization: MobileScreenLocalization) {
+        guard self.localization != localization else { return }
+        self.localization = localization
+        if orderedRows.isEmpty { tableView.reloadData() }
     }
 
     func update(table: MobileTable, state: MobileTableState, busy: Bool) {
@@ -245,7 +252,7 @@ final class MobileSortableTableView: UIView, UITableViewDataSource, UITableViewD
         if orderedRows.isEmpty {
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
             var content = cell.defaultContentConfiguration()
-            content.text = model.empty?.isEmpty == false ? model.empty : "No rows."
+            content.text = model.empty?.isEmpty == false ? model.empty : localization.text("no_rows", fallback: "No rows.")
             content.textProperties.font = .preferredFont(forTextStyle: .body)
             content.textProperties.color = .secondaryLabel
             content.textProperties.numberOfLines = 0

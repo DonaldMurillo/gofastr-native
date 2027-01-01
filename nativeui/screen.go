@@ -99,7 +99,6 @@ const (
 	ChromeStringNoRows               = "no_rows"
 	ChromeStringLoading              = "loading"
 	ChromeStringWorking              = "working"
-	ChromeStringPasteImage           = "paste_image"
 	ChromeStringShowDetails          = "show_details"
 	ChromeStringHideDetails          = "hide_details"
 	ChromeStringSetPrefix            = "set_prefix"

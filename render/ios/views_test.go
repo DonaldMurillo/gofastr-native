@@ -732,8 +732,18 @@ func TestScreenLocalizationSwiftContract(t *testing.T) {
 		"GofastrComponents.swift": {"struct MobileScreenLocalization: Decodable, Equatable"},
 		"GofastrNative.swift": {
 			"var localization: MobileScreenLocalization?",
-			"navigationItem.backButtonTitle = backTitle",
+			"previous.navigationItem.backButtonTitle = desired",
 			"view.semanticContentAttribute = semantic",
+		},
+		"GofastrAppearance.swift": {
+			`localization.text("hide_details", fallback: "Hide details")`,
+			`localization.text("show_details", fallback: "Show details")`,
+		},
+		"GofastrTableGridRichText.swift": {
+			`localization.text("no_rows", fallback: "No rows.")`,
+		},
+		"GofastrViewTree.swift": {
+			`localization.text("dismiss", fallback: "Dismiss")`,
 		},
 		"GofastrFieldControl.swift": {
 			"picker.locale = loc.resolvedLocale ?? .current",

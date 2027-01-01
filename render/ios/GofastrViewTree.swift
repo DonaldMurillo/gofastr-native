@@ -171,6 +171,7 @@ final class MobileViewTreeHost: UIView {
         let duration: Double
     }
     private var currentTheme: MobileScreenTheme?
+    private var currentLocalization: MobileScreenLocalization?
     private var mountedOneShotAnims: [String: MountedOneShotAnim] = [:]
     private var seenOneShotAnimIDs = Set<String>()
 
@@ -989,12 +990,21 @@ final class MobileViewTreeHost: UIView {
     }
 
     func applyTheme(_ theme: MobileScreenTheme?) {
+        applyTheme(theme, localization: currentLocalization)
+    }
+
+    func applyTheme(_ theme: MobileScreenTheme?, localization: MobileScreenLocalization?) {
         currentTheme = theme
-        let chrome = MobileFormChrome(theme: theme)
+        currentLocalization = localization
+        let chrome = MobileFormChrome(theme: theme, localization: currentLocalization)
+        let loc = currentLocalization ?? MobileScreenLocalization()
         func walk(_ mounted: MountedNode?) {
             guard let mounted else { return }
             if let input = mounted.innerView as? MobileViewTextInput {
                 input.applyChrome(chrome)
+            }
+            if let overlay = mounted.overlay {
+                overlay.applyLocalization(loc)
             }
             for child in mounted.children { walk(child) }
         }
@@ -1011,7 +1021,7 @@ final class MobileViewTreeHost: UIView {
             image.update(node)
             image.accessibilityIdentifier = identifier
         case let input as MobileViewTextInput:
-            input.applyChrome(MobileFormChrome(theme: currentTheme))
+            input.applyChrome(MobileFormChrome(theme: currentTheme, localization: currentLocalization))
             input.configure(node, label: label)
             // An unchanged value leaves the text and caret alone.
             if prev == nil || prev?.value != node.value { input.setValue(node.value ?? "") }
@@ -1026,6 +1036,7 @@ final class MobileViewTreeHost: UIView {
             break
         }
         if let layer = m.overlay {
+            layer.applyLocalization(currentLocalization ?? MobileScreenLocalization())
             layer.configure(node)
             if prev == nil || prev?.style != node.style { layer.applyPanelStyle(node.style) }
         }
@@ -5686,6 +5697,10 @@ private final class MobileViewOverlayLayer: UIView {
         stackInsets[2].constant = trailing
         stackInsets[3].constant = bottom
         stackInsets[4].constant = leading + trailing
+    }
+
+    func applyLocalization(_ localization: MobileScreenLocalization) {
+        scrim.accessibilityLabel = localization.text("dismiss", fallback: "Dismiss")
     }
 
     /// Opens or closes the overlay, animating from where it is. Reduce

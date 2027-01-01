@@ -1722,6 +1722,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         super.viewWillAppear(animated)
         applyTheme(allowSharedChrome: true)
+        applyBackButtonTitle()
         liveReadRecovery.reset()
         progressView?.update(screen.progress, animated: false)
         if host.active {
@@ -1966,12 +1967,25 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         #endif
     }
 
+    private func applyBackButtonTitle() {
+        let ownBack = screen.localization?.strings?["back"]
+        if navigationItem.backButtonTitle != ownBack {
+            navigationItem.backButtonTitle = ownBack
+        }
+        guard let stack = navigationController?.viewControllers,
+              let idx = stack.firstIndex(of: self), idx > 0 else { return }
+        let previous = stack[idx - 1]
+        let desired = ownBack ?? (previous as? NativeScreenController)?.screen.localization?.strings?["back"]
+        if previous.navigationItem.backButtonTitle != desired {
+            previous.navigationItem.backButtonTitle = desired
+        }
+    }
+
     private func applyChrome() {
         syncLiveActivity()
         if title != screen.title { title = screen.title }
         if navigationItem.prompt != screen.prompt { navigationItem.prompt = screen.prompt }
-        let backTitle = screen.localization?.strings?["back"]
-        if navigationItem.backButtonTitle != backTitle { navigationItem.backButtonTitle = backTitle }
+        applyBackButtonTitle()
         let semantic: UISemanticContentAttribute
         switch screen.localization?.resolvedDirection {
         case "rtl": semantic = .forceRightToLeft
@@ -1995,6 +2009,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         renderedChromeLocalization = screen.localization
         if localizationChanged {
             if !inputs.isEmpty { applyFormChromeToInputs() }
+            detailsGroup?.applyLocalization(loc)
+            sortableTable?.applyLocalization(loc)
+            viewTreeHost?.applyTheme(screen.theme, localization: screen.localization)
             activeTriggerSheet?.applyTheme(screen.theme, localization: screen.localization)
         }
         let plan = MobileToolbarPlan(actions)
@@ -2200,6 +2217,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         footer.isLayoutMarginsRelativeArrangement = true
         footer.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 20, bottom: 16, trailing: 20)
         let tableView = MobileSortableTableView(table: tableModel, state: tableState, footerView: footer)
+        tableView.applyLocalization(loc)
         tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.onSort = { [weak self] columnID in
             guard let self, !self.navigationBlocked, !self.listLoading, let current = self.screen.table else { return }
@@ -2384,8 +2402,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         } else {
             view.backgroundColor = (screen.list == nil && screen.table == nil) ? .systemBackground : .systemGroupedBackground
         }
-        viewTreeHost?.applyTheme(theme)
+        viewTreeHost?.applyTheme(theme, localization: screen.localization)
         applyFormChromeToInputs()
+        detailsGroup?.applyLocalization(loc)
+        sortableTable?.applyLocalization(loc)
         composerBar?.applyTheme(theme)
         composerTriggerTray?.applyTheme(theme)
         activeTriggerSheet?.applyTheme(theme, localization: screen.localization)
@@ -2462,7 +2482,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 hostView.bottomAnchor.constraint(equalTo: bottomAnchor),
             ])
         }
-        hostView.applyTheme(screen.theme)
+        hostView.applyTheme(screen.theme, localization: screen.localization)
         hostView.reconcile(rootNode, components: screen.components ?? [])
         viewTreeHost = hostView
         syncContentScrollView()
@@ -3830,6 +3850,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let details = form.fields.filter { $0.style == "detail" }
         if document && !details.isEmpty {
             let group = MobileDisclosureGroup(form.detailsTitle ?? "Details", identifier: "native.document.details")
+            group.applyLocalization(loc)
             for field in details {
                 if !field.isSecureText { baseline[field.key] = field.value }
                 addField(field, to: group.content)
