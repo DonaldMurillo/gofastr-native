@@ -2,6 +2,7 @@ package nativeui
 
 import (
 	"context"
+	"maps"
 	"reflect"
 )
 
@@ -18,10 +19,21 @@ func (runtime *Runtime) refreshScreen(ctx context.Context, session *runtimeSessi
 	// Read presentation data without replacing the editor instance,
 	// checkpointing its inputs, or taking ownership of its draft.
 	route, query := session.screen.Route, authorizedQuery(session.screen)
-	session.mu.Unlock()
-	screen, err := runtime.app.Render(withRefreshRender(ctx), route, query)
-	session.mu.Lock()
-	if session.closed || session.screen.Route != route || !runtime.ownsDraft(session) {
+	// A full render supersedes both earlier full and media reads. A
+	// media-only request cannot replace the pending view baseline.
+	session.mediaGeneration++
+	generation := &session.mediaGeneration
+	if command.Kind != "render-media" {
+		session.refreshGeneration++
+		generation = &session.refreshGeneration
+	}
+	started := *generation
+	var screen Screen
+	var err error
+	session.withoutLock(func() {
+		screen, err = runtime.app.Render(withRefreshRender(ctx), route, query)
+	})
+	if *generation != started || session.closed || session.screen.Route != route || !runtime.ownsDraft(session) {
 		reply.Error = commandFailure("stale", "This screen changed while it was refreshed.")
 	} else if err != nil {
 		reply.Error = runtime.fail(ctx, err)
@@ -77,7 +89,7 @@ func (runtime *Runtime) refreshScreen(ctx context.Context, session *runtimeSessi
 				reply.Changed = true
 				reply.Screen = &screen
 			}
-			session.screen = screen
+			runtime.installRefresh(session, screen)
 			if reply.Changed {
 				session.viewRevision++
 				reply.ViewRevision = session.viewRevision
@@ -93,7 +105,7 @@ func (runtime *Runtime) refreshScreen(ctx context.Context, session *runtimeSessi
 		} else {
 			if session.screen.Form == nil && (session.screen.Protection == nil) == (screen.Protection == nil) &&
 				!session.privacyRevoked && !session.active && !session.presented() {
-				session.screen = screen
+				runtime.installRefresh(session, screen)
 				session.viewRevision++
 				if screen.View != nil && contract.Capabilities[CapabilityViewPatch] == SupportAvailable {
 					reply.ViewRevision = session.viewRevision
@@ -110,4 +122,11 @@ func (runtime *Runtime) refreshScreen(ctx context.Context, session *runtimeSessi
 			FilePreview: screen.FilePreview, Components: screen.Components}
 	}
 	return reply
+}
+
+func (runtime *Runtime) installRefresh(session *runtimeSession, screen Screen) {
+	if session.watchCancel != nil && (screen.Live == nil || !maps.Equal(authorizedQuery(session.screen), authorizedQuery(screen))) {
+		runtime.cancelWatch(session)
+	}
+	session.screen = screen
 }

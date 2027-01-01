@@ -245,3 +245,59 @@ func TestApplyViewPatchRejectsNilBaseNegativePathAndMissingDisabled(t *testing.T
 		}
 	}
 }
+
+func TestRefreshCannotRollBackNewerRender(t *testing.T) {
+	for _, kind := range []string{"refresh-view", "render-screen", "render-media"} {
+		t.Run(kind, func(t *testing.T) {
+			item := "initial"
+			var during func()
+			h := newViewPatchHarness(t, true, func() Screen {
+				snapshot := Screen{Title: "List", View: listView(item)}
+				if during != nil {
+					f := during
+					during = nil
+					f()
+				}
+				return snapshot
+			})
+			item = "slow"
+			var latest Reply
+			during = func() {
+				item = "latest"
+				latest = h.send("refresh-view", h.opened.ViewRevision)
+				if latest.Error != nil || latest.ViewPatch == nil {
+					t.Fatalf("newer refresh: %+v", latest)
+				}
+			}
+			if r := h.send(kind, h.opened.ViewRevision); r.Error == nil || r.Error.Code != "stale" || r.Screen != nil || r.ViewPatch != nil {
+				t.Fatalf("obsolete refresh accepted: %+v", r)
+			}
+			if r := h.send("refresh-view", latest.ViewRevision); r.Error != nil || r.Changed {
+				t.Fatalf("latest baseline lost: %+v", r)
+			}
+		})
+	}
+}
+
+func TestRefreshRestoresLockAfterPanic(t *testing.T) {
+	fail := false
+	h := newViewPatchHarness(t, true, func() Screen {
+		if fail {
+			panic("render failed")
+		}
+		return Screen{Title: "List", View: listView("x")}
+	})
+	func() {
+		defer func() {
+			if recover() != "render failed" {
+				t.Error("expected render panic")
+			}
+		}()
+		fail = true
+		h.send("refresh-view", h.opened.ViewRevision)
+	}()
+	fail = false
+	if r := h.send("refresh-view", h.opened.ViewRevision); r.Error != nil || r.Changed {
+		t.Fatalf("refresh after failure: %+v", r)
+	}
+}

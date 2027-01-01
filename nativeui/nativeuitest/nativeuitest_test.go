@@ -62,3 +62,26 @@ func TestSessionDrivesAServiceExtension(t *testing.T) {
 		t.Fatalf("%+v %q", done, got)
 	}
 }
+
+func TestSessionSettlesFailedSaveBeforeRetry(t *testing.T) {
+	calls := 0
+	app, err := nativeui.New("/", nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		return nativeui.Screen{Title: "Edit", Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "title", Kind: "text", Label: "Title"}}}, Actions: []nativeui.Action{{ID: "save", Label: "Save", Commit: true}}}, nil
+	}, Actions: map[string]nativeui.Handle{"save": func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
+		calls++
+		if calls == 1 {
+			return nativeui.Result{}, &nativeui.ActionError{Code: "validation", Message: "Choose a different title."}
+		}
+		return nativeui.Result{Saved: &nativeui.SavedState{Route: "/", Values: req.Values}, ClearDraft: true}, nil
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := nativeuitest.Open(t, app, "/", "android")
+	if r := session.Action("save", map[string]string{"title": "duplicate"}); r.Error == nil || r.Error.Code != "validation" || r.Editor == nil || r.Editor.Pending {
+		t.Fatalf("unsettled failure: %+v %+v", r.Error, r.Editor)
+	}
+	if r := session.Action("save", map[string]string{"title": "new"}); r.Error != nil || !r.Committed || calls != 2 {
+		t.Fatalf("retry failed: %+v", r)
+	}
+}

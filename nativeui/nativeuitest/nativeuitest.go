@@ -86,17 +86,24 @@ func (session *Session) next() string {
 	return fmt.Sprintf("nativeuitest-%d", session.requests)
 }
 
+// A response means the runtime admitted the command. Even a failed
+// handler needs completion to settle its editor or release a task.
+func (session *Session) settle(command nativeui.Command) nativeui.Reply {
+	session.t.Helper()
+	if reply := session.Command(command); reply.Error != nil && reply.Response == nil {
+		return reply
+	}
+	command.Kind = "complete"
+	return session.Command(command)
+}
+
 // Action runs a screen action and returns its settled reply. A file or
 // service request appears in Response.Files or Response.Service with FileID
 // or ServiceID set.
 func (session *Session) Action(action string, values map[string]string) nativeui.Reply {
 	session.t.Helper()
 	command := nativeui.Command{Kind: "action", Connection: session.connection, Instance: session.instance, RequestID: session.next(), Action: action, Values: values}
-	if reply := session.Command(command); reply.Error != nil {
-		return reply
-	}
-	command.Kind = "complete"
-	return session.Command(command)
+	return session.settle(command)
 }
 
 // FileResult reports a file outcome for issued and returns the settled reply.
@@ -107,11 +114,7 @@ func (session *Session) FileResult(issued nativeui.Reply, result nativeui.FileRe
 		session.t.Fatal("nativeuitest: the reply issued no file request")
 	}
 	command := nativeui.Command{Kind: "file-result", Connection: session.connection, Instance: session.instance, RequestID: session.next(), FileID: issued.FileID, FileResult: &result}
-	if reply := session.Command(command); reply.Error != nil {
-		return reply
-	}
-	command.Kind = "complete"
-	return session.Command(command)
+	return session.settle(command)
 }
 
 // ServiceResult reports a service outcome for issued and returns the settled
@@ -122,9 +125,5 @@ func (session *Session) ServiceResult(issued nativeui.Reply, result nativeui.Ser
 		session.t.Fatal("nativeuitest: the reply issued no service request")
 	}
 	command := nativeui.Command{Kind: "service-result", Connection: session.connection, Instance: session.instance, RequestID: session.next(), ServiceID: issued.ServiceID, ServiceResult: &result}
-	if reply := session.Command(command); reply.Error != nil {
-		return reply
-	}
-	command.Kind = "complete"
-	return session.Command(command)
+	return session.settle(command)
 }

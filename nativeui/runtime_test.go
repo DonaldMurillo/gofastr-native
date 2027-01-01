@@ -804,3 +804,39 @@ func TestRuntimeResetTabs(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectedCommandsPreserveCheckpoint(t *testing.T) {
+	for _, kind := range []string{"unrecognized", "action", "complete", "file-result", "service-result", "respond"} {
+		t.Run(kind, func(t *testing.T) {
+			rt, conn, inst := runtimeFixture(t, func(context.Context, Request) (Result, error) { return Result{}, nil })
+			cmd := Command{Version: 1, Kind: "checkpoint", Connection: conn, Instance: inst, Revision: 1, Values: map[string]string{"title": "typed"}}
+			if r := rt.Handle(t.Context(), cmd); r.Error != nil {
+				t.Fatal(r.Error)
+			}
+			invalid := cmd
+			if kind != "action" {
+				invalid.RequestID = "obsolete"
+			}
+			invalid.Kind, invalid.Revision, invalid.Values = kind, 99, map[string]string{"title": "wrong"}
+			if r := rt.Handle(t.Context(), invalid); r.Error == nil {
+				t.Fatal("accepted invalid command")
+			}
+			cmd.Revision, cmd.Values = 2, nil
+			if r := rt.Handle(t.Context(), cmd); r.Error != nil || r.Editor.Values["title"] != "typed" {
+				t.Fatalf("rejected command changed editor: %+v, %+v", r.Error, r.Editor)
+			}
+		})
+	}
+}
+
+func TestRetryLeavesEditorRevisionAlone(t *testing.T) {
+	rt, cmd, _ := openRingRuntime(t, false)
+	assertAudioErrCode(t, rt.Handle(t.Context(), cmd), "internal", "first attempt")
+	retry := cmd
+	retry.Revision = 99
+	assertAudioErrCode(t, rt.Handle(t.Context(), retry), "internal", "read receipt")
+	cmd.Revision, cmd.RequestID = 1, "next"
+	if r := rt.Handle(t.Context(), cmd); r.Error != nil {
+		t.Fatal(r.Error)
+	}
+}

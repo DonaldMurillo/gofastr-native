@@ -2,6 +2,7 @@ package nativeui
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"time"
 
@@ -74,28 +75,36 @@ func (runtime *Runtime) watch(ctx context.Context, session *runtimeSession, comm
 	go func() {
 		outcome := observed{}
 		defer func() {
+			// This worker runs outside the host's panic boundary.
+			if recover() != nil {
+				outcome = observed{err: errors.New("nativeui: live read panicked")}
+			}
 			session.mu.Lock()
 			<-runtime.watchSlots
 			session.watchWorker = false
 			session.mu.Unlock()
 			finished <- outcome
 		}()
-		current, failure := runtime.app.Render(withRefreshRender(wait), screen.Route, query)
-		if failure == nil && current.Live == nil {
-			failure = unavailableAction("watch")
+		check := func() error {
+			if err := wait.Err(); err != nil {
+				return err
+			}
+			current, err := runtime.app.Render(withRefreshRender(wait), screen.Route, query)
+			if err != nil {
+				return err
+			}
+			if current.Live == nil || !maps.Equal(authorizedQuery(current), query) {
+				return unavailableAction("watch")
+			}
+			return wait.Err()
 		}
-		if failure != nil {
-			outcome.err = failure
+		if outcome.err = check(); outcome.err != nil {
 			return
 		}
-		version, failure := route.Watch(wait, request, command.DataVersion)
-		if failure == nil {
-			current, failure = runtime.app.Render(withRefreshRender(wait), screen.Route, query)
-			if failure == nil && (current.Live == nil || !maps.Equal(authorizedQuery(current), query)) {
-				failure = unavailableAction("watch")
-			}
+		outcome.version, outcome.err = route.Watch(wait, request, command.DataVersion)
+		if outcome.err == nil {
+			outcome.err = check()
 		}
-		outcome = observed{version: version, err: failure}
 	}()
 	var outcome observed
 	select {
