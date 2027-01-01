@@ -69,6 +69,9 @@
   increment and decrement actions. Linux renderer tests passed. Desktop test
   binaries cross-compiled for macOS and Windows. Native GUI and screen
   reader checks were NOT RUN.
+- [Screen inspection](../debugging.md) adds `macos-gpu`, `ios-webview`
+  and `tui` profiles. All three opened all 17 Notes screens and the
+  Starter root. These profiles simulate capability negotiation.
 
 - UIKit and Android can [replace a finished form](../mobile-runtime.md#leaving-a-completed-form)
   and load an action destination once. UIKit shows progress during slow

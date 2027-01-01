@@ -721,7 +721,8 @@ manager is there so `wmctrl -c` can ask the window to close; xdotool's
 The macOS, Windows and Linux GPU hosts use the same Go controls for numeric
 and secure fields, sliders, progress bars, rich text, sortable tables, grids,
 sectioned lists and row reordering. The `gpu` inspection profile includes
-all nine. Only Windows GPU offers secondary windows.
+all nine. Choose `macos-gpu`, `windows-gpu` or `linux-gpu-portal` to include
+host services. Only Windows GPU offers secondary windows.
 
 - Web: `render/webview` in the system web view (WKWebView, WebView2,
   WebKitGTK), the same pages the phone WebView host shows. The Windows

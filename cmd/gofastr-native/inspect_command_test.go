@@ -15,6 +15,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+	"github.com/DonaldMurillo/gofastr-native/render/tui"
 )
 
 const inspectCanary = "zqxcanary7f3a"
@@ -546,7 +547,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 		{"/lists/sections", "sectioned-list/v1", nil, true},
 		{"/gallery/table", "table/v1", nil, true},
 		{"/gallery/rich-text", "rich-text/v1", func(o *inspectcmd.InspectOutline) bool { return o.Content == "rich-text" }, true},
-		{"/lists/grid", "", func(o *inspectcmd.InspectOutline) bool { return o.Content == "list" && o.Rows == 6 }, false},
+		{"/lists/grid", "grid/v1", func(o *inspectcmd.InspectOutline) bool { return o.Content == "list" && o.Rows == 6 }, false},
 	}
 	for _, res := range rep.Results {
 		byPat := map[string]inspectcmd.InspectScreen{}
@@ -564,10 +565,9 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 		if m := byPat["/device/capabilities"]; m.Status != "ok" || m.Outline == nil || m.Outline.Content != "list" || !m.Outline.Search {
 			t.Errorf("%s matrix: %+v", res.Profile, m)
 		}
-		shared := inspectSupportsSharedControls(res.Profile)
 		for _, c := range checks {
 			s := byPat[c.pattern]
-			if shared {
+			if inspectSupportsControl(res.Profile, c.cap) {
 				if s.Status != "ok" || s.Outline == nil || (c.ok != nil && !c.ok(s.Outline)) {
 					t.Errorf("%s %s: %+v", res.Profile, c.pattern, s)
 				}
@@ -594,14 +594,14 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	}
 }
 
-func inspectSupportsSharedControls(profile string) bool {
-	return profile != "minimal"
+func inspectSupportsControl(profile, capability string) bool {
+	return profile != "minimal" && !(profile == "tui" && capability == "grid/v1")
 }
 
 func assertSharedControlCap(t *testing.T, cap string) {
 	t.Helper()
 	for _, p := range inspectcmd.InspectProfiles() {
-		if (p.Caps[cap] == "available") != inspectSupportsSharedControls(p.Name) {
+		if (p.Caps[cap] == "available") != inspectSupportsControl(p.Name, cap) {
 			t.Errorf("%s: unexpected %s support", p.Name, cap)
 		}
 	}
@@ -671,8 +671,8 @@ func TestInspectSecondaryWindowsProfiles(t *testing.T) {
 
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 	for _, p := range inspectcmd.InspectProfiles() {
-		uikit, awv, win := p.Name == "uikit", p.Name == "android-webview", p.Name == "win32" || p.Name == "windows-gpu"
-		for cap, want := range map[string]bool{"deviceinfo/v1": uikit || p.Name == "android" || awv || win, "network/v1": uikit || awv || win, "text-to-speech/v1": uikit || win, "speech-recognition/v1": false} {
+		uikit, mobileWeb, win := p.Name == "uikit", p.Name == "android-webview" || p.Name == "ios-webview", p.Name == "win32" || p.Name == "windows-gpu"
+		for cap, want := range map[string]bool{"deviceinfo/v1": uikit || p.Name == "android" || mobileWeb || win, "network/v1": uikit || mobileWeb || win, "text-to-speech/v1": uikit || win, "speech-recognition/v1": false} {
 			if (p.Caps[cap] == "available") != want {
 				t.Errorf("%s %s = %q", p.Name, cap, p.Caps[cap])
 			}
@@ -877,6 +877,14 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Fatalf("WebViewServices %v != JS %v", javaCaps, slices.Sorted(maps.Keys(awvOps)))
 	}
 
+	iwv, iwvOps := maps.Clone(webview), map[string][]string{}
+	bridge := block(read("mobilehost/ios/GofastrWebViewServiceBridge.swift"), "static let supportedOperations", "private struct Pending")
+	for _, m := range regexp.MustCompile(`"([a-z-]+/v1)": \[([^\]]+)\]`).FindAllStringSubmatch(bridge, -1) {
+		if m[1] != "calendar/v1" && m[1] != "location/v1" {
+			iwvOps[m[1]] = quotedList(m[2])
+			iwv[m[1]] = "available"
+		}
+	}
 	appkit, appkitOps := read("render/macos/GofastrMac.swift"), map[string][]string{}
 	akOps := block(appkit, "var operations = [", "let hello:")
 	for _, m := range regexp.MustCompile(`"([a-z-]+/v1)"(?:: |\] = )\[([^\]]+)\]`).FindAllStringSubmatch(akOps, -1) {
@@ -885,7 +893,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, m := range regexp.MustCompile(`operations\["([a-z-]+/v1)"\]\?\.append\("([a-z-]+)"\)`).FindAllStringSubmatch(akOps, -1) {
 		appkitOps[m[1]] = append(appkitOps[m[1]], m[2])
 	}
-	decls := map[string]map[string]string{"android": android, "uikit": ios, "webview": webview, "android-webview": awv, "appkit": dictFacts(block(appkit, "let capabilities = [", "]"))}
+	decls := map[string]map[string]string{"android": android, "uikit": ios, "webview": webview, "android-webview": awv, "ios-webview": iwv, "appkit": dictFacts(block(appkit, "let capabilities = [", "]"))}
 
 	consts := map[string]string{}
 	for _, p := range []string{"nativeui/protocol.go", "nativeui/view.go", "nativeui/view_patch.go"} {
@@ -921,6 +929,11 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, m := range regexp.MustCompile(`nativeui\.(Capability\w+):\s*nativeui\.Support(\w+),`).FindAllStringSubmatch(gpu, -1) {
 		decls["gpu"][consts[m[1]]] = strings.ToLower(m[2])
 	}
+	decls["tui"] = map[string]string{}
+	for capability, support := range tui.Capabilities() {
+		decls["tui"][string(capability)] = string(support)
+	}
+	decls["macos-gpu"] = maps.Clone(decls["gpu"])
 	decls["windows-gpu"], decls["linux-gpu-portal"] = maps.Clone(decls["gpu"]), maps.Clone(decls["gpu"])
 	decls["linux-gpu-portal"][string(nativeui.CapabilityFiles)] = "available"
 	for _, m := range regexp.MustCompile(`renderer\.Capabilities\[nativeui\.(Capability\w+)\]\s*=\s*nativeui\.Support(\w+)`).FindAllStringSubmatch(block(read("render/desktop/screens.go"), `if secondaryWindows {`, "}"), -1) {
@@ -931,8 +944,8 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	if regexp.MustCompile(`\bFileDrop:\s*true\b`).MatchString(read("render/linux/linux.go")) {
 		gtkOps[string(nativeui.CapabilityFiles)] = append(gtkOps[string(nativeui.CapabilityFiles)], nativeui.FileDropOperation)
 	}
-	gtkMap := map[string][2]string{
-		"ReadClipboard": {"clipboard/v1", "read"}, "ReadClipboardAsync": {"clipboard/v1", "read"}, "WriteClipboard": {"clipboard/v1", "write"},
+	desktopServiceOps := map[string][2]string{
+		"ReadClipboard": {"clipboard/v1", "read"}, "ReadClipboardAsync": {"clipboard/v1", "read"}, "WriteClipboard": {"clipboard/v1", "write"}, "WriteClipboardAsync": {"clipboard/v1", "write"},
 		"ReadClipboardImage": {"clipboard/v1", "read-image"}, "WriteClipboardImage": {"clipboard/v1", "write-image"},
 		"OpenURL": {"open-url/v1", "open"}, "OpenURLAsync": {"open-url/v1", "open"}, "ShareText": {"sharing/v1", "text"},
 		"ShareFiles": {"sharing/v1", "files"}, "PrintPDF": {"print/v1", "pdf"}, "NetworkStatus": {"network/v1", "status"},
@@ -941,7 +954,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		if field == "CancelPending" {
 			return
 		}
-		mp, ok := gtkMap[field]
+		mp, ok := desktopServiceOps[field]
 		if !ok {
 			t.Fatalf("unmapped GTK field %q", field)
 		}
@@ -953,7 +966,16 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, m := range regexp.MustCompile(`\b(\w+):`).FindAllStringSubmatch(block(gtkSvc, "nativeframe.DesktopServices{", "\n\t}"), -1) {
 		recGTK(m[1])
 	}
-	deskOps := map[string]map[string][]string{"win32": winOps, "windows-gpu": winOps, "gtk": gtkOps}
+	macOps := map[string][]string{}
+	macSvc := block(read("render/desktop/services_policy.go"), "func (h macServiceHost) services()", "\n}")
+	for _, m := range regexp.MustCompile(`\b(\w+):`).FindAllStringSubmatch(macSvc, -1) {
+		op, ok := desktopServiceOps[m[1]]
+		if !ok {
+			t.Fatalf("unmapped macOS GPU field %q", m[1])
+		}
+		macOps[op[0]] = append(macOps[op[0]], op[1])
+	}
+	deskOps := map[string]map[string][]string{"win32": winOps, "windows-gpu": winOps, "gtk": gtkOps, "macos-gpu": macOps}
 	for r, ops := range deskOps {
 		for c := range ops {
 			decls[r][c] = "available"
@@ -1001,6 +1023,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 			}
 			if dec, ok := deskOps[p.Name]; ok && !maps.EqualFunc(p.Operations, dec, slices.Equal[[]string]) {
 				t.Errorf("ops %v != %v", p.Operations, dec)
+			}
+			if p.Name == "ios-webview" && !maps.EqualFunc(p.Operations, iwvOps, slices.Equal[[]string]) {
+				t.Errorf("iOS WebView ops %v != %v", p.Operations, iwvOps)
 			}
 			if p.Name == "android-webview" && !maps.EqualFunc(p.Operations, awvOps, slices.Equal[[]string]) {
 				t.Errorf("awv ops %v != %v", p.Operations, awvOps)
