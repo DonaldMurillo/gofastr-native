@@ -56,23 +56,90 @@ type Screen struct {
 	// Dynamic Island and Lock Screen when the app is built with --live-activities.
 	// Nil ends any active Live Activity. Other renderers ignore this field.
 	LiveActivity *LiveActivity `json:"liveActivity,omitempty"`
+	// Localization configures the screen's BCP 47 locale, layout direction, and
+	// optional overrides for renderer-owned chrome strings (such as "Back",
+	// "Cancel", "Done", "Clear", " (required)", and native date picker locale).
+	// Any omitted string falls back to the renderer's default copy.
+	Localization *ScreenLocalization `json:"localization,omitempty"`
 }
+
+// ScreenLocalization carries per-screen locale, text direction, and optional
+// overrides for renderer-owned UI chrome so apps can switch languages without
+// depending on hardcoded renderer copy.
+type ScreenLocalization struct {
+	Locale    string            `json:"locale,omitempty"`
+	Direction string            `json:"direction,omitempty"`
+	Strings   map[string]string `json:"strings,omitempty"`
+}
+
+// Well-known ScreenLocalization.Strings keys consumed by native renderers.
+const (
+	ChromeStringBack                 = "back"
+	ChromeStringCancel               = "cancel"
+	ChromeStringDone                 = "done"
+	ChromeStringOK                   = "ok"
+	ChromeStringClear                = "clear"
+	ChromeStringNone                 = "none"
+	ChromeStringChoose               = "choose"
+	ChromeStringNotSet               = "not_set"
+	ChromeStringRequiredSuffix       = "required_suffix"
+	ChromeStringMoreActions          = "more_actions"
+	ChromeStringSelect               = "select"
+	ChromeStringReorder              = "reorder"
+	ChromeStringRetry                = "retry"
+	ChromeStringLoadMore             = "load_more"
+	ChromeStringPause                = "pause"
+	ChromeStringCancelLoading        = "cancel_loading"
+	ChromeStringPauseLiveUpdates     = "pause_live_updates"
+	ChromeStringShow                 = "show"
+	ChromeStringHide                 = "hide"
+	ChromeStringDismiss              = "dismiss"
+	ChromeStringSearch               = "search"
+	ChromeStringNoMatchingOptions    = "no_matching_options"
+	ChromeStringNoRows               = "no_rows"
+	ChromeStringLoading              = "loading"
+	ChromeStringWorking              = "working"
+	ChromeStringShowDetails          = "show_details"
+	ChromeStringHideDetails          = "hide_details"
+	ChromeStringSetPrefix            = "set_prefix"
+	ChromeStringClearPrefix          = "clear_prefix"
+	ChromeStringSearchPrefix         = "search_prefix"
+	ChromeStringUnsavedCheckpointing = "unsaved_checkpointing"
+	ChromeStringSavedEditsRemain     = "saved_edits_remain"
+	ChromeStringLatestEditsRemain    = "latest_edits_remain"
+	ChromeStringSavedUnsentRemain    = "saved_unsent_remain"
+	ChromeStringUnsentRemain         = "unsent_remain"
+	ChromeStringSavedGoBack          = "saved_go_back"
+	ChromeStringSavedCouldNotOpen    = "saved_could_not_open"
+	ChromeStringCouldNotFinish       = "could_not_finish"
+)
 
 // LiveActivity describes one bounded public activity rendered in the iOS
 // Dynamic Island and Lock Screen. Never include secrets in it.
 type LiveActivity struct {
-	ID             string `json:"id"`
-	Title          string `json:"title"`
-	Subtitle       string `json:"subtitle,omitempty"`
-	Body           string `json:"body,omitempty"`
-	Badge          string `json:"badge,omitempty"`
-	LeadingIcon    string `json:"leadingIcon,omitempty"`
-	LeadingText    string `json:"leadingText,omitempty"`
-	LeadingTintHex string `json:"leadingTintHex,omitempty"`
-	TrailingIcon   string `json:"trailingIcon,omitempty"`
-	AccentHex      string `json:"accentHex,omitempty"`
-	Route          string `json:"route,omitempty"`
-	AlertRevision  string `json:"alertRevision,omitempty"`
+	ID             string               `json:"id"`
+	Title          string               `json:"title"`
+	Subtitle       string               `json:"subtitle,omitempty"`
+	Body           string               `json:"body,omitempty"`
+	Badge          string               `json:"badge,omitempty"`
+	LeadingIcon    string               `json:"leadingIcon,omitempty"`
+	LeadingText    string               `json:"leadingText,omitempty"`
+	LeadingTintHex string               `json:"leadingTintHex,omitempty"`
+	TrailingIcon   string               `json:"trailingIcon,omitempty"`
+	AccentHex      string               `json:"accentHex,omitempty"`
+	Route          string               `json:"route,omitempty"`
+	AlertRevision  string               `json:"alertRevision,omitempty"`
+	Actions        []LiveActivityAction `json:"actions,omitempty"`
+}
+
+// LiveActivityAction is one interactive button rendered on a Live Activity
+// Lock Screen banner and expanded Dynamic Island region.
+type LiveActivityAction struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Icon  string `json:"icon,omitempty"`
+	Route string `json:"route"`
+	Style string `json:"style,omitempty"`
 }
 
 // Progress is a read-only, determinate indicator. Label names the task.

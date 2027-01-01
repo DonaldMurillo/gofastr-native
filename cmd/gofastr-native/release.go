@@ -322,7 +322,7 @@ func (f *releaseFlags) resolveIOS(c releaseContext, o *releaseOptions, a app) er
 		cmdflags.CheckRule{Bad: a.ReceiveShares && s.shareProfile == "", Msg: "--receive-shares on ios-device requires --share-provisioning-profile for " + a.ID + ".Share"},
 		cmdflags.CheckRule{Bad: !a.ReceiveShares && s.shareProfile != "", Msg: "--share-provisioning-profile requires --receive-shares"},
 		cmdflags.CheckRule{Bad: a.hasIOSWidgetExtension() && s.widgetProfile == "", Msg: "--widgets or --live-activities on ios-device requires --widget-provisioning-profile for " + a.ID + ".Widget"},
-		cmdflags.CheckRule{Bad: !a.hasIOSWidgetExtension() && s.widgetProfile != "", Msg: "--widget-provisioning-profile requires --widgets or --live-activities"},
+		cmdflags.CheckRule{Bad: !a.hasIOSWidgetExtension() && a.IOSAppIntents == "" && s.widgetProfile != "", Msg: "--widget-provisioning-profile requires --widgets or --live-activities"},
 		cmdflags.CheckRule{Bad: c.sub == "run" && c.device == "", Msg: "run --platform ios-device requires --device <exact CoreDevice identifier or UDID>; there is no default pick"},
 		cmdflags.CheckRule{Bad: c.screenshot != "", Msg: "--screenshot is not supported on ios-device"},
 	); err != nil {

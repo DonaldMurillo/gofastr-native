@@ -111,11 +111,11 @@ func InspectProfiles() []InspectProfile {
 	notifOps := []string{"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"}
 
 	uikit := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
-		"photos", "browser", "open-url", "app-settings", "contacts", "notifications", "notification-actions", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review"}, controls, viewCaps)...)
-	setSupport(uikit, "unavailable", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "system-handoff", "widgets")
+		"photos", "browser", "open-url", "app-settings", "contacts", "notifications", "notification-actions", "quick-actions", "spotlight", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review"}, controls, viewCaps)...)
+	setSupport(uikit, "unavailable", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "system-handoff", "widgets", "widget-actions")
 
 	android := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live",
-		"notifications", "repeating-notifications", "notification-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings", "screen-orientation"}, controls, viewCaps)...)
+		"notifications", "repeating-notifications", "notification-actions", "quick-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings", "screen-orientation"}, controls, viewCaps)...)
 	android[string(nativeui.CapabilityStatusBar)], android[string(nativeui.CapabilityVideo)] = "available", "available"
 	uikit[string(nativeui.CapabilitySpeechPolicy)], android[string(nativeui.CapabilitySpeechPolicy)] = "available", "available"
 	setSupport(android, "unavailable", "ar", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "nfc", "media-controls", "oauth-web-login", "passkeys", "push",

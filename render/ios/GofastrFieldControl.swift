@@ -6,6 +6,7 @@ final class MobileTypedControl: UIStackView {
     private var storedValue: String
     private var menuField: MobileField?
     private var menuValue: String?
+    private var menuLocalization: MobileScreenLocalization?
     private var enabled = true
     private var currentChrome = MobileFormChrome(theme: nil)
     private let toggle = UISwitch()
@@ -259,17 +260,22 @@ final class MobileTypedControl: UIStackView {
     }
 
     private func update() {
+        let loc = currentChrome.localization
         let available = enabled && field.disabled != true
         toggle.isEnabled = available
         select.isEnabled = available
         picker.isEnabled = available
+        picker.locale = loc.resolvedLocale ?? .current
         clear.isEnabled = available
         set.isEnabled = available
+        set.setTitle(loc.prefixed("set_prefix", fallbackPrefix: "Set", value: field.label), for: .normal)
+        clear.setTitle(loc.text("clear", fallback: "Clear"), for: .normal)
+        clear.accessibilityLabel = loc.prefixed("clear_prefix", fallbackPrefix: "Clear", value: field.label)
         toggle.isOn = storedValue == "true"
         if isPickerKind {
             let selected = field.options?.first { $0.value == storedValue }
             let isPlaceholder = selected == nil && storedValue.isEmpty
-            let displayTitle = selected?.label ?? (storedValue.isEmpty ? field.placeholder ?? "Choose…" : storedValue)
+            let displayTitle = selected?.label ?? (storedValue.isEmpty ? field.placeholder ?? loc.text("choose", fallback: "Choose…") : storedValue)
             var config = UIButton.Configuration.plain()
             config.cornerStyle = .fixed
             if isGroupedRow {
@@ -316,7 +322,7 @@ final class MobileTypedControl: UIStackView {
             select.titleLabel?.numberOfLines = 0
             selectChevron.tintColor = available ? currentChrome.secondaryTextColor : .tertiaryLabel
 
-            if field.kind == "select" && (menuField != field || menuValue != storedValue) {
+            if field.kind == "select" && (menuField != field || menuValue != storedValue || menuLocalization != loc) {
                 var options = (field.options ?? []).map { option in
                     UIAction(title: option.label, attributes: option.disabled == true ? [.disabled] : [], state: option.value == storedValue ? .on : .off) { [weak self] _ in
                         guard let self, self.enabled, self.field.disabled != true, option.disabled != true else { return }
@@ -325,22 +331,26 @@ final class MobileTypedControl: UIStackView {
                     }
                 }
                 if field.required != true && !(field.options ?? []).contains(where: { $0.value.isEmpty }) {
-                    options.insert(UIAction(title: "None", state: storedValue.isEmpty ? .on : .off) { [weak self] _ in self?.cleared() }, at: 0)
+                    options.insert(UIAction(title: loc.text("none", fallback: "None"), state: storedValue.isEmpty ? .on : .off) { [weak self] _ in self?.cleared() }, at: 0)
                 }
                 select.menu = UIMenu(children: options)
                 menuField = field
                 menuValue = storedValue
+                menuLocalization = loc
             } else if field.kind != "select" {
                 select.menu = nil
                 menuField = nil
                 menuValue = nil
+                menuLocalization = nil
             }
-            select.accessibilityLabel = field.label + (field.required == true ? " (required)" : "")
+            let reqSuffix = loc.text("required_suffix", fallback: " (required)")
+            select.accessibilityLabel = field.label + (field.required == true ? reqSuffix : "")
             select.accessibilityValue = selected?.label ?? storedValue
         }
         if let date = MobileFieldDate.parse(storedValue, kind: field.kind) { picker.setDate(date, animated: false) }
-        empty.text = storedValue.isEmpty ? "Not set. Use the picker to choose \(field.label.lowercased())." : storedValue
-        picker.accessibilityValue = storedValue.isEmpty ? "Not set" : storedValue
+        let notSet = loc.text("not_set", fallback: "Not set")
+        empty.text = storedValue.isEmpty ? notSet : storedValue
+        picker.accessibilityValue = storedValue.isEmpty ? notSet : storedValue
         picker.isHidden = storedValue.isEmpty
         clear.isHidden = field.required == true || storedValue.isEmpty
         set.isHidden = !storedValue.isEmpty
@@ -402,14 +412,24 @@ final class MobileComboboxPickerController: UIViewController, UITableViewDataSou
         let bg = chrome.canvas ?? .systemGroupedBackground
         view.backgroundColor = bg
 
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            barButtonSystemItem: .done,
-            target: self,
-            action: #selector(dismissSelf)
-        )
+        let loc = chrome.localization
+        if let customDone = loc.strings?["done"], !customDone.isEmpty {
+            navigationItem.rightBarButtonItem = UIBarButtonItem(
+                title: customDone,
+                style: .done,
+                target: self,
+                action: #selector(dismissSelf)
+            )
+        } else {
+            navigationItem.rightBarButtonItem = UIBarButtonItem(
+                barButtonSystemItem: .done,
+                target: self,
+                action: #selector(dismissSelf)
+            )
+        }
         if field.required != true && !selectedValue.isEmpty {
             let clearItem = UIBarButtonItem(
-                title: "Clear",
+                title: loc.text("clear", fallback: "Clear"),
                 style: .plain,
                 target: self,
                 action: #selector(clearTapped)
@@ -420,9 +440,9 @@ final class MobileComboboxPickerController: UIViewController, UITableViewDataSou
 
         let searchContainer = UIView()
         searchContainer.translatesAutoresizingMaskIntoConstraints = false
-        searchField.placeholder = field.placeholder ?? "Search \(field.label)…"
+        searchField.placeholder = field.placeholder ?? loc.prefixed("search_prefix", fallbackPrefix: "Search", value: field.label, suffix: "…")
         searchField.accessibilityIdentifier = "native.combobox.search"
-        searchField.accessibilityLabel = "Search \(field.label)"
+        searchField.accessibilityLabel = loc.prefixed("search_prefix", fallbackPrefix: "Search", value: field.label)
         searchField.clearButtonMode = .whileEditing
         searchField.returnKeyType = .search
         searchField.autocorrectionType = .no
@@ -443,7 +463,7 @@ final class MobileComboboxPickerController: UIViewController, UITableViewDataSou
         tableView.accessibilityIdentifier = "native.combobox.list"
         tableView.translatesAutoresizingMaskIntoConstraints = false
 
-        emptyLabel.text = "No matching options"
+        emptyLabel.text = loc.text("no_matching_options", fallback: "No matching options")
         emptyLabel.font = .preferredFont(forTextStyle: .subheadline)
         emptyLabel.adjustsFontForContentSizeCategory = true
         emptyLabel.textColor = chrome.secondaryTextColor

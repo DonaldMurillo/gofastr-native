@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -51,6 +53,11 @@ func buildIOSFor(r *runner, a app, out string, t iosTarget, signer iosSigner, re
 	if a.HostTemplate == "" {
 		if a.Extensions, err = discoverExtensions(r, a.PkgPath); err != nil {
 			return "", err
+		}
+		if a.IOSAppIntents != "" && !r.dryRun {
+			if _, err := loadIOSAppIntents(r, &a); err != nil {
+				return "", err
+			}
 		}
 	}
 	return assembleIOSBundle(r, a, out, t, signer, release, traceFlags)
@@ -104,23 +111,18 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 	}
 	args := []string{"--sdk", t.sdk, "swiftc", "-parse-as-library", "-O", "-module-name", "GofastrHost",
 		"-target", t.triple, "-sdk", sdk, "-F", slice, "-framework", a.Prefix,
-		"-framework", "Contacts", "-framework", "ContactsUI", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-Xlinker", "-weak_framework", "-Xlinker", "ActivityKit", "-lresolv",
+		"-framework", "Contacts", "-framework", "ContactsUI", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-Xlinker", "-weak_framework", "-Xlinker", "ActivityKit", "-Xlinker", "-weak_framework", "-Xlinker", "CoreSpotlight", "-lresolv",
 		"-o", filepath.Join(appDir, a.Exe)}
 	args = append(append(args, iosFrameworkArgs(a.Extensions)...), sources...)
-	if a.IOSAppIntents != "" {
+	if a.IOSAppIntents != "" && !a.iosControlsOnly {
 		args = append(args, intentCompilerFlags(iosWork)...)
 	}
 	// The simulator reads entitlements from this section. They stay out of the
 	// ad hoc signature, because macOS refuses to start a process whose ad hoc
 	// signature claims restricted ones such as keychain-access-groups.
-	if !t.device && (a.Push || a.AppGroup != "" || a.SecureStorage || len(a.IOSAssociatedDomains()) != 0) {
-		entitlements := filepath.Join(iosWork, "SimulatorLinked.entitlements")
-		if err := r.do("embed simulator entitlements", func() error {
-			return writeRendered("templates/ios/DeviceFeatures.entitlements.tmpl", entitlements, a)
-		}); err != nil {
-			return "", err
-		}
-		args = append(args, "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements", "-Xlinker", entitlements)
+	args, err = appendSimulatorEntitlements(r, a, iosWork, t, args)
+	if err != nil {
+		return "", err
 	}
 	if err := r.run("compile the Swift host and link the Go framework", "xcrun", args...); err != nil {
 		return "", err
@@ -140,6 +142,19 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 	return appDir, nil
 }
 
+func appendSimulatorEntitlements(r *runner, a app, iosWork string, t iosTarget, args []string) ([]string, error) {
+	if t.device || (!a.Push && a.AppGroup == "" && !a.SecureStorage && len(a.IOSAssociatedDomains()) == 0) {
+		return args, nil
+	}
+	entitlements := filepath.Join(iosWork, "SimulatorLinked.entitlements")
+	if err := r.do("embed simulator entitlements", func() error {
+		return writeRendered("templates/ios/DeviceFeatures.entitlements.tmpl", entitlements, a)
+	}); err != nil {
+		return nil, err
+	}
+	return append(args, "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements", "-Xlinker", entitlements), nil
+}
+
 func addIOSResources(r *runner, a app, work, appDir, sdk string, t iosTarget) error {
 	iosWork := filepath.Join(work, "ios")
 	if err := r.do("copy Info.plist into the bundle", func() error {
@@ -153,7 +168,7 @@ func addIOSResources(r *runner, a app, work, appDir, sdk string, t iosTarget) er
 	if err := addIOSPrivacyManifest(r, a, appDir); err != nil {
 		return err
 	}
-	if a.IOSAppIntents != "" {
+	if a.IOSAppIntents != "" && !a.iosControlsOnly {
 		return extractIntentMetadata(r, a, iosWork, appDir, sdk, t)
 	}
 	return nil
@@ -203,6 +218,11 @@ func prepareIOSHost(r *runner, a app, directory string) ([]string, error) {
 		if err := writeRendered("templates/ios/App.swift.tmpl", src, a); err != nil {
 			return err
 		}
+		if a.IOSAppIntents == "" {
+			if err := os.Remove(filepath.Join(directory, controlSource)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
 		a.CameraUsage = a.iosCameraUsage()
 		merged, notes := mergeIOSExtensionPlist(a)
 		printIOSPlistNotes(r.out, notes)
@@ -224,11 +244,13 @@ func prepareIOSHost(r *runner, a app, directory string) ([]string, error) {
 	}
 	sources = slices.Concat(sources, rendererSources, extensionSources)
 	if a.IOSAppIntents != "" {
-		path, err := generateIOSAppIntents(r, a.IOSAppIntents, directory)
+		path, err := generateIOSAppIntentsForApp(r, a, directory)
 		if err != nil {
 			return nil, err
 		}
-		sources = append(sources, path)
+		if path != "" {
+			sources = append(sources, path)
+		}
 	}
 	if a.Renderer != "native" {
 		hostSources, err := copyIOSLibrary(r, hostios.Sources, filepath.Join(directory, "host"), "WebView service adapter")

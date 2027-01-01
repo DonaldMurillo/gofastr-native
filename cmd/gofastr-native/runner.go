@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -92,6 +93,9 @@ func (r *runner) runFiltered(desc string, drop func(line string) bool, note stri
 	err := cmd.Run()
 	if filter != nil {
 		filter.flush()
+		if filter.failed {
+			err = errors.Join(err, errors.New("output filter failed"))
+		}
 		if filter.dropped > 0 {
 			fmt.Fprintf(r.out, "    (%s: %d)\n", note, filter.dropped)
 		}
@@ -107,6 +111,7 @@ type lineFilter struct {
 	drop    func(string) bool
 	pending []byte
 	dropped int
+	failed  bool
 }
 
 func (f *lineFilter) Write(p []byte) (int, error) {
@@ -121,8 +126,19 @@ func (f *lineFilter) Write(p []byte) (int, error) {
 	}
 }
 
+// Continue draining the child after a filter panic and report the failure
+// after Wait. Closing the pipe early can hide the tool's own diagnostics.
+func (f *lineFilter) omit(line []byte) (drop bool) {
+	defer func() {
+		if recover() != nil {
+			f.failed = true
+		}
+	}()
+	return f.drop(strings.TrimRight(string(line), "\r\n"))
+}
+
 func (f *lineFilter) emit(line []byte) {
-	if f.drop(strings.TrimRight(string(line), "\r\n")) {
+	if !f.failed && f.omit(line) {
 		f.dropped++
 		return
 	}

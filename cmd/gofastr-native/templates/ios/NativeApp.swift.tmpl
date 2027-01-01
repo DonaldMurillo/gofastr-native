@@ -91,24 +91,43 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         }
     }
 
+    func openAppIntentWithDialog(_ declaration: String, values: [String: String?]) throws -> String {
+        let data = try JSONEncoder().encode(values.compactMapValues { $0 })
+        var error: NSError?
+        let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? ""
+        let raw = IosintentbindResolve(declaration, String(decoding: data, as: UTF8.self), appName, &error)
+        guard error == nil, let dialog = renderer.openResolvedAppIntent(raw) else {
+            throw NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn’t open this shortcut."])
+        }
+        return dialog
+    }
+
+    @MainActor
+    func performBackgroundAppIntent(_ declaration: String, values: [String: String?]) async throws -> String {
+        let data = try JSONEncoder().encode(values.compactMapValues { $0 })
+        var error: NSError?
+        let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? ""
+        let raw = IosintentbindResolve(declaration, String(decoding: data, as: UTF8.self), appName, &error)
+        guard error == nil, let dialog = await renderer.performResolvedBackgroundAppIntent(raw) else {
+            throw NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn’t finish this shortcut."])
+        }
+        return dialog
+    }
+
 {{end}}{{if .Push}}    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         GofastrPush.didRegister(deviceToken: deviceToken)
     }
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         GofastrPush.didFailToRegister(error: error)
     }
-{{end}}    func applicationWillTerminate(_ application: UIApplication) {
-        renderer.stop()
-    }
+{{end}}    func applicationWillTerminate(_ application: UIApplication) { renderer.stop() }
 }
 
-// iOS 27 SDK apps must use the scene lifecycle: Info.plist names this class.
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private var renderer: GofastrNativeRenderer { (UIApplication.shared.delegate as! AppDelegate).renderer }
 {{if .AppLinkHosts}}    private let appLinkHosts = [{{range $i, $host := .AppLinkHosts}}{{if $i}}, {{end}}"{{$host}}"{{end}}]
 {{end}}
-
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         window = renderer.makeWindow(scene: scene)
@@ -116,25 +135,21 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 {{if .Push}}            GofastrPush.handleSceneNotificationResponse(response)
 {{end}}            GofastrNotifications.handleSceneNotificationResponse(response)
         }
+        if let item = options.shortcutItem { _ = renderer.openQuickAction(item) }
+        options.userActivities.forEach { _ = renderer.openSpotlightActivity($0) }
 {{if .URLScheme}}        options.urlContexts.forEach { _ = open($0.url) }
 {{end}}{{if .AppLinkHosts}}        options.userActivities.forEach { renderer.openUniversalLink($0, allowedHosts: appLinkHosts) }
 {{end}}    }
-
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) { completionHandler(renderer.openQuickAction(shortcutItem)) }
 {{if .AppLinkHosts}}    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        if renderer.openSpotlightActivity(userActivity) { return }
         renderer.openUniversalLink(userActivity, allowedHosts: appLinkHosts)
     }
-
-{{end}}
-{{if .URLScheme}}    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
-        contexts.forEach { _ = open($0.url) }
-    }
-
+{{else}}    func scene(_ scene: UIScene, continue activity: NSUserActivity) { _ = renderer.openSpotlightActivity(activity) }
+{{end}}{{if .URLScheme}}    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) { contexts.forEach { _ = open($0.url) } }
     private func open(_ url: URL) -> Bool {
         guard url.scheme == "{{.URLScheme}}" else { return false }
         return renderer.openURL(url)
     }
-
-{{end}}    func sceneDidEnterBackground(_ scene: UIScene) {
-        renderer.checkpoint()
-    }
+{{end}}    func sceneDidEnterBackground(_ scene: UIScene) { renderer.checkpoint() }
 }

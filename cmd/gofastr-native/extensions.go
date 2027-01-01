@@ -166,35 +166,58 @@ func extensionAsset(directory, name string, limit int64) ([]byte, error) {
 	if !fs.ValidPath(name) || strings.Contains(name, "\\") {
 		return nil, errors.New("extension asset path must be package-relative")
 	}
-	root, err := filepath.EvalSymlinks(directory)
+	root, err := os.OpenRoot(directory)
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(root, filepath.FromSlash(name))
-	real, err := filepath.EvalSymlinks(path)
+	defer root.Close()
+	return readRegularAsset(root, name, limit)
+}
+
+// Open through a directory handle so a renamed path cannot redirect the
+// read outside it. Reject symlinks even when they point inside the root.
+func readRegularAsset(root *os.Root, name string, limit int64) ([]byte, error) {
+	if limit <= 0 || limit > 64<<20 {
+		return nil, errors.New("invalid asset size limit")
+	}
+	path, err := filepath.Localize(name)
 	if err != nil {
 		return nil, err
 	}
-	if real != path || !strings.HasPrefix(real, root+string(filepath.Separator)) {
-		return nil, errors.New("extension assets must stay in their package without symlinks")
+	for dir := filepath.Dir(path); dir != "."; dir = filepath.Dir(dir) {
+		part, err := root.Lstat(dir)
+		if err != nil {
+			return nil, err
+		}
+		if !part.IsDir() {
+			return nil, errors.New("asset directory must not be a symlink")
+		}
 	}
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
-		return nil, errors.New("extension asset must be a regular file")
+	info, err := root.Lstat(path)
+	if err != nil {
+		return nil, err
 	}
-	file, err := os.Open(path)
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("asset must be a regular file")
+	}
+	file, err := root.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
-		return nil, errors.New("extension asset must be a regular file")
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(info, opened) || !opened.Mode().IsRegular() {
+		return nil, errors.New("asset changed while opening")
 	}
 	content, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(content) == 0 || int64(len(content)) > limit {
-		return nil, errors.New("extension asset is empty or exceeds its bound")
+		return nil, errors.New("asset is empty or exceeds its bound")
 	}
 	return content, nil
 }
