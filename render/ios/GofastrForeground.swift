@@ -253,11 +253,12 @@ final class MobileForegroundCoordinator {
             }
             return present(adapter, from: source, focus: focus, releasesScreenOverrides: true)
         }
+        let presentsPicker = model.reopenBookmark == nil && model.listBookmarks == nil && model.forgetBookmark == nil
         return present(MobileFileTask(model, identifier: identifier, source: source, focus: focus,
                                       fileStreams: fileStreams, bookmarkStore: bookmarkStore,
                                       bookmarksSupported: bookmarksSupported,
                                       scratchDirectory: fileScratchDirectory(),
-                                      respondWithRollback: respond), from: source, focus: focus, releasesScreenOverrides: true)
+                                      respondWithRollback: respond), from: source, focus: focus, releasesScreenOverrides: presentsPicker)
     }
 
     func reject(_ identifier: String, message: String) {
