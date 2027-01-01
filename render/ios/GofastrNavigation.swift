@@ -226,12 +226,13 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
     private func presentSheetTab(_ tab: MobileTab, from current: UINavigationController) {
         let generation = host.foregroundGeneration
         let source = current.topViewController as? NativeScreenController
+        let retaining = source?.instanceID ?? allRetainedScreens.compactMap(\.instanceID).first
         switching = true
         source?.setNavigationInFlight(true)
         let host = self.host
-        host.open(tab.route) { [weak self] result in
+        let finishOpen: (Result<MobileReply, Error>) -> Void = { [weak self] result in
             source?.setNavigationInFlight(false)
-            guard let self else { host.closeStale(result); return }
+            guard let self else { host.closeStale(result, keeping: retaining); return }
             self.switching = false
             guard !self.cancelled, self.host.active, !self.host.privacyShielded,
                   !self.host.foreground.isActive, self.host.foregroundGeneration == generation,
@@ -239,15 +240,19 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
                   source == nil || current.topViewController === source,
                   source?.navigationBlocked != true,
                   self.presentedViewController == nil, current.presentedViewController == nil else {
-                host.closeStale(result)
+                host.closeStale(result, keeping: retaining)
                 return
             }
-            guard case .success(let reply) = result, reply.error == nil, let screen = reply.screen else {
-                host.closeStale(result)
-                source?.showFailure(MobileHost.failure(nil))
+            guard case .success(let reply) = result, reply.error == nil, let screen = reply.screen,
+                  retaining == nil || reply.instance != retaining else {
+                host.closeStale(result, keeping: retaining)
+                let message = (try? result.get())?.error?.message
+                let error = message.map { NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: $0]) } ?? MobileHost.failure(nil)
+                source?.showFailure(error)
                 return
             }
             let controller = NativeScreenController(screen, host: self.host, reply: reply)
+            self.syncTabs(screen.tabs, generation: controller.tabMetadataGeneration)
             let sheet = UINavigationController(rootViewController: controller)
             if let theme = screen.theme {
                 let chrome = MobileFormChrome(theme: theme)
@@ -259,6 +264,41 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
             sheet.sheetPresentationController?.detents = [.medium(), .large()]
             sheet.sheetPresentationController?.prefersGrabberVisible = true
             self.present(sheet, animated: true)
+        }
+        if let retaining, host.supportsRetainingOpen {
+            host.open(tab.route, from: retaining, replacing: false, completion: finishOpen)
+            return
+        }
+        host.render(tab.route, values: [:]) { [weak self] preview in
+            guard let self else {
+                source?.setNavigationInFlight(false)
+                return
+            }
+            guard !self.cancelled, self.host.active, !self.host.privacyShielded,
+                  !self.host.foreground.isActive, self.host.foregroundGeneration == generation,
+                  self.selectedViewController === current,
+                  source == nil || current.topViewController === source,
+                  self.presentedViewController == nil, current.presentedViewController == nil else {
+                source?.setNavigationInFlight(false)
+                self.switching = false
+                return
+            }
+            guard case .success(let response) = preview, let screen = response.screen else {
+                source?.setNavigationInFlight(false)
+                self.switching = false
+                source?.showFailure(MobileHost.failure(nil))
+                return
+            }
+            let retained = self.allRetainedScreens.map {
+                MobileRetainedRoute(route: $0.route, draftKey: $0.draftKey, uncertain: $0.hasUncertainEditor)
+            }
+            guard MobileRestorationSafety.canOpen(route: screen.route, draftKey: screen.form?.draft?.key, editor: screen.form != nil, retained: retained) else {
+                source?.setNavigationInFlight(false)
+                self.switching = false
+                source?.showFailure(NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: "This draft is already open. Return to that screen to continue editing it."]))
+                return
+            }
+            host.open(tab.route, from: retaining, replacing: false, completion: finishOpen)
         }
     }
 

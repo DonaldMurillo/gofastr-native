@@ -627,7 +627,7 @@ final class MobileHost {
     private(set) var folderImportEnabled = false
     private(set) var mediaPickEnabled = false
     private(set) var supportsDraftNumbers = false
-    private var supportsRetainingOpen = false
+    private(set) var supportsRetainingOpen = false
     private var appEvents = false
     private var acceptsNotificationReplies = false
     private var extensionEventSink: UUID?
@@ -1748,6 +1748,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     let protectionReturnRoute: String?
     var skipRefreshOnAppear = false
     var route: String { screen.route }
+    var instanceID: String? { instance }
     var draftKey: String? { screen.form?.draft?.key }
     var navigationBlocked: Bool { privacyRevoked || !host.active || busy || operationUnconfirmed || host.foreground.isActive || editor?.pending == true || editor?.unknown == true }
     var hasUncertainEditor: Bool { operationUnconfirmed || editor?.pending == true || editor?.unknown == true }
@@ -2096,11 +2097,30 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         syncTabBadges()
     }
 
+    private var owningTabController: MobileTabController? {
+        if let tabController = tabBarController as? MobileTabController {
+            guard tabController.selectedViewController === navigationController,
+                  navigationController?.topViewController === self else { return nil }
+            return tabController
+        }
+        guard presentedViewController == nil,
+              navigationController == nil || (navigationController?.topViewController === self && navigationController?.presentedViewController == nil) else { return nil }
+        var presenter = (navigationController ?? self).presentingViewController
+        while let current = presenter {
+            if let tabController = current as? MobileTabController {
+                return tabController
+            }
+            if let tabController = current.tabBarController as? MobileTabController {
+                return tabController
+            }
+            presenter = current.presentingViewController
+        }
+        return nil
+    }
+
     private func syncTabBadges() {
         guard let tabs = screen.tabs, !tabs.isEmpty, tabMetadataGeneration > 0,
-              let tabController = tabBarController as? MobileTabController,
-              tabController.selectedViewController === navigationController,
-              navigationController?.topViewController === self else { return }
+              let tabController = owningTabController else { return }
         tabController.syncTabs(tabs, generation: tabMetadataGeneration)
     }
 
