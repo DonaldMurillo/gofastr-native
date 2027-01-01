@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"image"
-	"maps"
 	"runtime"
 	"slices"
 	"strings"
@@ -273,16 +272,72 @@ func TestQueuedAccessibilityEditsApplyInOrder(t *testing.T) {
 	r.accDefaultActions().run(accPending{verb: "edittext", key: "log", row: 0, end: -1, text: "x"})
 }
 
+func TestGPUScreensNumberFieldEditSaveAndRestore(t *testing.T) {
+	app := nativeframe.App{Name: "Gallery", ID: "dev.example.gallery", Start: gallerynative.Start, Stop: gallerynative.Stop,
+		Root: gallerynative.Root, Command: gallerynative.Command}
+	inline := func(work func() func()) { work()() }
+	noTimers := func(time.Duration, func()) func() bool { return func() bool { return true } }
+	screens := newScreens(app, t.TempDir(), inline, noTimers, nil, nil)
+	t.Cleanup(func() { _ = screens.controller.Shutdown() })
+	w, err := newGPUWindow(t.Context(), screens.view)
+	mustErr(t, err)
+	w.scene.layout(image.Pt(1100, 760))
+	actions := w.accDefaultActions()
+	const offset, reference = "pane1-field-offset", "pane1-field-reference"
+	open := func() {
+		t.Helper()
+		item, ok := w.scene.find("pane0-rows")
+		mustErrIf(t, !ok, "gallery list is missing")
+		item.node.value.(Table).Select(1)
+		w.refresh()
+	}
+	element := func(key string) accElement {
+		t.Helper()
+		return accFind(t, w.scene.accSnapshot(), key, -1)
+	}
+	open()
+	if el := element(offset); el.Name != "Offset (mm)" || el.Role != accInputRole || el.Value != "" || !el.Enabled {
+		t.Fatalf("numeric edit semantics: %+v", el)
+	}
+	actions.SetText(reference, "0.0")
+	if el := element(reference); el.Name != "Reference (mm)" || el.Value != "0" || el.Enabled || el.Focusable {
+		t.Fatalf("disabled number semantics: %+v", el)
+	}
+	actions.SetText(offset, "-1.")
+	item, _ := w.scene.find(offset)
+	item.node.value.(Field).Submit()
+	w.refresh()
+	if el := element(offset); el.Value != "-1." || el.Help == "" {
+		t.Fatalf("submit changed editable text or omitted the error: %+v", el)
+	}
+	screens.controller.Back()
+	w.refresh()
+	if _, ok := w.accessibleControl(offset); ok {
+		t.Fatal("numeric edit remained active behind the leave dialog")
+	}
+	actions.SetText(offset, "8")
+	actions.Invoke("ask-keep")
+	mustErrIf(t, screens.controller.Depth() != 1, "keeping draft did not leave the form")
+	open()
+	if el := element(offset); el.Value != "-1." {
+		t.Fatalf("reopened numeric draft: %+v", el)
+	}
+	for _, value := range []string{"-1.50", "0", ""} {
+		actions.SetText(offset, value)
+		actions.Invoke("pane1-do-save")
+		state, _ := screens.controller.State(1)
+		if el := element(offset); state.Dirty || state.Values["offset"] != value || el.Value != value || el.Help != "" {
+			t.Fatalf("save of %q: state %+v, element %+v", value, state, el)
+		}
+	}
+}
+
 func TestGPUSecureTextField(t *testing.T) {
 	app := nativeframe.App{Name: "Gallery", ID: "dev.example.gallery", Start: gallerynative.Start, Stop: gallerynative.Stop,
 		Root: gallerynative.Root, Command: gallerynative.Command}
 	inline := func(work func() func()) { work()() }
 	noTimers := func(time.Duration, func()) func() bool { return func() bool { return true } }
 	screens := newScreens(app, t.TempDir(), inline, noTimers, nil, nil)
-	renderer := screensRenderer
-	renderer.Capabilities = maps.Clone(renderer.Capabilities)
-	renderer.Capabilities[nativeui.CapabilitySecureTextField] = nativeui.SupportAvailable
-	screens.controller = nativeframe.NewController(renderer, app, screens, inline)
 	t.Cleanup(func() { _ = screens.controller.Shutdown() })
 	w, err := newGPUWindow(t.Context(), screens.view)
 	mustErr(t, err)
@@ -392,14 +447,14 @@ func TestGPUSecureFieldDoesNotKeepAnEarlierComposer(t *testing.T) {
 	mustErrIf(t, w.text.key != "", "focusing a secure field prepared a composer")
 }
 
-func TestGPUSecureTextCapabilityIsWindowsOnly(t *testing.T) {
-	got := false
+func TestGPUAdvertisesSharedControls(t *testing.T) {
+	var got map[nativeui.Capability]nativeui.Support
 	app := nativeframe.App{Name: "Gallery", ID: "dev.example.gallery", Start: gallerynative.Start, Stop: gallerynative.Stop,
 		Root: gallerynative.Root, Command: func(payload string) (string, error) {
 			var command nativeui.Command
 			mustErr(t, json.Unmarshal([]byte(payload), &command))
 			if command.Hello != nil {
-				got = command.Hello.Capabilities[nativeui.CapabilitySecureTextField] == nativeui.SupportAvailable
+				got = command.Hello.Capabilities
 			}
 			return gallerynative.Command(payload)
 		}}
@@ -408,7 +463,15 @@ func TestGPUSecureTextCapabilityIsWindowsOnly(t *testing.T) {
 	screens := newScreens(app, t.TempDir(), inline, noTimers, nil, nil)
 	t.Cleanup(func() { _ = screens.controller.Shutdown() })
 	screens.view()
-	mustErrIf(t, got != (runtime.GOOS == "windows"), "secure-text-field capability on %s: %t", runtime.GOOS, got)
+	for _, cap := range []nativeui.Capability{
+		nativeui.CapabilityNumberField, nativeui.CapabilityRichText, nativeui.CapabilitySecureTextField,
+		nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityGrid,
+		nativeui.CapabilityTable, nativeui.CapabilityProgress, nativeui.CapabilityListReorder,
+	} {
+		if got[cap] != nativeui.SupportAvailable {
+			t.Errorf("%s on %s: %q", cap, runtime.GOOS, got[cap])
+		}
+	}
 }
 
 type testKeyboard struct {

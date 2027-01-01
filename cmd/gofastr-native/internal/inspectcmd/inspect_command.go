@@ -183,6 +183,7 @@ func InspectProfiles() []InspectProfile {
 			renderer = "gpu"
 		}
 		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
+		setSupport(caps, "available", controls...)
 		if renderer != "appkit" {
 			setSupport(caps, "available", "live")
 		}
@@ -192,7 +193,7 @@ func InspectProfiles() []InspectProfile {
 		profile := InspectProfile{Name: name, Renderer: renderer, Caps: caps}
 		switch {
 		case renderer == "appkit":
-			setSupport(caps, "available", slices.Concat([]string{"files", "pdf-preview", "clipboard", "open-url", "sharing", "print", "secondary-windows"}, controls)...)
+			setSupport(caps, "available", "files", "pdf-preview", "clipboard", "open-url", "sharing", "print", "secondary-windows")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileBookmarkOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
 				string(nativeui.CapabilityClipboard): clipAll,
@@ -201,14 +202,14 @@ func InspectProfiles() []InspectProfile {
 				string(nativeui.CapabilityPrint):     {nativeui.PrintPDFOperation},
 			}
 		case renderer == "gtk":
-			setSupport(caps, "available", slices.Concat([]string{"clipboard", "open-url", "files", "secondary-windows"}, controls)...)
+			setSupport(caps, "available", "clipboard", "open-url", "files", "secondary-windows")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation},
 			}
 		case renderer == "win32" || name == "windows-gpu":
-			setSupport(caps, "available", slices.Concat([]string{"files", "secondary-windows", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "print", "text-to-speech", "network", "media-controls", "ocr"}, controls)...)
+			setSupport(caps, "available", "files", "secondary-windows", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "print", "text-to-speech", "network", "media-controls", "ocr")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityFiles):         {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation, nativeui.FileBookmarkOperation},
 				string(nativeui.CapabilityClipboard):     clipAll,

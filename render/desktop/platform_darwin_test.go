@@ -26,6 +26,7 @@ func axTestScene(t *testing.T, checked bool, selectedRow int) accSnapshot {
 		PushButton("save", Button{Label: "Save", Disabled: true, Press: func() {}}),
 	),
 		TextInput("title", Field{Label: "Title", Value: "draft", Change: func(string) {}}),
+		TextInput("password", Field{Label: "Password", Value: "secret", secure: true, Change: func(string) {}}),
 		TextInput("id", Field{Label: "ID", Value: "n-1", ReadOnly: true}),
 		Checkbox("pin", Toggle{Label: "Pin", Checked: checked, Change: func(bool) {}}),
 		Status("ready"),
@@ -63,6 +64,7 @@ func TestAXRolesLabelsAndValues(t *testing.T) {
 	}{
 		{key: "new", row: -1, role: "AXButton", label: "New note", pressVerb: "invoke"},
 		{key: "title", row: -1, role: "AXTextField", label: "Title", kind: axStringValue, text: "draft", editable: true},
+		{key: "password", row: -1, role: "AXTextField", sub: "AXSecureTextField", label: "Password", kind: axNoValue},
 		{key: "id", row: -1, role: "AXTextField", label: "ID", kind: axStringValue, text: "n-1"},
 		{key: "pin", row: -1, role: "AXCheckBox", label: "Pin", kind: axBoolValue, number: 1, pressVerb: "toggle"},
 		{key: "table", row: -1, role: "AXTable", label: "Name"},
@@ -73,7 +75,7 @@ func TestAXRolesLabelsAndValues(t *testing.T) {
 		if got := axRole(e.Role); got != c.role {
 			t.Errorf("%s/%d role = %s, want %s", c.key, c.row, got, c.role)
 		}
-		if got := axSubrole(e.Role); got != c.sub {
+		if got := axSubrole(e); got != c.sub {
 			t.Errorf("%s/%d subrole = %q, want %q", c.key, c.row, got, c.sub)
 		}
 		if got := axLabel(e); got != c.label {
@@ -100,6 +102,14 @@ func TestAXRolesLabelsAndValues(t *testing.T) {
 				t.Errorf("status: value %d %q label %q", kind, text, axLabel(e))
 			}
 		}
+	}
+}
+
+func TestAXProgressValue(t *testing.T) {
+	e := accElement{Role: accProgressRole, Enabled: true, ReadOnly: true, RangeValue: 3, Max: 8}
+	kind, _, value := axValue(e)
+	if axRole(e.Role) != "AXProgressIndicator" || kind != axNumberValue || value != 3 || axEditable(e) {
+		t.Fatal("expected read-only progress indicator with numeric value")
 	}
 }
 

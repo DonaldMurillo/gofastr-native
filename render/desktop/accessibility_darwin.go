@@ -81,6 +81,8 @@ var (
 	selAXLabel            = objc.RegisterName("accessibilityLabel")
 	selAXTitle            = objc.RegisterName("accessibilityTitle")
 	selAXValue            = objc.RegisterName("accessibilityValue")
+	selAXMinValue         = objc.RegisterName("accessibilityMinValue")
+	selAXMaxValue         = objc.RegisterName("accessibilityMaxValue")
 	selAXSetValue         = objc.RegisterName("setAccessibilityValue:")
 	selAXHelp             = objc.RegisterName("accessibilityHelp")
 	selAXIdentifier       = objc.RegisterName("accessibilityIdentifier")
@@ -198,6 +200,8 @@ func axRole(r accRole) string {
 		return "AXMenu"
 	case accMenuItemRole:
 		return "AXMenuItem"
+	case accProgressRole:
+		return "AXProgressIndicator"
 	case accSliderRole:
 		return "AXSlider"
 	case accImageRole:
@@ -206,8 +210,11 @@ func axRole(r accRole) string {
 	return "AXStaticText" // text and status
 }
 
-func axSubrole(r accRole) string {
-	switch r {
+func axSubrole(e accElement) string {
+	if e.Password {
+		return "AXSecureTextField"
+	}
+	switch e.Role {
 	case accTabItemRole:
 		return "AXTabButton"
 	case accRowRole:
@@ -253,6 +260,8 @@ const (
 // sliders.
 func axValue(e accElement) (axValueKind, string, float64) {
 	switch {
+	case e.Password:
+		return axNoValue, "", 0
 	case axTextRole(e):
 		return axStringValue, e.Name, 0
 	case e.Role == accTextRole, e.Role == accInputRole, e.Role == accAreaRole, e.Role == accComboRole:
@@ -261,6 +270,8 @@ func axValue(e accElement) (axValueKind, string, float64) {
 		return axBoolValue, "", axBool(e.Checked)
 	case e.Role == accTabItemRole:
 		return axBoolValue, "", axBool(e.Selected)
+	case e.Role == accProgressRole:
+		return axNumberValue, "", e.RangeValue
 	case e.Role == accSliderRole:
 		v, err := strconv.ParseFloat(e.Value, 64)
 		if err != nil {
@@ -280,7 +291,7 @@ func axBool(b bool) float64 {
 
 // axEditable reports a text field that accepts a new value.
 func axEditable(e accElement) bool {
-	return (e.Role == accInputRole || e.Role == accAreaRole) && e.Enabled && !e.ReadOnly
+	return (e.Role == accInputRole || e.Role == accAreaRole) && e.Enabled && !e.ReadOnly && !e.Password
 }
 
 // axPressAction is what AXPress does on the element.
@@ -496,7 +507,7 @@ func axNotes(prev, next *accSnapshot) []axNote {
 		}
 		k1, s1, n1 := axValue(*was)
 		k2, s2, n2 := axValue(*e)
-		if k1 != k2 || s1 != s2 || n1 != n2 {
+		if k1 != k2 || s1 != s2 || n1 != n2 || (e.Role == accProgressRole && was.Max != e.Max) {
 			add(axNote{Name: "AXValueChanged", Index: i})
 		}
 		if axLabel(*was) != axLabel(*e) || axTitle(*was) != axTitle(*e) {
@@ -863,6 +874,16 @@ func axRegisterElementClass() (objc.Class, map[axCaps]objc.MethodDef, error) {
 			return axStringOrNil(get(e))
 		}
 	}
+	bound := func(self objc.ID, sel objc.SEL) objc.ID {
+		_, e, ok := axLookup(self)
+		if !ok || (e.Role != accSliderRole && e.Role != accProgressRole) {
+			return 0
+		}
+		if sel == selAXMinValue {
+			return axNumber(e.Min)
+		}
+		return axNumber(e.Max)
+	}
 	flag := func(get func(accElement) bool) func(objc.ID, objc.SEL) bool {
 		return func(self objc.ID, _ objc.SEL) bool {
 			_, e, ok := axLookup(self)
@@ -894,13 +915,13 @@ func axRegisterElementClass() (objc.Class, map[axCaps]objc.MethodDef, error) {
 	isRow := func(e accElement) bool { return e.Role == accRowRole }
 	methods := []objc.MethodDef{
 		{Cmd: selAXRole, Fn: str(func(e accElement) string { return axRole(e.Role) })},
-		{Cmd: selAXSubrole, Fn: str(func(e accElement) string { return axSubrole(e.Role) })},
+		{Cmd: selAXSubrole, Fn: str(axSubrole)},
 		{Cmd: selAXRoleDescription, Fn: func(self objc.ID, _ objc.SEL) objc.ID {
 			_, e, ok := axLookup(self)
 			if !ok {
 				return 0
 			}
-			return axRuntime.roleDesc(axString(axRole(e.Role)), axStringOrNil(axSubrole(e.Role)))
+			return axRuntime.roleDesc(axString(axRole(e.Role)), axStringOrNil(axSubrole(e)))
 		}},
 		{Cmd: selAXLabel, Fn: str(axLabel)},
 		{Cmd: selAXTitle, Fn: str(axTitle)},
@@ -911,6 +932,8 @@ func axRegisterElementClass() (objc.Class, map[axCaps]objc.MethodDef, error) {
 			}
 			return fmt.Sprintf("%s/%d", e.Key, e.Row)
 		})},
+		{Cmd: selAXMinValue, Fn: bound},
+		{Cmd: selAXMaxValue, Fn: bound},
 		{Cmd: selAXValue, Fn: func(self objc.ID, _ objc.SEL) objc.ID {
 			_, e, ok := axLookup(self)
 			if !ok {
