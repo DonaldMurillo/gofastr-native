@@ -53,6 +53,8 @@ const (
 func (r accRole) selectionContainer() bool { return r == accListRole || r == accTabRole }
 func (r accRole) selectionItem() bool      { return r == accRowRole || r == accTabItemRole }
 
+func (r accRole) hasRange() bool { return r == accSliderRole || r == accProgressRole }
+
 // accElement is one accessible element. Bounds are in the window's client
 // area, in logical pixels; the platform adapter converts them to physical
 // screen coordinates when publishing.
@@ -106,6 +108,10 @@ type accKey struct {
 }
 
 func accID(key string, row int) accKey { return accKey{key: key, row: row} }
+
+func (e *accElement) progressMaxChanged(old *accElement) bool {
+	return e.Role == accProgressRole && old.Max != e.Max
+}
 
 func (e accElement) identity() accKey {
 	if e.RowID != "" {
