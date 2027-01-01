@@ -385,9 +385,8 @@ func TestWebLinksSwiftContracts(t *testing.T) {
 		screens[route] = encoded
 	}
 	path := writeJSON(t, t.TempDir(), "web-links.json", map[string]any{
-		"settings": nativeui.ServiceRequest{ID: "settings", AppSettings: &settings.Request{Operation: settings.OpenApp}},
-		"request":  nativeui.ServiceRequest{ID: "web", OpenURL: &links.Open{URL: "https://example.org/help?topic=links"}},
-		"screens":  screens,
+		"request": nativeui.ServiceRequest{ID: "web", OpenURL: &links.Open{URL: "https://example.org/help?topic=links"}},
+		"screens": screens,
 	})
 	runFoundationChecks(t, "web-link-checks", "", webLinkChecks, "web link checks do not compile", "web link handoff or route admission regression", nil, path)
 }
@@ -498,7 +497,10 @@ func TestSystemHandoffSwiftContracts(t *testing.T) {
 	} {
 		add(bad, "")
 	}
-	runFoundationChecks(t, "handoff-checks", "", handoffChecks, "handoff checks do not compile", "composer or dialer handoff regression", nil, writeJSON(t, t.TempDir(), "handoff.json", samples))
+	dir := t.TempDir()
+	request := nativeui.ServiceRequest{ID: "settings", AppSettings: &settings.Request{Operation: settings.OpenApp}}
+	runFoundationChecks(t, "handoff-checks", "", handoffChecks, "handoff checks do not compile", "system handoff regression", nil,
+		writeJSON(t, dir, "handoff.json", samples), writeJSON(t, dir, "settings.json", request))
 }
 
 func TestSystemHandoffWiring(t *testing.T) {
@@ -511,7 +513,7 @@ func TestSystemHandoffWiring(t *testing.T) {
 			"request.ar != nil || request.handoff != nil", "request.handoff?.perform(open: open, completion: settle)",
 		},
 		"GofastrNative.swift": {`operations["app-settings/v1"] = ["open-app"]`, `operations["system-handoff/v1"] = GofastrServiceRunner.handoffOperations`},
-	}, "%s is missing composer and dialer wiring")
+	}, "%s is missing system handoff wiring")
 }
 
 func TestBrowserUI(t *testing.T) {
@@ -1663,40 +1665,12 @@ const webLinkChecks = `
 @main
 enum WebLinkChecks {
     struct Fixture: Decodable {
-        let settings: MobileServiceRequest
         let request: MobileServiceRequest
         let screens: [String: String]
     }
     static func main() throws {
         let decoder = JSONDecoder()
         let fixture = try decoder.decode(Fixture.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
-        try fixture.settings.validate()
-        let settings = fixture.settings.appSettings!
-        var invalid = fixture.settings
-        invalid.openURL = fixture.request.openURL
-        precondition((try? invalid.validate()) == nil)
-        invalid = fixture.settings
-        invalid.appSettings = MobileAppSettingsRequest(operation: "status")
-        precondition((try? invalid.validate()) == nil)
-        settings.perform(canPresent: false, open: { _ in preconditionFailure("background handoff") }) {
-            precondition($0.status == "cancelled" && $0.wire["appSettings"] == nil)
-        }
-        for accepted in [false, true] {
-            var callback: ((Bool) -> Void)?
-            var responses: [MobileServiceResult] = []
-            settings.perform(canPresent: true, open: { callback = $0 }) { responses.append($0) }
-            precondition(responses.isEmpty)
-            callback!(accepted)
-            precondition(responses.count == 1)
-            let result = responses[0]
-            precondition(result.status == (accepted ? "completed" : "failed"))
-            let payload = result.wire["appSettings"] as? [String: Bool]
-            precondition(accepted ? payload == ["handedOff": true] : payload == nil)
-            precondition(result.wire["permission"] == nil)
-        }
-        var legacy = MobileHelloNegotiation(capabilities: ["app-settings/v1": "available"], operations: ["app-settings/v1": ["open-app"]])
-        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
-        precondition(legacy.capabilities["app-settings/v1"] == nil && legacy.operations.isEmpty)
         try fixture.request.validate()
         for accepted in [false, true] {
             var finishOpen: ((Bool) -> Void)?
@@ -1878,6 +1852,34 @@ enum HandoffChecks {
                 precondition(results == [accepted ? "completed" : "unsupported"])
             }
         }
+        let request = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        try request.validate()
+        let settings = request.appSettings!
+        var invalid = request
+        invalid.handoff = samples[0].request.handoff
+        precondition((try? invalid.validate()) == nil)
+        invalid = request
+        invalid.appSettings = MobileAppSettingsRequest(operation: "status")
+        precondition((try? invalid.validate()) == nil)
+        var cancelled: [MobileServiceResult] = []
+        settings.perform(canPresent: false, open: { _ in preconditionFailure("background handoff") }) { cancelled.append($0) }
+        precondition(cancelled.count == 1 && cancelled[0].status == "cancelled" && cancelled[0].wire["appSettings"] == nil)
+        for accepted in [false, true] {
+            var callback: ((Bool) -> Void)?
+            var responses: [MobileServiceResult] = []
+            settings.perform(canPresent: true, open: { callback = $0 }) { responses.append($0) }
+            precondition(responses.isEmpty)
+            callback!(accepted)
+            precondition(responses.count == 1)
+            let result = responses[0]
+            precondition(result.status == (accepted ? "completed" : "failed"))
+            let payload = result.wire["appSettings"] as? [String: Bool]
+            precondition(accepted ? payload == ["handedOff": true] : payload == nil)
+            precondition(result.wire["permission"] == nil)
+        }
+        var legacy = MobileHelloNegotiation(capabilities: ["app-settings/v1": "available"], operations: ["app-settings/v1": ["open-app"]])
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["app-settings/v1"] == nil && legacy.operations.isEmpty)
         let commit = Data(#"{"id":"one","commit":true,"handoff":{"operation":"dial","number":"911"}}"#.utf8)
         do {
             try JSONDecoder().decode(MobileServiceRequest.self, from: commit).validate()
