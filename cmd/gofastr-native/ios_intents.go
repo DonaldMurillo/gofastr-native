@@ -15,28 +15,73 @@ import (
 )
 
 const (
-	intentSource  = "GofastrAppIntents.swift"
-	controlSource = "GofastrControlWidgets.swift"
+	intentSource        = "GofastrAppIntents.swift"
+	controlSource       = "GofastrControlWidgets.swift"
+	intentProtocolsJSON = `["AppIntent","AppShortcutProviding","AppShortcutsProvider","AppEnum","AppEntity","EntityQuery","WidgetConfigurationIntent","SetValueIntent"]`
 )
 
-func generateIOSAppIntents(r *runner, pkg, directory string) (string, error) {
-	data, err := r.outputBytes("read App Shortcuts from "+pkg, nil, "go", "run", projectfs.ReadOnlyModuleFlag(r.ctx, r.dir), pkg)
+func loadIOSAppIntents(r *runner, a *app) (appintents.Manifest, error) {
+	if a.IOSAppIntents == "" || r.dryRun {
+		return appintents.Manifest{}, nil
+	}
+	if len(a.iosIntentManifest) == 0 {
+		data, err := r.outputBytes("read App Shortcuts from "+a.IOSAppIntents, nil, "go", "run", projectfs.ReadOnlyModuleFlag(r.ctx, r.dir), a.IOSAppIntents)
+		if err != nil {
+			return appintents.Manifest{}, err
+		}
+		a.iosIntentManifest = data
+	}
+	manifest, err := appintents.Parse(a.iosIntentManifest)
 	if err != nil {
-		return "", err
+		return appintents.Manifest{}, fmt.Errorf("--ios-app-intents %s: %w", a.IOSAppIntents, err)
+	}
+	a.IOSControls = len(manifest.Controls) > 0
+	a.iosNoShortcuts = len(manifest.Shortcuts) == 0
+	a.iosControlsOnly = len(manifest.Shortcuts) == 0 && len(manifest.Enums) == 0 && len(manifest.Entities) == 0
+	for _, c := range manifest.Controls {
+		if c.Kind == appintents.ControlButton && a.URLScheme == "" {
+			return appintents.Manifest{}, fmt.Errorf("--ios-app-intents %s: button control %q requires --url-scheme for navigation", a.IOSAppIntents, c.ID)
+		}
+	}
+	return manifest, nil
+}
+
+func generateIOSAppIntents(r *runner, pkg, directory string) (string, error) {
+	return generateIOSAppIntentsForApp(r, app{IOSAppIntents: pkg}, directory)
+}
+
+func generateIOSAppIntentsForApp(r *runner, a app, directory string) (string, error) {
+	data := a.iosIntentManifest
+	if len(data) == 0 {
+		var err error
+		data, err = r.outputBytes("read App Shortcuts from "+a.IOSAppIntents, nil, "go", "run", projectfs.ReadOnlyModuleFlag(r.ctx, r.dir), a.IOSAppIntents)
+		if err != nil {
+			return "", err
+		}
 	}
 	path := filepath.Join(directory, "renderer", intentSource)
 	controlsPath := filepath.Join(directory, controlSource)
-	err = r.do("generate iOS App Intents and Siri phrases", func() error {
-		source, err := renderIOSAppIntents(data)
+	emitMain := true
+	err := r.do("generate iOS App Intents and Siri phrases", func() error {
+		manifest, err := appintents.Parse(data)
 		if err != nil {
-			return fmt.Errorf("--ios-app-intents %s: %w", pkg, err)
+			return fmt.Errorf("--ios-app-intents %s: %w", a.IOSAppIntents, err)
 		}
-		if err := writeSource(path, source); err != nil {
-			return err
+		emitMain = len(manifest.Shortcuts) > 0 || len(manifest.Enums) > 0 || len(manifest.Entities) > 0
+		if emitMain {
+			source, err := renderIOSAppIntents(data)
+			if err != nil {
+				return fmt.Errorf("--ios-app-intents %s: %w", a.IOSAppIntents, err)
+			}
+			if err := writeSource(path, source); err != nil {
+				return err
+			}
+		} else {
+			_ = os.Remove(path)
 		}
 		ctrlSource, hasControls, err := renderIOSControlWidgets(data)
 		if err != nil {
-			return fmt.Errorf("--ios-app-intents %s: %w", pkg, err)
+			return fmt.Errorf("--ios-app-intents %s: %w", a.IOSAppIntents, err)
 		}
 		if hasControls {
 			if err := writeSource(controlsPath, ctrlSource); err != nil {
@@ -45,9 +90,12 @@ func generateIOSAppIntents(r *runner, pkg, directory string) (string, error) {
 		} else {
 			_ = os.Remove(controlsPath)
 		}
-		return writeSource(filepath.Join(directory, "IntentProtocols.json"), []byte(`["AppIntent","AppShortcutProviding","AppShortcutsProvider","AppEnum","AppEntity","EntityQuery","WidgetConfigurationIntent","SetValueIntent"]`))
+		return writeSource(filepath.Join(directory, "IntentProtocols.json"), []byte(intentProtocolsJSON))
 	})
-	return path, err
+	if err != nil || !emitMain {
+		return "", err
+	}
+	return path, nil
 }
 
 // Escape before introducing the one interpolation understood by AppShortcutPhrase.
@@ -188,9 +236,23 @@ func renderIOSControlWidgets(data []byte) ([]byte, bool, error) {
 	if len(manifest.Controls) == 0 {
 		return nil, false, nil
 	}
+	intentsByID := make(map[string]appintents.Intent, len(manifest.Shortcuts))
+	for _, s := range manifest.Shortcuts {
+		intentsByID[s.ID] = s
+	}
 	t, err := template.New("ControlWidgets.swift.tmpl").Funcs(template.FuncMap{
 		"swift": swiftString,
 		"id":    intentID.Replace,
+		"controlRoute": func(c appintents.Control) (string, error) {
+			if c.TargetRoute != "" {
+				return c.TargetRoute, nil
+			}
+			intent, ok := intentsByID[c.IntentID]
+			if !ok {
+				return "", fmt.Errorf("control %q references unknown intent %q", c.ID, c.IntentID)
+			}
+			return intent.Route(nil)
+		},
 	}).ParseFS(templates, "templates/ios/ControlWidgets.swift.tmpl")
 	if err != nil {
 		return nil, false, err
@@ -205,12 +267,32 @@ func renderIOSControlWidgets(data []byte) ([]byte, bool, error) {
 // swiftc runs outside Xcode's build system. Emit one module-wide constants
 // file so the metadata processor can discover the compiled intents.
 func intentCompilerFlags(work string) []string {
+	return intentTargetCompilerFlags(work, "GofastrHost")
+}
+
+func intentTargetCompilerFlags(work, moduleName string) []string {
 	return []string{"-framework", "AppIntents", "-whole-module-optimization",
-		"-emit-const-values-path", filepath.Join(work, "GofastrHost.swiftconstvalues"),
+		"-emit-const-values-path", filepath.Join(work, moduleName+".swiftconstvalues"),
 		"-Xfrontend", "-const-gather-protocols-file", "-Xfrontend", filepath.Join(work, "IntentProtocols.json")}
 }
 
 func extractIntentMetadata(r *runner, a app, work, bundle, sdk string, t iosTarget) error {
+	prefix := "GofastrIntent_"
+	if a.iosNoShortcuts {
+		prefix = ""
+	}
+	return extractTargetIntentMetadata(r, a, work, bundle, "GofastrHost", a.ID, a.Exe,
+		[]string{filepath.Join(work, "renderer", intentSource)},
+		filepath.Join(work, "GofastrHost.swiftconstvalues"), sdk, t, prefix, false)
+}
+
+func extractWidgetIntentMetadata(r *runner, a app, work, bundle, bundleID, exeName string, sourceFiles []string, sdk string, t iosTarget, hasControls bool) error {
+	return extractTargetIntentMetadata(r, a, work, bundle, "GofastrWidgetExtension", bundleID, exeName,
+		sourceFiles, filepath.Join(work, "GofastrWidgetExtension.swiftconstvalues"),
+		sdk, t, "GofastrSelectWidgetKindIntent", hasControls)
+}
+
+func extractTargetIntentMetadata(r *runner, a app, work, bundle, moduleName, bundleID, exeName string, sourceFiles []string, constPath, sdk string, t iosTarget, verifyPrefix string, requireControl bool) error {
 	build := a.IOSBuildMetadata.XcodeBuild
 	if build == "" {
 		version, err := r.output("read Xcode version for App Intents", "Xcode 16.1\nBuild version 16B000", "xcodebuild", "-version")
@@ -229,41 +311,68 @@ func extractIntentMetadata(r *runner, a app, work, bundle, sdk string, t iosTarg
 	sources := filepath.Join(work, "IntentSources.list")
 	constants := filepath.Join(work, "IntentConstants.list")
 	if err := r.do("prepare App Intents metadata inputs", func() error {
-		if err := writeSource(sources, []byte(filepath.Join(work, "renderer", intentSource)+"\n")); err != nil {
+		var list strings.Builder
+		for _, s := range sourceFiles {
+			list.WriteString(s)
+			list.WriteByte('\n')
+		}
+		if err := writeSource(sources, []byte(list.String())); err != nil {
 			return err
 		}
-		return writeSource(constants, []byte(filepath.Join(work, "GofastrHost.swiftconstvalues")+"\n"))
+		return writeSource(constants, []byte(constPath+"\n"))
 	}); err != nil {
 		return err
 	}
 	if err := r.run("extract App Intents metadata", "xcrun", "appintentsmetadataprocessor",
-		"--toolchain-dir", toolchain, "--module-name", "GofastrHost", "--sdk-root", sdk,
+		"--toolchain-dir", toolchain, "--module-name", moduleName, "--sdk-root", sdk,
 		"--xcode-version", build, "--platform-family", "iOS", "--deployment-target", a.MinOS,
-		"--bundle-identifier", a.ID, "--target-triple", t.triple, "--output", bundle,
-		"--binary-file", filepath.Join(bundle, a.Exe), "--source-file-list", sources,
+		"--bundle-identifier", bundleID, "--target-triple", t.triple, "--output", bundle,
+		"--binary-file", filepath.Join(bundle, exeName), "--source-file-list", sources,
 		"--swift-const-vals-list", constants, "--compile-time-extraction", "--validate-assistant-intents"); err != nil {
 		return err
 	}
 	return r.do("verify App Intents metadata before signing", func() error {
-		return verifyIntentMetadata(bundle)
+		return verifyTargetIntentMetadata(bundle, verifyPrefix, requireControl)
 	})
 }
 
 func verifyIntentMetadata(bundle string) error {
+	return verifyTargetIntentMetadata(bundle, "GofastrIntent_", false)
+}
+
+func verifyTargetIntentMetadata(bundle, requiredPrefix string, requireControl bool) error {
 	data, err := os.ReadFile(filepath.Join(bundle, "Metadata.appintents", "extract.actionsdata"))
 	if err != nil {
 		return err
 	}
 	var metadata struct {
-		Actions map[string]json.RawMessage
+		Actions  map[string]json.RawMessage
+		Entities map[string]json.RawMessage
+		Enums    []json.RawMessage
 	}
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return fmt.Errorf("invalid App Intents metadata: %w", err)
 	}
-	for name := range metadata.Actions {
-		if strings.Contains(name, "GofastrIntent_") {
+	if requiredPrefix == "" {
+		if len(metadata.Actions) > 0 || len(metadata.Entities) > 0 || len(metadata.Enums) > 0 {
 			return nil
 		}
+		return errors.New("Xcode did not extract any declared App Intents metadata")
 	}
-	return errors.New("Xcode did not extract any declared App Intents")
+	foundRequired, foundControl := false, !requireControl
+	for name := range metadata.Actions {
+		if strings.Contains(name, requiredPrefix) {
+			foundRequired = true
+		}
+		if strings.Contains(name, "GofastrControl") {
+			foundControl = true
+		}
+	}
+	if !foundRequired {
+		return errors.New("Xcode did not extract any declared App Intents")
+	}
+	if !foundControl {
+		return errors.New("Xcode did not extract any declared ControlWidget intents")
+	}
+	return nil
 }

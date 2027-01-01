@@ -72,6 +72,23 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 		return "", err
 	}
 	s := o.ios
+	if a.IOSAppIntents != "" {
+		if r.dryRun {
+			if !a.hasIOSWidgetExtension() && s.widgetProfile != "" {
+				a.IOSControls = true
+			}
+		} else {
+			if _, err := loadIOSAppIntents(r, &a); err != nil {
+				return "", err
+			}
+			if a.IOSControls && s.widgetProfile == "" {
+				return "", fmt.Errorf("--ios-app-intents declares controls for %s.Widget and requires --widget-provisioning-profile", a.ID)
+			}
+			if !a.hasIOSWidgetExtension() && s.widgetProfile != "" {
+				return "", errors.New("--widget-provisioning-profile requires --widgets, --live-activities, or --ios-app-intents with controls")
+			}
+		}
+	}
 	signer := &deviceSigner{identity: s.identity, keychain: s.keychain, work: filepath.Join(out, "work"), bundles: map[string]*deviceBundle{}}
 	add := func(label, id, profile string, keychain bool) {
 		signer.bundles[id] = &deviceBundle{label: label, id: id, profilePath: profile, keychain: keychain}

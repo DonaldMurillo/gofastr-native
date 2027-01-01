@@ -4271,6 +4271,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.attachmentList?.update(model.attachments ?? [])
             self.screen.components = model.components
             self.componentViews?.reconcile(model.components ?? [])
+            self.screen.liveActivity = model.liveActivity
+            self.syncLiveActivity()
             self.syncComposer(model.composer)
             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
         }
@@ -5002,6 +5004,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.syncComposer(model.composer)
             self.screen.components = model.components
             self.componentViews?.reconcile(model.components ?? [])
+            self.screen.liveActivity = model.liveActivity
             self.applyChrome()
             if shouldAutoScroll {
                 self.scrollContentToBottom(animated: true)
@@ -5072,6 +5075,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.componentViews?.reconcile(model.components ?? [])
             self.screen.filePreview = model.filePreview
             self.updateFilePreview(model.filePreview)
+            self.screen.liveActivity = model.liveActivity
+            self.syncLiveActivity()
             self.pdfPreview?.resume()
             self.sizeListHeader()
         }

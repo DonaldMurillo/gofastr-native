@@ -52,6 +52,11 @@ func buildIOSFor(r *runner, a app, out string, t iosTarget, signer iosSigner, re
 		if a.Extensions, err = discoverExtensions(r, a.PkgPath); err != nil {
 			return "", err
 		}
+		if a.IOSAppIntents != "" && !r.dryRun {
+			if _, err := loadIOSAppIntents(r, &a); err != nil {
+				return "", err
+			}
+		}
 	}
 	return assembleIOSBundle(r, a, out, t, signer, release, traceFlags)
 }
@@ -107,7 +112,7 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		"-framework", "Contacts", "-framework", "ContactsUI", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-Xlinker", "-weak_framework", "-Xlinker", "ActivityKit", "-Xlinker", "-weak_framework", "-Xlinker", "CoreSpotlight", "-lresolv",
 		"-o", filepath.Join(appDir, a.Exe)}
 	args = append(append(args, iosFrameworkArgs(a.Extensions)...), sources...)
-	if a.IOSAppIntents != "" {
+	if a.IOSAppIntents != "" && !a.iosControlsOnly {
 		args = append(args, intentCompilerFlags(iosWork)...)
 	}
 	// The simulator reads entitlements from this section. They stay out of the
@@ -153,7 +158,7 @@ func addIOSResources(r *runner, a app, work, appDir, sdk string, t iosTarget) er
 	if err := addIOSPrivacyManifest(r, a, appDir); err != nil {
 		return err
 	}
-	if a.IOSAppIntents != "" {
+	if a.IOSAppIntents != "" && !a.iosControlsOnly {
 		return extractIntentMetadata(r, a, iosWork, appDir, sdk, t)
 	}
 	return nil
@@ -224,11 +229,13 @@ func prepareIOSHost(r *runner, a app, directory string) ([]string, error) {
 	}
 	sources = slices.Concat(sources, rendererSources, extensionSources)
 	if a.IOSAppIntents != "" {
-		path, err := generateIOSAppIntents(r, a.IOSAppIntents, directory)
+		path, err := generateIOSAppIntentsForApp(r, a, directory)
 		if err != nil {
 			return nil, err
 		}
-		sources = append(sources, path)
+		if path != "" {
+			sources = append(sources, path)
+		}
 	}
 	if a.Renderer != "native" {
 		hostSources, err := copyIOSLibrary(r, hostios.Sources, filepath.Join(directory, "host"), "WebView service adapter")

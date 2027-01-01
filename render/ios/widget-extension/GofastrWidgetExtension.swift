@@ -1,6 +1,9 @@
 import Foundation
 import SwiftUI
 import WidgetKit
+#if canImport(UIKit)
+import UIKit
+#endif
 #if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
 import ActivityKit
 #endif
@@ -267,7 +270,7 @@ struct GofastrSummaryWidget: Widget {
 }
 
 #if canImport(AppIntents)
-@available(iOSApplicationExtension 17.0, *)
+@available(iOS 17.0, iOSApplicationExtension 17.0, *)
 struct GofastrWidgetSlotEntity: AppEntity {
     static var typeDisplayRepresentation: TypeDisplayRepresentation = "Widget Feed"
     static var defaultQuery = GofastrWidgetSlotQuery()
@@ -280,7 +283,7 @@ struct GofastrWidgetSlotEntity: AppEntity {
     }
 }
 
-@available(iOSApplicationExtension 17.0, *)
+@available(iOS 17.0, iOSApplicationExtension 17.0, *)
 struct GofastrWidgetSlotQuery: EntityQuery {
     func entities(for identifiers: [String]) async throws -> [GofastrWidgetSlotEntity] {
         let all = availableSlots()
@@ -307,7 +310,7 @@ struct GofastrWidgetSlotQuery: EntityQuery {
     }
 }
 
-@available(iOSApplicationExtension 17.0, *)
+@available(iOS 17.0, iOSApplicationExtension 17.0, *)
 struct GofastrSelectWidgetKindIntent: WidgetConfigurationIntent {
     static var title: LocalizedStringResource = "Select Widget"
     static var description = IntentDescription("Choose which published feed this widget displays.")
@@ -316,7 +319,7 @@ struct GofastrSelectWidgetKindIntent: WidgetConfigurationIntent {
     var slot: GofastrWidgetSlotEntity?
 }
 
-@available(iOSApplicationExtension 17.0, *)
+@available(iOS 17.0, iOSApplicationExtension 17.0, *)
 private struct GofastrConfigurableWidgetProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> GofastrWidgetEntry {
         GofastrWidgetEntry(date: Date(), snapshot: MobileWidgetSnapshot(title: "App feed", text: "Edit widget to pick a published feed.", route: "/", items: nil))
@@ -332,7 +335,7 @@ private struct GofastrConfigurableWidgetProvider: AppIntentTimelineProvider {
     }
 }
 
-@available(iOSApplicationExtension 17.0, *)
+@available(iOS 17.0, iOSApplicationExtension 17.0, *)
 struct GofastrConfigurableWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: GofastrWidgetConfiguration.configurableKind, intent: GofastrSelectWidgetKindIntent.self, provider: GofastrConfigurableWidgetProvider()) { entry in
@@ -388,25 +391,44 @@ private struct GofastrLiveLeadingBadge: View {
     let state: GofastrLiveActivityAttributes.ContentState
     let size: CGFloat
 
+    private static let bundledIcon: Image? = {
+        #if canImport(UIKit)
+        guard let url = Bundle.main.url(forResource: "LiveActivityBadge", withExtension: "png"),
+              let ui = UIImage(contentsOfFile: url.path) else { return nil }
+        return Image(uiImage: ui)
+        #else
+        return nil
+        #endif
+    }()
+
     var body: some View {
-        let bgHex = state.leadingTintHex.isEmpty ? "#FFFFFF" : state.leadingTintHex
-        let bg = GofastrLiveColor.color(bgHex, fallback: .white)
-        let fg: Color = GofastrLiveColor.isLight(bgHex) ? Color(red: 0.07, green: 0.07, blue: 0.09) : .white
-        ZStack {
-            Circle().fill(bg)
-            if !state.leadingText.isEmpty {
-                Text(state.leadingText)
-                    .font(.system(size: size * 0.52, weight: .bold, design: .rounded))
-                    .foregroundColor(fg)
-                    .minimumScaleFactor(0.6)
-                    .lineLimit(1)
-            } else {
-                Image(systemName: MobileLiveActivity.symbolName(for: state.leadingIcon, fallback: "chart.bar.fill"))
-                    .font(.system(size: size * 0.52, weight: .bold))
-                    .foregroundColor(fg)
+        let wantsAppIcon = state.leadingIcon.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "app"
+        if wantsAppIcon, let icon = Self.bundledIcon {
+            icon
+                .resizable()
+                .scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+        } else {
+            let bgHex = state.leadingTintHex.isEmpty ? "#FFFFFF" : state.leadingTintHex
+            let bg = GofastrLiveColor.color(bgHex, fallback: .white)
+            let fg: Color = GofastrLiveColor.isLight(bgHex) ? Color(red: 0.07, green: 0.07, blue: 0.09) : .white
+            ZStack {
+                Circle().fill(bg)
+                if !state.leadingText.isEmpty {
+                    Text(state.leadingText)
+                        .font(.system(size: size * 0.52, weight: .bold, design: .rounded))
+                        .foregroundColor(fg)
+                        .minimumScaleFactor(0.6)
+                        .lineLimit(1)
+                } else {
+                    Image(systemName: MobileLiveActivity.symbolName(for: state.leadingIcon, fallback: "app.fill"))
+                        .font(.system(size: size * 0.52, weight: .bold))
+                        .foregroundColor(fg)
+                }
             }
+            .frame(width: size, height: size)
         }
-        .frame(width: size, height: size)
     }
 }
 
@@ -584,8 +606,8 @@ struct GofastrWidgetBundle: WidgetBundle {
         }
         #endif
         #if GOFASTR_HAS_CONTROLS
-        if #available(iOSApplicationExtension 18.0, *) {
-            GofastrGeneratedControlsBundle()
+        if #available(iOS 18.0, iOSApplicationExtension 18.0, *) {
+            GofastrGeneratedControlsBundle().body
         }
         #endif
     }

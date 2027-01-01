@@ -363,9 +363,12 @@ func TestIOSAppIntentSource(t *testing.T) {
 				{ID: "count", Title: "Count", Type: appintents.ParamInt, Optional: true},
 				{ID: "item", Title: "Item", Type: appintents.ParamEntity, EntityID: "task", Optional: true},
 			},
+		}, {
+			ID: "open-inbox", Title: "Open Inbox", Phrases: []string{"Open inbox in {app}"}, TargetRoute: "/inbox",
 		}},
 		Controls: []appintents.Control{
 			{ID: "open-btn", Kind: appintents.ControlButton, Title: "New", SystemImage: "plus", TargetRoute: "/tasks/new"},
+			{ID: "inbox-btn", Kind: appintents.ControlButton, Title: "Inbox", SystemImage: "tray", IntentID: "open-inbox"},
 			{ID: "focus-toggle", Kind: appintents.ControlToggle, Title: "Focus", ValueLabel: "Focusing", SystemImage: "moon", StateKey: "focus_mode"},
 		},
 	}
@@ -383,9 +386,14 @@ func TestIOSAppIntentSource(t *testing.T) {
 		t.Fatalf("renderIOSControlWidgets failed: has=%v err=%v", hasControls, err)
 	}
 	assertContainsAll(t, "ControlWidgets", string(cSwift),
+		"@available(iOS 18.0, iOSApplicationExtension 18.0, *)",
 		"struct GofastrControl_open_hbtn: ControlWidget", "ControlWidgetButton(",
+		`GofastrWidgetConfiguration.destination(route: "/tasks/new")`,
+		`GofastrWidgetConfiguration.destination(route: "/inbox")`,
+		"OpenURLIntent(url)",
 		"struct GofastrControl_focus_htoggle: ControlWidget", "ControlWidgetToggle(",
 		"SetValueIntent", "GofastrGeneratedControlsBundle")
+	assertNotContainsAny(t, "ControlWidgets self-open", string(cSwift), "opensIntent: self")
 	resolvedRaw := mustVal(iosintentbind.Resolve(string(mustVal(json.Marshal(manifest.Shortcuts[0]))(t)), `{"title":"Ship","flag":"true","count":"3","item":"t1"}`, "Starter"))(t)
 	assertContainsAll(t, "iosintentbind.Resolve", resolvedRaw, `"mode":"background"`, `"action":"create"`, `"dialog":"Added Ship in Starter."`)
 }
@@ -742,6 +750,13 @@ func TestIOSDeviceDryRunPlan(t *testing.T) {
 		"--provisioning-profile", wildcardPath, "--live-activities", "--url-scheme", "notes-live", "--widget-provisioning-profile", wildcardPath}
 	liveOut, _ := assertCLI(t, 0, "", liveArgs...)
 	checkIOSSigningPlan(t, planText(liveOut), 2, false)
+
+	controlsArgs := []string{"build", "--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run", "--id", id, "--out", t.TempDir(), "--team-id", testTeam, "--sign-identity", wildcard.sha1(),
+		"--provisioning-profile", wildcardPath, "--url-scheme", "notes-ctrl", "--ios-app-intents", "./missing-controls", "--widget-provisioning-profile", wildcardPath}
+	controlsOut, _ := assertCLI(t, 0, "", controlsArgs...)
+	controlsPlan := planText(controlsOut)
+	checkIOSSigningPlan(t, controlsPlan, 2, false)
+	assertContainsAll(t, "controls-only device plan", controlsPlan, "-DGOFASTR_HAS_CONTROLS", "GofastrControlWidgets.swift", "sign the Widget extension with the owner identity")
 }
 
 func TestIOSUniversalLinkProfileGrants(t *testing.T) {

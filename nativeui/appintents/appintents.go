@@ -297,6 +297,9 @@ func validateControls(list []Control, intents map[string]Intent) error {
 			if !ok {
 				return fmt.Errorf("appintents: control %q references unknown intent %q", c.ID, c.IntentID)
 			}
+			if c.Kind == ControlButton && intent.effectiveMode() == ModeBackground {
+				return fmt.Errorf("appintents: button control %q cannot target background intent %q", c.ID, c.IntentID)
+			}
 			for _, p := range intent.Parameters {
 				if !p.Optional {
 					return fmt.Errorf("appintents: control %q cannot target intent %q with required parameter %q", c.ID, c.IntentID, p.ID)

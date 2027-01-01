@@ -4,15 +4,21 @@ import Foundation
 import SwiftUI
 import WidgetKit
 
-@available(iOSApplicationExtension 18.0, *)
+@available(iOS 18.0, iOSApplicationExtension 18.0, *)
 private enum GofastrControlStateStore {
     static let filename = "gofastr-control-state-v1.json"
 
-    private static var fileURL: URL? {
+    private static var storageDir: URL? {
         let group = GofastrWidgetConfiguration.group
-        guard !group.isEmpty,
-              let dir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
-        return dir.appendingPathComponent(filename, isDirectory: false)
+        if !group.isEmpty,
+           let dir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) {
+            return dir
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    }
+
+    private static var fileURL: URL? {
+        storageDir?.appendingPathComponent(filename, isDirectory: false)
     }
 
     static func bool(for key: String) -> Bool {
@@ -23,7 +29,8 @@ private enum GofastrControlStateStore {
     }
 
     static func set(_ value: Bool, for key: String) {
-        guard let url = fileURL else { return }
+        guard let dir = storageDir, let url = fileURL else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var map: [String: Bool] = [:]
         if let data = try? Data(contentsOf: url), data.count <= 8_192,
            let decoded = try? JSONDecoder().decode([String: Bool].self, from: data) {
@@ -36,7 +43,7 @@ private enum GofastrControlStateStore {
     }
 }
 {{range .Controls}}{{if eq .Kind "toggle"}}
-@available(iOSApplicationExtension 18.0, *)
+@available(iOS 18.0, iOSApplicationExtension 18.0, *)
 struct GofastrControlToggleIntent_{{id .ID}}: SetValueIntent {
     static var title: LocalizedStringResource = {{swift .Title}}
     static var openAppWhenRun: Bool = false
@@ -51,7 +58,7 @@ struct GofastrControlToggleIntent_{{id .ID}}: SetValueIntent {
     }
 }
 
-@available(iOSApplicationExtension 18.0, *)
+@available(iOS 18.0, iOSApplicationExtension 18.0, *)
 struct GofastrControl_{{id .ID}}: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "dev.gofastr.control." + {{swift .ID}}) {
@@ -68,17 +75,20 @@ struct GofastrControl_{{id .ID}}: ControlWidget {
 {{end}}    }
 }
 {{else}}
-@available(iOSApplicationExtension 18.0, *)
+@available(iOS 18.0, iOSApplicationExtension 18.0, *)
 struct GofastrControlOpenIntent_{{id .ID}}: AppIntent {
     static var title: LocalizedStringResource = {{swift .Title}}
     static var openAppWhenRun: Bool = true
 
     func perform() async throws -> some IntentResult & OpensIntent {
-        return .result(opensIntent: self)
+        guard let url = GofastrWidgetConfiguration.destination(route: {{swift (controlRoute .)}}) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return .result(opensIntent: OpenURLIntent(url))
     }
 }
 
-@available(iOSApplicationExtension 18.0, *)
+@available(iOS 18.0, iOSApplicationExtension 18.0, *)
 struct GofastrControl_{{id .ID}}: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "dev.gofastr.control." + {{swift .ID}}) {
@@ -91,7 +101,7 @@ struct GofastrControl_{{id .ID}}: ControlWidget {
 {{end}}    }
 }
 {{end}}{{end}}
-@available(iOSApplicationExtension 18.0, *)
+@available(iOS 18.0, iOSApplicationExtension 18.0, *)
 struct GofastrGeneratedControlsBundle: WidgetBundle {
     @WidgetBundleBuilder
     var body: some Widget {

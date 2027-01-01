@@ -134,7 +134,11 @@ public final class QuickActions {
         if (manager == null) throw new IllegalStateException("ShortcutManager unavailable");
         Intent launch = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
         if (launch == null || launch.getComponent() == null) throw new IllegalStateException("Launcher component unavailable");
-        SharedPreferences.Editor editor = store(app).edit();
+        SharedPreferences prefs = store(app);
+        String previousItems = prefs.getString(ITEMS_KEY, null);
+        String[] previousTokens = new String[MAX_ITEMS];
+        for (int i = 0; i < MAX_ITEMS; i++) previousTokens[i] = prefs.getString(TOKEN_PREFIX + i, null);
+        SharedPreferences.Editor editor = prefs.edit();
         editor.putString(ITEMS_KEY, items.toString());
         List<ShortcutInfo> shortcuts = new ArrayList<>(items.length());
         for (int i = 0; i < MAX_ITEMS; i++) {
@@ -157,7 +161,35 @@ public final class QuickActions {
             }
         }
         if (!editor.commit()) throw new IllegalStateException("Quick actions could not be stored");
-        if (!manager.setDynamicShortcuts(shortcuts)) throw new IllegalStateException("ShortcutManager refused dynamic shortcuts");
+        boolean published;
+        try {
+            published = manager.setDynamicShortcuts(shortcuts);
+        } catch (RuntimeException failure) {
+            restorePreferences(prefs, previousItems, previousTokens);
+            throw failure;
+        }
+        if (!published) {
+            restorePreferences(prefs, previousItems, previousTokens);
+            throw new IllegalStateException("ShortcutManager refused dynamic shortcuts");
+        }
+    }
+
+    private static void restorePreferences(SharedPreferences prefs, String previousItems, String[] previousTokens) {
+        SharedPreferences.Editor restore = prefs.edit();
+        if (previousItems == null) {
+            restore.remove(ITEMS_KEY);
+        } else {
+            restore.putString(ITEMS_KEY, previousItems);
+        }
+        for (int i = 0; i < MAX_ITEMS; i++) {
+            String key = TOKEN_PREFIX + i;
+            if (previousTokens[i] == null) {
+                restore.remove(key);
+            } else {
+                restore.putString(key, previousTokens[i]);
+            }
+        }
+        restore.commit();
     }
 
     private static void applyClear(Context app) {

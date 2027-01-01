@@ -588,6 +588,14 @@ func TestWidgetSwiftContract(t *testing.T) {
 	})
 	compileRunChecks(t, dir, "widget-checks", widgetSwiftChecks, "compile Widget DTOs", "execute Widget DTOs",
 		append([]string{"-O"}, swiftSources(t, dir, Sources, "GofastrWidgets.swift", "GofastrQuickActions.swift", "GofastrSpotlight.swift")...), []string{fixturePath})
+	nativeSrc, err := Sources.ReadFile("GofastrNative.swift")
+	if err != nil || !strings.Contains(string(nativeSrc), "self.screen.liveActivity = model.liveActivity") {
+		t.Fatalf("GofastrNative.swift missing liveActivity refresh sync (err=%v)", err)
+	}
+	widgetExt, err := WidgetSources.ReadFile("widget-extension/GofastrWidgetExtension.swift")
+	if err != nil || !strings.Contains(string(widgetExt), "GofastrGeneratedControlsBundle().body") {
+		t.Fatalf("GofastrWidgetExtension.swift missing GofastrGeneratedControlsBundle().body (err=%v)", err)
+	}
 }
 
 func TestWKWebViewServicesMounted(t *testing.T) {

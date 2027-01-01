@@ -79,6 +79,10 @@ type app struct {
 	Icon                   string // absolute path of a square PNG app icon (Android, macOS, iOS)
 	IOSPrivacyManifest     string // optional absolute path of caller-supplied PrivacyInfo.xcprivacy
 	IOSAppIntents          string // Go command that declares App Shortcuts
+	IOSControls            bool   // manifest from IOSAppIntents declares iOS 18+ Controls in Widget.appex
+	iosControlsOnly        bool   // manifest declares Controls without main-app shortcuts, enums, or entities
+	iosNoShortcuts         bool   // manifest declares no main-app Shortcuts
+	iosIntentManifest      []byte // cached stdout from IOSAppIntents command
 	IOSNonExemptEncryption bool   // ITSAppUsesNonExemptEncryption in iOS Info.plist
 	Renderer               string
 

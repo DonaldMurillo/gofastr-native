@@ -32,10 +32,10 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 	}
 	controlsFile := filepath.Join(work, "ios", controlSource)
 	_, controlsErr := os.Stat(controlsFile)
-	hasControls := controlsErr == nil
+	hasControls := controlsErr == nil || (r.dryRun && a.IOSControls)
 	features := []feature{
 		{a.ReceiveShares, "Share", "GofastrShareExtension", "ShareExtension.plist.tmpl", "GofastrIncomingShares.swift", nil, shareextension.Sources, []string{"UIKit", "Social", "UniformTypeIdentifiers"}, nil},
-		{a.hasIOSWidgetExtension() || hasControls, "Widget", "GofastrWidgetExtension", "WidgetExtension.plist.tmpl", "GofastrWidgets.swift", []string{"GofastrLiveActivities.swift"}, widgetSources.(fs.ReadFileFS), []string{"SwiftUI", "WidgetKit"}, []string{"ActivityKit", "AppIntents"}},
+		{a.hasIOSWidgetExtension(), "Widget", "GofastrWidgetExtension", "WidgetExtension.plist.tmpl", "GofastrWidgets.swift", []string{"GofastrLiveActivities.swift"}, widgetSources.(fs.ReadFileFS), []string{"SwiftUI", "UIKit", "WidgetKit"}, []string{"ActivityKit"}},
 	}
 	for _, f := range features {
 		if !f.enabled {
@@ -52,6 +52,11 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 			}
 			if signer == nil {
 				if err := writeRendered("templates/ios/DeviceFeatures.entitlements.tmpl", filepath.Join(directory, "Extension.entitlements"), ext); err != nil {
+					return err
+				}
+			}
+			if f.name == "Widget" {
+				if err := writeSource(filepath.Join(directory, "IntentProtocols.json"), []byte(intentProtocolsJSON)); err != nil {
 					return err
 				}
 			}
@@ -72,9 +77,15 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 			args = append(args, "-framework", framework)
 		}
 		args = appendWeakFrameworks(args, f.weakFrameworks)
-		if f.name == "Widget" && hasControls {
-			args = append(args, "-DGOFASTR_HAS_CONTROLS")
-			sources = append(sources, controlsFile)
+		var widgetIntentSources []string
+		if f.name == "Widget" {
+			args = append(args, intentTargetCompilerFlags(directory, f.module)...)
+			widgetIntentSources = append(widgetIntentSources, sources...)
+			if hasControls {
+				args = append(args, "-DGOFASTR_HAS_CONTROLS")
+				sources = append(sources, controlsFile)
+				widgetIntentSources = append(widgetIntentSources, controlsFile)
+			}
 		}
 		args = append(args, "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain")
 		args = append(append(args, "-o", filepath.Join(bundle, ext.Exe)), appendExtensionSharedPaths(sources, directory, f.shared, f.extraShared)...)
@@ -83,6 +94,11 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 		}
 		if err := addIOSPrivacyManifest(r, ext, bundle); err != nil {
 			return err
+		}
+		if f.name == "Widget" {
+			if err := extractWidgetIntentMetadata(r, ext, directory, bundle, ext.ID, ext.Exe, widgetIntentSources, sdk, t, hasControls); err != nil {
+				return err
+			}
 		}
 		if signer != nil {
 			if err := signer.sign(r, f.name+" extension", ext.ID, bundle); err != nil {

@@ -183,14 +183,21 @@ func TestManifestEnumsEntitiesControlsAndResolve(t *testing.T) {
 		}
 	}
 	for name, mutate := range map[string]func(*appintents.Manifest){
-		"bg missing action":    func(m *appintents.Manifest) { m.Shortcuts[0].Action = "" },
-		"open with action":     func(m *appintents.Manifest) { m.Shortcuts[1].Action = "run" },
-		"unknown enum":         func(m *appintents.Manifest) { m.Shortcuts[0].Parameters[1].EnumID = "missing" },
-		"unknown entity":       func(m *appintents.Manifest) { m.Shortcuts[0].Parameters[4].EntityID = "missing" },
-		"bad phrase param":     func(m *appintents.Manifest) { m.Shortcuts[0].Phrases[0] = "Add {$title} in {app}" },
-		"bad dialog token":     func(m *appintents.Manifest) { m.Shortcuts[0].Dialog = "Added {nope}" },
-		"bad summary token":    func(m *appintents.Manifest) { m.Shortcuts[0].ParameterSummary = "Add {app}" },
-		"control req param":    func(m *appintents.Manifest) { m.Controls[0].IntentID = "quick-add" },
+		"bg missing action": func(m *appintents.Manifest) { m.Shortcuts[0].Action = "" },
+		"open with action":  func(m *appintents.Manifest) { m.Shortcuts[1].Action = "run" },
+		"unknown enum":      func(m *appintents.Manifest) { m.Shortcuts[0].Parameters[1].EnumID = "missing" },
+		"unknown entity":    func(m *appintents.Manifest) { m.Shortcuts[0].Parameters[4].EntityID = "missing" },
+		"bad phrase param":  func(m *appintents.Manifest) { m.Shortcuts[0].Phrases[0] = "Add {$title} in {app}" },
+		"bad dialog token":  func(m *appintents.Manifest) { m.Shortcuts[0].Dialog = "Added {nope}" },
+		"bad summary token": func(m *appintents.Manifest) { m.Shortcuts[0].ParameterSummary = "Add {app}" },
+		"control req param": func(m *appintents.Manifest) { m.Controls[0].IntentID = "quick-add" },
+		"control bg intent": func(m *appintents.Manifest) {
+			m.Shortcuts[0].Parameters = nil
+			m.Shortcuts[0].Dialog = "Done in {app}."
+			m.Shortcuts[0].ParameterSummary = ""
+			m.Shortcuts[0].Phrases = []string{"Quick add in {app}"}
+			m.Controls[0].IntentID = "quick-add"
+		},
 		"control bad route":    func(m *appintents.Manifest) { m.Controls[1].TargetRoute = "https://example.com" },
 		"toggle no state key":  func(m *appintents.Manifest) { m.Controls[2].StateKey = "" },
 		"button with statekey": func(m *appintents.Manifest) { m.Controls[0].StateKey = "x" },
