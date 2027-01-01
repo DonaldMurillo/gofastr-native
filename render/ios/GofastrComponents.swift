@@ -1134,6 +1134,49 @@ struct MobileScreenTheme: Decodable, Equatable {
     let sheetStyle: String?
 }
 
+struct MobileScreenLocalization: Decodable, Equatable {
+    let locale: String?
+    let direction: String?
+    let strings: [String: String]?
+
+    init(locale: String? = nil, direction: String? = nil, strings: [String: String]? = nil) {
+        self.locale = locale
+        self.direction = direction
+        self.strings = strings
+    }
+
+    var resolvedLocale: Locale? {
+        guard let raw = locale?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        return Locale(identifier: raw)
+    }
+
+    var resolvedDirection: String? {
+        if let dir = direction?.lowercased() {
+            if dir == "rtl" { return "rtl" }
+            if dir == "ltr" { return "ltr" }
+        }
+        guard let raw = locale?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        return Locale.Language(identifier: raw).characterDirection == .rightToLeft ? "rtl" : "ltr"
+    }
+
+    var isRTL: Bool {
+        resolvedDirection == "rtl"
+    }
+
+    func text(_ key: String, fallback: String) -> String {
+        guard let value = strings?[key], !value.isEmpty else { return fallback }
+        return value
+    }
+
+    func prefixed(_ key: String, fallbackPrefix: String, value: String, suffix: String = "") -> String {
+        let pattern = text(key, fallback: fallbackPrefix)
+        if pattern.contains("{1}") {
+            return pattern.replacingOccurrences(of: "{1}", with: value) + suffix
+        }
+        return "\(pattern) \(value)\(suffix)"
+    }
+}
+
 struct MobileViewColorStop: Decodable, Equatable {
     let colorHex: String
     let location: Double

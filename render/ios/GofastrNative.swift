@@ -422,6 +422,7 @@ struct MobileScreen: Decodable {
     var scrollTo: MobileScrollTo?
     var loadEarlier: MobileLoadEarlier?
     var liveActivity: MobileLiveActivity?
+    var localization: MobileScreenLocalization?
 }
 
 struct MobileScreenProtection: Decodable {
@@ -1560,6 +1561,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var renderedChromeActions: [MobileAction]?
     private var renderedChromeSelectionMode: Bool?
     private var renderedChromeReorderMode: Bool?
+    private var renderedChromeLocalization: MobileScreenLocalization?
+    var loc: MobileScreenLocalization { screen.localization ?? MobileScreenLocalization() }
+    private var currentFormChrome: MobileFormChrome { MobileFormChrome(theme: screen.theme, localization: screen.localization) }
     private var listQuery: [String: String] = [:]
     private var selection: MobileListSelectionState
     private var selectionMode = false
@@ -1718,6 +1722,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         super.viewWillAppear(animated)
         applyTheme(allowSharedChrome: true)
+        applyBackButtonTitle()
         liveReadRecovery.reset()
         progressView?.update(screen.progress, animated: false)
         if host.active {
@@ -1962,22 +1967,53 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         #endif
     }
 
+    private func applyBackButtonTitle() {
+        let ownBack = screen.localization?.strings?["back"]
+        if navigationItem.backButtonTitle != ownBack {
+            navigationItem.backButtonTitle = ownBack
+        }
+        guard let stack = navigationController?.viewControllers,
+              let idx = stack.firstIndex(of: self), idx > 0 else { return }
+        let previous = stack[idx - 1]
+        let desired = ownBack ?? (previous as? NativeScreenController)?.screen.localization?.strings?["back"]
+        if previous.navigationItem.backButtonTitle != desired {
+            previous.navigationItem.backButtonTitle = desired
+        }
+    }
+
     private func applyChrome() {
         syncLiveActivity()
         if title != screen.title { title = screen.title }
         if navigationItem.prompt != screen.prompt { navigationItem.prompt = screen.prompt }
+        applyBackButtonTitle()
+        let semantic: UISemanticContentAttribute
+        switch screen.localization?.resolvedDirection {
+        case "rtl": semantic = .forceRightToLeft
+        case "ltr": semantic = .forceLeftToRight
+        default: semantic = .unspecified
+        }
+        if view.semanticContentAttribute != semantic { view.semanticContentAttribute = semantic }
         let titleMode: UINavigationItem.LargeTitleDisplayMode = screen.largeTitle == true ? .always : .never
         if navigationItem.largeTitleDisplayMode != titleMode { navigationItem.largeTitleDisplayMode = titleMode }
         let selectionState: Bool? = screen.list?.selection != nil ? selectionMode : nil
         let reorderState: Bool? = offersReorder ? reorderMode : nil
         let actions = screen.actions ?? []
+        let localizationChanged = renderedChromeLocalization != screen.localization
         if renderedChromeActions == actions && renderedChromeSelectionMode == selectionState
-            && renderedChromeReorderMode == reorderState {
+            && renderedChromeReorderMode == reorderState && !localizationChanged {
             return
         }
         renderedChromeActions = actions
         renderedChromeSelectionMode = selectionState
         renderedChromeReorderMode = reorderState
+        renderedChromeLocalization = screen.localization
+        if localizationChanged {
+            if !inputs.isEmpty { applyFormChromeToInputs() }
+            detailsGroup?.applyLocalization(loc)
+            sortableTable?.applyLocalization(loc)
+            viewTreeHost?.applyTheme(screen.theme, localization: screen.localization)
+            activeTriggerSheet?.applyTheme(screen.theme, localization: screen.localization)
+        }
         let plan = MobileToolbarPlan(actions)
         func symbol(_ action: MobileAction) -> UIImage? {
             let symbols = [
@@ -2013,14 +2049,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: actions))
             moreItem = more
-            more.accessibilityLabel = "More actions"
+            more.accessibilityLabel = loc.text("more_actions", fallback: "More actions")
             more.accessibilityIdentifier = "native.action.more"
             trailing.append(more)
         }
         navigationItem.leftItemsSupplementBackButton = selectionState != nil || reorderState != nil
         var leading = plan.leading.map(item)
+        let doneLabel = loc.text("done", fallback: "Done")
         if screen.list?.selection != nil {
-            let select = UIBarButtonItem(title: selectionMode ? "Done" : "Select", primaryAction: UIAction { [weak self] _ in
+            let select = UIBarButtonItem(title: selectionMode ? doneLabel : loc.text("select", fallback: "Select"), primaryAction: UIAction { [weak self] _ in
                 guard let self, !self.navigationBlocked else { return }
                 self.selectionMode.toggle()
                 self.applyChrome()
@@ -2030,7 +2067,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             leading.append(select)
         }
         if reorderState != nil {
-            let reorder = UIBarButtonItem(title: reorderMode ? "Done" : "Reorder", primaryAction: UIAction { [weak self] _ in
+            let reorder = UIBarButtonItem(title: reorderMode ? doneLabel : loc.text("reorder", fallback: "Reorder"), primaryAction: UIAction { [weak self] _ in
                 guard let self, !self.navigationBlocked, !self.listLoading else { return }
                 self.setReorderMode(!self.reorderMode, animated: true)
             })
@@ -2180,6 +2217,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         footer.isLayoutMarginsRelativeArrangement = true
         footer.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 20, bottom: 16, trailing: 20)
         let tableView = MobileSortableTableView(table: tableModel, state: tableState, footerView: footer)
+        tableView.applyLocalization(loc)
         tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.onSort = { [weak self] columnID in
             guard let self, !self.navigationBlocked, !self.listLoading, let current = self.screen.table else { return }
@@ -2314,7 +2352,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         applyFormChromeToInputs()
         composerBar?.applyTheme(screen.theme)
         composerTriggerTray?.applyTheme(screen.theme)
-        activeTriggerSheet?.applyTheme(screen.theme)
+        activeTriggerSheet?.applyTheme(screen.theme, localization: screen.localization)
     }
 
     private var isModalPresentation: Bool {
@@ -2335,7 +2373,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func applyTheme(allowSharedChrome: Bool = true) {
         let theme = screen.theme
-        let chrome = MobileFormChrome(theme: theme)
+        let chrome = currentFormChrome
         overrideUserInterfaceStyle = chrome.interfaceStyle
 
         let accent = chrome.accentColor ?? MobileAppearance.accent
@@ -2364,15 +2402,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         } else {
             view.backgroundColor = (screen.list == nil && screen.table == nil) ? .systemBackground : .systemGroupedBackground
         }
-        viewTreeHost?.applyTheme(theme)
+        viewTreeHost?.applyTheme(theme, localization: screen.localization)
         applyFormChromeToInputs()
+        detailsGroup?.applyLocalization(loc)
+        sortableTable?.applyLocalization(loc)
         composerBar?.applyTheme(theme)
         composerTriggerTray?.applyTheme(theme)
-        activeTriggerSheet?.applyTheme(theme)
+        activeTriggerSheet?.applyTheme(theme, localization: screen.localization)
     }
 
     private func applyFormChromeToInputs() {
-        let chrome = MobileFormChrome(theme: screen.theme)
+        let chrome = currentFormChrome
         for card in groupedCards {
             card.applyChrome(chrome)
         }
@@ -2442,7 +2482,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 hostView.bottomAnchor.constraint(equalTo: bottomAnchor),
             ])
         }
-        hostView.applyTheme(screen.theme)
+        hostView.applyTheme(screen.theme, localization: screen.localization)
         hostView.reconcile(rootNode, components: screen.components ?? [])
         viewTreeHost = hostView
         syncContentScrollView()
@@ -2794,7 +2834,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         activity.axis = readFailed || traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
         activity.alignment = .center
         activity.spacing = 12
-        if let message = showsLoading ? "Loading…" : readMessage {
+        if let message = showsLoading ? loc.text("loading", fallback: "Loading…") : readMessage {
             let label = UILabel()
             label.text = message
             label.numberOfLines = 0
@@ -2806,8 +2846,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         if showsLoading || (screen.live != nil && !watchPaused && !readFailed) {
             let cancel = UIButton(type: .system)
-            cancel.setTitle(showsLoading ? "Cancel loading" : "Pause", for: .normal)
-            cancel.accessibilityLabel = showsLoading ? "Cancel loading" : "Pause live updates"
+            cancel.setTitle(showsLoading ? loc.text("cancel_loading", fallback: "Cancel loading") : loc.text("pause", fallback: "Pause"), for: .normal)
+            cancel.accessibilityLabel = showsLoading ? loc.text("cancel_loading", fallback: "Cancel loading") : loc.text("pause_live_updates", fallback: "Pause live updates")
             cancel.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
             cancel.titleLabel?.adjustsFontForContentSizeCategory = true
             cancel.setContentHuggingPriority(.required, for: .horizontal)
@@ -2825,7 +2865,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             activity.addArrangedSubview(cancel)
         } else if readFailed || watchPaused {
             let retry = UIButton(type: .system)
-            retry.setTitle("Retry", for: .normal)
+            retry.setTitle(loc.text("retry", fallback: "Retry"), for: .normal)
             retry.accessibilityIdentifier = "native.list.retry"
             retry.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             retry.addAction(UIAction { [weak self] _ in self?.refresh() }, for: .touchUpInside)
@@ -2834,7 +2874,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if !activity.arrangedSubviews.isEmpty { footer.addArrangedSubview(activity) }
         if let paging = screen.list?.paging, let next = paging.next, !next.isEmpty {
             let button = loadMore ?? UIButton(type: .system)
-            button.setTitle(paging.label?.isEmpty == false ? paging.label : "Load more", for: .normal)
+            button.setTitle(paging.label?.isEmpty == false ? paging.label : loc.text("load_more", fallback: "Load more"), for: .normal)
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
@@ -2986,7 +3026,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let selectionBindingChanged = screen.list?.selection?.key != list.selection?.key
         let filtersChanged = screen.list?.filters != list.filters
         let contentChanged = screen.list != list || screen.components != model.components || screen.progress != model.progress || pendingFocusRowID != nil
-        let footerChanged = loadingFooterRevision != nil || (screen.live != nil) != (model.live != nil) || readMessage != message
+        let localizationChanged = screen.localization != model.localization
+        let footerChanged = loadingFooterRevision != nil || (screen.live != nil) != (model.live != nil) || readMessage != message || localizationChanged
         readMessage = message
         screen = model
         listNeedsRefresh = false
@@ -3780,7 +3821,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         groupedCards.removeAll()
         let document = form.style == "document"
         let componentsFirst = form.componentsFirst == true
-        let chrome = MobileFormChrome(theme: screen.theme)
+        let chrome = currentFormChrome
         if componentsFirst {
             addComponents(to: stack)
         }
@@ -3809,6 +3850,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let details = form.fields.filter { $0.style == "detail" }
         if document && !details.isEmpty {
             let group = MobileDisclosureGroup(form.detailsTitle ?? "Details", identifier: "native.document.details")
+            group.applyLocalization(loc)
             for field in details {
                 if !field.isSecureText { baseline[field.key] = field.value }
                 addField(field, to: group.content)
@@ -3850,7 +3892,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             rowView = typed
         } else {
             let label = UILabel()
-            label.text = field.label + (field.required == true ? " (required)" : "")
+            let reqSuffix = chrome.localization.text("required_suffix", fallback: " (required)")
+            label.text = field.label + (field.required == true ? reqSuffix : "")
             label.font = .preferredFont(forTextStyle: .subheadline)
             label.adjustsFontForContentSizeCategory = true
             label.textColor = chrome.textColor
@@ -3885,8 +3928,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func addField(_ field: MobileField, to stack: UIStackView, filter: Bool = false) {
         let documentField = screen.form?.style == "document" && field.style != "detail"
         let compact = filter || field.style == "detail"
-        let chrome = MobileFormChrome(theme: screen.theme)
-        let accessibilityTitle = field.label + (field.required == true ? " (required)" : "")
+        let chrome = currentFormChrome
+        let reqSuffix = chrome.localization.text("required_suffix", fallback: " (required)")
+        let accessibilityTitle = field.label + (field.required == true ? reqSuffix : "")
         let label = UILabel()
         label.text = compact ? accessibilityTitle : accessibilityTitle.localizedUppercase
         label.accessibilityLabel = accessibilityTitle
@@ -4756,7 +4800,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let sheet = MobileComposerTriggerSheetController(
             trigger: match.trigger,
             initialQuery: match.query,
-            theme: screen.theme
+            theme: screen.theme,
+            localization: screen.localization
         )
         sheet.onQueryChange = { [weak self] query in
             self?.composerBar?.dispatchTriggerQuery(trigger: match.trigger, query: query)
@@ -5122,7 +5167,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         bufferRevision += 1
         if instance != nil {
             if screen.form?.draft != nil {
-                status.text = dirty ? "Unsaved changes · checkpointing draft…" : screen.form?.status
+                status.text = dirty ? loc.text("unsaved_checkpointing", fallback: "Unsaved changes · checkpointing draft…") : screen.form?.status
             } else if !dirty {
                 status.text = screen.form?.status
             }
@@ -5227,7 +5272,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                   self.presentedViewController == nil, !self.host.foreground.isActive else { return }
             let indicator = UIActivityIndicatorView(style: .medium)
             indicator.accessibilityIdentifier = "native.action.progress"
-            indicator.accessibilityLabel = "Working"
+            indicator.accessibilityLabel = self.loc.text("working", fallback: "Working")
             indicator.isUserInteractionEnabled = false
             indicator.backgroundColor = .secondarySystemBackground
             indicator.layer.cornerRadius = 17
@@ -6005,11 +6050,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     let losesInput = navigation.kind == "replace" && controller.hasRemainingLocalInput
                     if committed { controller.rememberSavedSubmission(submitted) }
                     if edited {
-                        controller.status.text = committed ? "Saved. Your newer edits are still here." : "Your latest edits are still here."
+                        controller.status.text = committed
+                            ? controller.loc.text("saved_edits_remain", fallback: "Saved. Your newer edits are still here.")
+                            : controller.loc.text("latest_edits_remain", fallback: "Your latest edits are still here.")
                     } else if losesInput {
-                        controller.status.text = committed ? "Saved. Your unsent text is still here." : "Your unsent text is still here."
+                        controller.status.text = committed
+                            ? controller.loc.text("saved_unsent_remain", fallback: "Saved. Your unsent text is still here.")
+                            : controller.loc.text("unsent_remain", fallback: "Your unsent text is still here.")
                     } else if committed {
-                        controller.status.text = "Saved. Go back to see your changes."
+                        controller.status.text = controller.loc.text("saved_go_back", fallback: "Saved. Go back to see your changes.")
                     }
                 }
                 guard source == instance, let generation = actionGeneration, generation == host.foregroundGeneration, host.active,
@@ -6100,11 +6149,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard canNavigate else {
                 if let submitted, committed { rememberSavedSubmission(submitted) }
                 if edited {
-                    status.text = committed ? "Saved. Your newer edits are still here." : "Your latest edits are still here."
+                    status.text = committed
+                        ? loc.text("saved_edits_remain", fallback: "Saved. Your newer edits are still here.")
+                        : loc.text("latest_edits_remain", fallback: "Your latest edits are still here.")
                 } else if losesInput {
-                    status.text = committed ? "Saved. Your unsent text is still here." : "Your unsent text is still here."
+                    status.text = committed
+                        ? loc.text("saved_unsent_remain", fallback: "Saved. Your unsent text is still here.")
+                        : loc.text("unsent_remain", fallback: "Your unsent text is still here.")
                 } else if committed {
-                    status.text = "Saved. Go back to see your changes."
+                    status.text = loc.text("saved_go_back", fallback: "Saved. Go back to see your changes.")
                 }
                 return
             }
@@ -6148,8 +6201,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func showSavedDestinationFailure(_ error: Error) {
-        let alert = UIAlertController(title: "Saved, but couldn’t open", message: error.localizedDescription, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
+        let alert = UIAlertController(
+            title: loc.text("saved_could_not_open", fallback: "Saved, but couldn’t open"),
+            message: error.localizedDescription,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: loc.text("ok", fallback: "OK"), style: .default) { [weak self] _ in
             self?.leaveSavedSourceIfClean()
         })
         present(alert, animated: true)
@@ -6168,8 +6225,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
 extension UIViewController {
     func showFailure(_ error: Error) {
-        let alert = UIAlertController(title: "Couldn’t finish", message: error.localizedDescription, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        let loc = (self as? NativeScreenController)?.loc ?? MobileScreenLocalization()
+        let alert = UIAlertController(
+            title: loc.text("could_not_finish", fallback: "Couldn’t finish"),
+            message: error.localizedDescription,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: loc.text("ok", fallback: "OK"), style: .default))
         present(alert, animated: true)
     }
 }
@@ -7860,17 +7922,19 @@ final class MobileComposerTriggerSheetController: UIViewController, UITableViewD
     private var allItems: [MobileComposerTriggerItem]
     private var filteredItems: [MobileComposerTriggerItem]
     private var currentTheme: MobileScreenTheme?
+    private var currentLocalization: MobileScreenLocalization?
     private let titleLabel = UILabel()
     private let cancelButton = UIButton(type: .system)
     private let searchField = UITextField()
     private let tableView = UITableView(frame: .zero, style: .plain)
 
-    init(trigger: MobileComposerTrigger, initialQuery: String, theme: MobileScreenTheme?) {
+    init(trigger: MobileComposerTrigger, initialQuery: String, theme: MobileScreenTheme?, localization: MobileScreenLocalization? = nil) {
         self.trigger = trigger
         self.triggerPrefix = trigger.prefix
         self.allItems = trigger.items ?? []
         self.filteredItems = MobileComposerTriggerEngine.filter(items: self.allItems, query: initialQuery)
         self.currentTheme = theme
+        self.currentLocalization = localization
         super.init(nibName: nil, bundle: nil)
         searchField.text = initialQuery
     }
@@ -7887,7 +7951,7 @@ final class MobileComposerTriggerSheetController: UIViewController, UITableViewD
         titleLabel.text = (trigger.label?.isEmpty == false) ? trigger.label : trigger.prefix
 
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
-        cancelButton.setTitle("Cancel", for: .normal)
+        cancelButton.setTitle((currentLocalization ?? MobileScreenLocalization()).text("cancel", fallback: "Cancel"), for: .normal)
         cancelButton.accessibilityIdentifier = "native.composer.trigger.sheet.cancel"
         cancelButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -7946,12 +8010,17 @@ final class MobileComposerTriggerSheetController: UIViewController, UITableViewD
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
-        applyTheme(currentTheme)
+        applyTheme(currentTheme, localization: currentLocalization)
     }
 
     func applyTheme(_ theme: MobileScreenTheme?) {
+        applyTheme(theme, localization: currentLocalization)
+    }
+
+    func applyTheme(_ theme: MobileScreenTheme?, localization: MobileScreenLocalization?) {
         currentTheme = theme
-        let chrome = MobileFormChrome(theme: theme)
+        currentLocalization = localization
+        let chrome = MobileFormChrome(theme: theme, localization: currentLocalization)
         overrideUserInterfaceStyle = chrome.interfaceStyle
         if let canvas = chrome.canvas {
             view.backgroundColor = canvas
@@ -7959,13 +8028,14 @@ final class MobileComposerTriggerSheetController: UIViewController, UITableViewD
             view.backgroundColor = .systemBackground
         }
         titleLabel.textColor = chrome.textColor
+        cancelButton.setTitle(chrome.localization.text("cancel", fallback: "Cancel"), for: .normal)
         cancelButton.tintColor = chrome.accentColor ?? .systemBlue
         searchField.backgroundColor = chrome.surface
         searchField.textColor = chrome.textColor
         searchField.tintColor = chrome.accentColor
         searchField.layer.borderColor = chrome.border.resolvedColor(with: traitCollection).cgColor
         searchField.keyboardAppearance = MobileFormChrome.resolvedKeyboardAppearance(chrome, traits: traitCollection)
-        MobileFormChrome.setPlaceholder(searchField, text: "Search…", color: chrome.placeholderColor)
+        MobileFormChrome.setPlaceholder(searchField, text: chrome.localization.text("search", fallback: "Search…"), color: chrome.placeholderColor)
         tableView.separatorColor = chrome.divider
         tableView.reloadData()
     }

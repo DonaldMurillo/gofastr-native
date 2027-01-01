@@ -726,6 +726,67 @@ func TestViewportSwiftContract(t *testing.T) {
 	}
 }
 
+func TestScreenLocalizationSwiftContract(t *testing.T) {
+	t.Parallel()
+	requireTokenMap(t, map[string][]string{
+		"GofastrComponents.swift": {"struct MobileScreenLocalization: Decodable, Equatable"},
+		"GofastrNative.swift": {
+			"var localization: MobileScreenLocalization?",
+			"previous.navigationItem.backButtonTitle = desired",
+			"view.semanticContentAttribute = semantic",
+		},
+		"GofastrAppearance.swift": {
+			`localization.text("hide_details", fallback: "Hide details")`,
+			`localization.text("show_details", fallback: "Show details")`,
+		},
+		"GofastrTableGridRichText.swift": {
+			`localization.text("no_rows", fallback: "No rows.")`,
+		},
+		"GofastrViewTree.swift": {
+			`localization.text("dismiss", fallback: "Dismiss")`,
+		},
+		"GofastrFieldControl.swift": {
+			"picker.locale = loc.resolvedLocale ?? .current",
+			`loc.text("clear", fallback: "Clear")`,
+			`loc.text("none", fallback: "None")`,
+		},
+		"GofastrFormControls.swift": {
+			"let localization: MobileScreenLocalization",
+			`currentChrome.localization.text("required_suffix", fallback: " (required)")`,
+		},
+	}, "%s lost ScreenLocalization wiring")
+	wire := mustVal(json.Marshal(nativeui.ScreenLocalization{
+		Locale: "es-MX",
+		Strings: map[string]string{
+			nativeui.ChromeStringBack:        "Atrás",
+			nativeui.ChromeStringClearPrefix: "Borrar {1}",
+		},
+	}))(t)
+	driver := `
+import Foundation
+let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+let loc = try JSONDecoder().decode(MobileScreenLocalization.self, from: data)
+precondition(loc.resolvedLocale?.identifier == "es-MX")
+precondition(loc.resolvedDirection == "ltr")
+precondition(!loc.isRTL)
+precondition(loc.text("back", fallback: "Back") == "Atrás")
+precondition(loc.text("done", fallback: "Done") == "Done")
+precondition(loc.prefixed("clear_prefix", fallbackPrefix: "Clear", value: "Fecha") == "Borrar Fecha")
+precondition(loc.prefixed("set_prefix", fallbackPrefix: "Set", value: "Fecha") == "Set Fecha")
+let stringsOnly = MobileScreenLocalization(strings: ["back": "Atrás"])
+precondition(stringsOnly.resolvedDirection == nil)
+precondition(!stringsOnly.isRTL)
+let rtl = MobileScreenLocalization(locale: "ar")
+precondition(rtl.resolvedDirection == "rtl")
+precondition(rtl.isRTL)
+let forcedLTR = MobileScreenLocalization(locale: "ar", direction: "ltr")
+precondition(forcedLTR.resolvedDirection == "ltr")
+precondition(!forcedLTR.isRTL)
+print("LOCALIZATION_OK")
+`
+	runSwiftComponentsDriver(t, "loc_check", wire, driver, "LOCALIZATION_OK", true)
+}
+
 const viewTreeSwirlDriver = `
 import Foundation
 struct WireEnvelope: Decodable {

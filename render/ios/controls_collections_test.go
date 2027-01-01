@@ -197,7 +197,7 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 			`override var accessibilityValue: String?`, `override var accessibilityHint: String?`,
 			`UIResponderStandardEditActions.copy(_:)`, `UIResponderStandardEditActions.cut(_:)`,
 			`final class MobileSecureTextControl: UIStackView`,
-			`"Show \(field.label)"`, `"Hide \(field.label)"`, `func remask()`, `func clearSecret()`,
+			`"\(showTitle) \(field.label)"`, `"\(hideTitle) \(field.label)"`, `func remask()`, `func clearSecret()`,
 			`final class MobileSteppedSlider: UISlider`,
 			`override func accessibilityIncrement()`, `override func accessibilityDecrement()`,
 			`final class MobileSliderControl: UIStackView`, `final class MobileProgressView: UIStackView`,

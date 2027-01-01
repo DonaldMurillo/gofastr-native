@@ -719,3 +719,51 @@ func TestLiveActivityValidationAndWire(t *testing.T) {
 		})
 	}
 }
+
+func TestScreenLocalizationValidationAndWire(t *testing.T) {
+	valid := &ScreenLocalization{
+		Locale:    "es-MX",
+		Direction: "ltr",
+		Strings: map[string]string{
+			ChromeStringBack:           "Atrás",
+			ChromeStringCancel:         "Cancelar",
+			ChromeStringDone:           "Listo",
+			ChromeStringRequiredSuffix: " (obligatorio)",
+		},
+	}
+	if err := validateScreen(Screen{Route: "/home", Title: "Inicio", Text: "Hola", Localization: valid}, nil); err != nil {
+		t.Fatalf("valid ScreenLocalization rejected: %v", err)
+	}
+	raw, err := json.Marshal(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back ScreenLocalization
+	if err := json.Unmarshal(raw, &back); err != nil || back.Locale != valid.Locale || back.Direction != valid.Direction || back.Strings[ChromeStringBack] != "Atrás" {
+		t.Fatalf("round-trip mismatch: %+v err=%v", back, err)
+	}
+	tooMany := make(map[string]string, 65)
+	for i := range 65 {
+		tooMany["k_"+strconv.Itoa(i)] = "v"
+	}
+	cases := []struct {
+		name string
+		loc  ScreenLocalization
+		want string
+	}{
+		{"bad locale", ScreenLocalization{Locale: "es MX"}, "invalid localization locale"},
+		{"bad dir", ScreenLocalization{Direction: "up"}, "invalid localization direction"},
+		{"bad key", ScreenLocalization{Strings: map[string]string{"BadKey": "x"}}, "invalid localization key"},
+		{"control value", ScreenLocalization{Strings: map[string]string{"back": "a\nb"}}, "invalid localization value"},
+		{"too many strings", ScreenLocalization{Strings: tooMany}, "too many localization strings"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loc := tc.loc
+			err := validateScreen(Screen{Route: "/home", Title: "Home", Text: "Hi", Localization: &loc}, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

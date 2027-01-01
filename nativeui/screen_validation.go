@@ -48,6 +48,9 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 	if err := validateLiveActivity(screen.LiveActivity); err != nil {
 		return definitionPart("live-activity", err)
 	}
+	if err := validateScreenLocalization(screen.Localization); err != nil {
+		return definitionPart("localization", err)
+	}
 	if screen.Composer != nil {
 		if err := validateComposerConfig(screen, actions); err != nil {
 			return err
@@ -136,6 +139,59 @@ func validLiveActivityIcon(icon string) bool {
 	default:
 		return false
 	}
+}
+
+func validateScreenLocalization(loc *ScreenLocalization) error {
+	if loc == nil {
+		return nil
+	}
+	if loc.Locale != "" && !validLocaleTag(loc.Locale) {
+		return errors.New("nativeui: invalid localization locale")
+	}
+	if loc.Direction != "" && loc.Direction != "ltr" && loc.Direction != "rtl" {
+		return errors.New("nativeui: invalid localization direction")
+	}
+	if len(loc.Strings) > 64 {
+		return errors.New("nativeui: too many localization strings")
+	}
+	for k, v := range loc.Strings {
+		if k == "" || !validLocalizationKey(k) {
+			return fmt.Errorf("nativeui: invalid localization key %q", k)
+		}
+		if !uitext.Plain(v, 240) {
+			return fmt.Errorf("nativeui: invalid localization value for %q", k)
+		}
+	}
+	return nil
+}
+
+func validLocaleTag(tag string) bool {
+	if len(tag) == 0 || len(tag) > 35 {
+		return false
+	}
+	if !(tag[0] >= 'a' && tag[0] <= 'z' || tag[0] >= 'A' && tag[0] <= 'Z') {
+		return false
+	}
+	for i := 0; i < len(tag); i++ {
+		c := tag[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func validLocalizationKey(key string) bool {
+	if len(key) == 0 || len(key) > 64 {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func validateComposerHeader(screen Screen, actions map[string]Handle, compIDs map[string]bool, viewNodeCount *int) error {
