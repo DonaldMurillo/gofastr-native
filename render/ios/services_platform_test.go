@@ -2114,15 +2114,19 @@ func TestKeepAwakeWiring(t *testing.T) {
 	assertNativeOnlyDispatch(t, "keep-awake/v1", "if let keepAwake = request.keepAwake")
 	requireTokenMap(t, map[string][]string{
 		"GofastrServiceRunner.swift": {
-			`"keep-awake/v1": "available"`,
+			`"keep-awake/v1": keepAwakeOperations.isEmpty ? "unavailable" : "available"`,
 			"|| request.keepAwake != nil",
-			"controller.perform(keepAwake, owner: owner, canApply: canApply)",
+			"MobileKeepAwakeEnvironment.supportsKeepAwake",
+			"private func releasePresentingScreenOverrides()",
 		},
 		"GofastrNative.swift": {
 			`operations["keep-awake/v1"] = ["set"]`,
 			"UIApplication.shared.isIdleTimerDisabled",
 			"host.keepAwake.releaseAll()",
-			"host.keepAwake.release(owner: keepAwakeOwner)",
+			"func releaseScreenOverrides()",
+			"override func present(_ viewControllerToPresent: UIViewController",
+			"coordinator.isInteractive",
+			"UIScene.willDeactivateNotification",
 			"self.foreground.onModalPresentation",
 			"var keepAwakeController: MobileKeepAwakeController { host.keepAwake }",
 		},
@@ -2161,6 +2165,9 @@ enum KeepAwakeChecks {
         competing.appSettings = MobileAppSettingsRequest(operation: "open-app")
         precondition((try? competing.validate()) == nil)
 
+        precondition(MobileKeepAwakeController.advertisedOperations(supportsKeepAwake: true) == ["set"])
+        precondition(MobileKeepAwakeController.advertisedOperations(supportsKeepAwake: false).isEmpty)
+
         var idleDisabled = false
         var writes: [Bool] = []
         let controller = MobileKeepAwakeController(
@@ -2170,6 +2177,9 @@ enum KeepAwakeChecks {
 
         let cancelled = controller.perform(enableReq.keepAwake!, owner: "screen-a", canApply: false)
         precondition(cancelled.status == "cancelled" && !idleDisabled && writes.isEmpty && !controller.hasActiveOwners)
+
+        let catalyst = controller.perform(enableReq.keepAwake!, owner: "screen-a", canApply: true, supportsKeepAwake: false)
+        precondition(catalyst.status == "unsupported" && !idleDisabled && writes.isEmpty && !controller.hasActiveOwners)
 
         let okEnableA = controller.perform(enableReq.keepAwake!, owner: "screen-a", canApply: true)
         precondition(okEnableA.status == "completed" && idleDisabled && writes == [true] && controller.activeOwnerCount == 1)
@@ -2193,6 +2203,18 @@ enum KeepAwakeChecks {
         precondition(underExternal.status == "completed" && idleDisabled && writes.isEmpty)
         controller.releaseAll()
         precondition(idleDisabled && writes.isEmpty && !controller.hasActiveOwners)
+
+        // If external host already disabled idle timer, then releases it while our owner is active,
+        // re-asserting keep-awake must reset baseline to false so releasing all owners does not leave the device permanently awake.
+        idleDisabled = true
+        writes.removeAll()
+        _ = controller.perform(enableReq.keepAwake!, owner: "screen-ext-a", canApply: true)
+        precondition(idleDisabled && writes.isEmpty)
+        idleDisabled = false
+        _ = controller.perform(enableReq.keepAwake!, owner: "screen-ext-b", canApply: true)
+        precondition(idleDisabled && writes == [true])
+        controller.releaseAll()
+        precondition(!idleDisabled && !controller.hasActiveOwners && writes == [true, false])
 
         // Lifecycle suspend / stop releases all owners and restores baseline.
         idleDisabled = false
@@ -2245,6 +2267,9 @@ func TestScreenOrientationWiring(t *testing.T) {
 			"UIWindowScene.GeometryPreferences.iOS",
 			"requestGeometryUpdate",
 			"setNeedsUpdateOfSupportedInterfaceOrientations",
+			"UIRequiresFullScreen",
+			"isFullScreenPresenter",
+			"recheckFullScreenEligibility",
 		},
 		"GofastrComponents.swift": {`"screen-orientation/v1"`},
 	}, "%s is missing screen-orientation wiring")
@@ -2275,6 +2300,12 @@ enum ScreenOrientationChecks {
         precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: badOp).validate()) == nil)
         let commitReq = Data(#"{"id":"orientation","commit":true,"orientation":{"operation":"landscape"}}"#.utf8)
         precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: commitReq).validate()) == nil)
+
+        precondition(MobileOrientationMask.supportsGeometryUpdate(isPad: false, isCatalyst: false, ios16OrNewer: true, requiresFullScreen: false))
+        precondition(!MobileOrientationMask.supportsGeometryUpdate(isPad: false, isCatalyst: false, ios16OrNewer: false, requiresFullScreen: false))
+        precondition(!MobileOrientationMask.supportsGeometryUpdate(isPad: false, isCatalyst: true, ios16OrNewer: true, requiresFullScreen: true))
+        precondition(!MobileOrientationMask.supportsGeometryUpdate(isPad: true, isCatalyst: false, ios16OrNewer: true, requiresFullScreen: false))
+        precondition(MobileOrientationMask.supportsGeometryUpdate(isPad: true, isCatalyst: false, ios16OrNewer: true, requiresFullScreen: true))
 
         let iphoneInfo: [String: Any] = ["UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"]]
         let iphoneDeclared = MobileOrientationMask.declaredMask(infoDictionary: iphoneInfo, isPad: false)
@@ -2351,6 +2382,14 @@ enum ScreenOrientationChecks {
         rejectSecond?()
         precondition(!controller.hasOverride && controller.effectiveMask(declared: iphoneDeclared) == iphoneDeclared)
 
+        // Resizing out of fullscreen restores declared mask; staying fullscreen retains override.
+        appliedMasks.removeAll()
+        _ = controller.perform(landscapeReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })
+        controller.recheckFullScreenEligibility(isFullScreenScene: true, declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })
+        precondition(controller.hasOverride && appliedMasks == [.landscape])
+        controller.recheckFullScreenEligibility(isFullScreenScene: false, declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })
+        precondition(!controller.hasOverride && appliedMasks == [.landscape, iphoneDeclared])
+
         // Release on screen departure and reset restore declared mask.
         appliedMasks.removeAll()
         let okPortrait = controller.perform(portraitReq.orientation!, owner: "s1", canApply: true, supportsGeometryUpdate: true, isFullScreenScene: true, declared: iphoneDeclared, applyMask: { mask, _ in appliedMasks.append(mask) })
@@ -2390,7 +2429,7 @@ func TestStatusBarWiring(t *testing.T) {
 		},
 		"GofastrNavigation.swift": {
 			"override var childForStatusBarStyle: UIViewController? { topViewController }",
-			"override var childForStatusBarStyle: UIViewController? { selectedViewController }",
+			"(selectedViewController as? UINavigationController)?.topViewController ?? selectedViewController",
 		},
 		"GofastrStatusBar.swift": {
 			"UIViewControllerBasedStatusBarAppearance",
@@ -2446,6 +2485,10 @@ enum StatusBarChecks {
         let cardSheet = controller.perform(lightReq.statusBar!, owner: "sheet", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: false, applyAppearance: { refreshes += 1 })
         precondition(cardSheet.status == "unsupported" && refreshes == 0)
 
+        // Reset when idle completes without redundant appearance refresh.
+        let idleReset = controller.perform(resetReq.statusBar!, owner: "s1", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: true, applyAppearance: { refreshes += 1 })
+        precondition(idleReset.status == "completed" && !controller.hasOverride && refreshes == 0)
+
         let okLight = controller.perform(lightReq.statusBar!, owner: "s1", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: true, applyAppearance: { refreshes += 1 })
         precondition(okLight.status == "completed" && controller.effectiveStyle(for: "s1") == .lightIcons && controller.effectiveStyle(for: "s2") == .defaultTheme && refreshes == 1)
 
@@ -2483,14 +2526,15 @@ func TestWindowBrightnessWiring(t *testing.T) {
 			`"window-brightness/v1": windowBrightnessOperations.isEmpty ? "unavailable" : "available"`,
 			"|| request.brightness != nil",
 			"MobileWindowBrightnessEnvironment.advertisedOperations",
-			"private func releasePresentingBrightness()",
+			"private func releasePresentingScreenOverrides()",
 		},
 		"GofastrNative.swift": {
 			`operations["window-brightness/v1"] = ["set", "reset"]`,
 			"UIScreen.brightnessDidChangeNotification",
 			"host.releaseAllBrightness(in: window)",
 			"host.releaseBrightness(owner: keepAwakeOwner, in: viewIfLoaded?.window)",
-			"host.recheckBrightnessFullScreen(in: viewIfLoaded?.window)",
+			"host.brightness.isOwned(by: keepAwakeOwner)",
+			"host.recheckBrightnessFullScreen(in: window)",
 			"var brightnessController: MobileWindowBrightnessController { host.brightness }",
 		},
 		"GofastrWindowBrightness.swift": {
@@ -2498,6 +2542,7 @@ func TestWindowBrightnessWiring(t *testing.T) {
 			"externalBrightnessChanged",
 			"isFullScreenScene",
 			"recheckFullScreenEligibility",
+			".windowApplication",
 		},
 		"GofastrComponents.swift": {`"window-brightness/v1"`},
 	}, "%s is missing window-brightness wiring")
@@ -2552,6 +2597,9 @@ enum WindowBrightnessChecks {
         let catalyst = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: false, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
         precondition(catalyst.status == "unsupported" && writes.isEmpty)
 
+        let noScreen = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, hasScreen: false, readBrightness: read, writeBrightness: write)
+        precondition(noScreen.status == "unsupported" && writes.isEmpty)
+
         let splitView = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: false, readBrightness: read, writeBrightness: write)
         precondition(splitView.status == "unsupported" && writes.isEmpty)
 
@@ -2562,6 +2610,17 @@ enum WindowBrightnessChecks {
         // Re-entrant brightness notification from our own write must not drop ownership.
         controller.externalBrightnessChanged(current: 0.401)
         precondition(controller.isOwned(by: "s1"))
+
+        // Async commit lag: read returns previous value immediately, then notification delivers target -> keeps ownership and restores baseline.
+        let laggedController = MobileWindowBrightnessController()
+        var laggedHardware = 0.70
+        let laggedOK = laggedController.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: { laggedHardware }, writeBrightness: { _ in })
+        precondition(laggedOK.status == "completed" && laggedController.isOwned(by: "s1"))
+        laggedHardware = 0.40
+        laggedController.externalBrightnessChanged(current: 0.40)
+        precondition(laggedController.isOwned(by: "s1"))
+        laggedController.release(owner: "s1", readBrightness: { laggedHardware }, writeBrightness: { laggedHardware = $0 })
+        precondition(!laggedController.hasActiveOverride && laggedHardware == 0.70)
 
         let set80 = MobileWindowBrightnessRequest(operation: "set", percent: 80)
         let okSet2 = controller.perform(set80, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)

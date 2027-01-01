@@ -35,6 +35,7 @@ final class MobileWindowBrightnessController {
     private var owner: AnyHashable?
     private var baselineBrightness: Double?
     private var appliedBrightness: Double?
+    private var targetBrightness: Double?
     private var writing = false
     private var userModifiedSinceApply = false
 
@@ -51,12 +52,18 @@ final class MobileWindowBrightnessController {
     /// Called when the OS reports an external brightness change notification.
     func externalBrightnessChanged(current: Double?) {
         guard !writing, owner != nil else { return }
-        if let current, let applied = appliedBrightness, abs(current - applied) <= Self.comparisonTolerance {
-            return
+        if let current {
+            let matchesApplied = appliedBrightness.map { abs(current - $0) <= Self.comparisonTolerance } ?? false
+            let matchesTarget = targetBrightness.map { abs(current - $0) <= Self.comparisonTolerance } ?? false
+            if matchesApplied || matchesTarget {
+                appliedBrightness = current
+                return
+            }
         }
         owner = nil
         baselineBrightness = nil
         appliedBrightness = nil
+        targetBrightness = nil
         userModifiedSinceApply = true
     }
 
@@ -65,12 +72,13 @@ final class MobileWindowBrightnessController {
                  canApply: Bool,
                  supportsDisplayBrightness: Bool,
                  isFullScreenScene: Bool,
+                 hasScreen: Bool = true,
                  readBrightness: () -> Double,
                  writeBrightness: (Double) -> Void) -> MobileServiceResult {
         guard canApply else {
             return MobileServiceResult(status: "cancelled", message: "The screen no longer has foreground focus.")
         }
-        guard supportsDisplayBrightness else {
+        guard supportsDisplayBrightness, hasScreen else {
             return MobileServiceResult(status: "unsupported", message: "Display brightness adjustment is unavailable on this platform.")
         }
         switch request.operation {
@@ -84,7 +92,8 @@ final class MobileWindowBrightnessController {
             let current = readBrightness()
             let hasUnmodifiedBaseline = self.owner != nil
                 && baselineBrightness != nil
-                && appliedBrightness.map { abs(current - $0) <= Self.comparisonTolerance } == true
+                && (appliedBrightness.map { abs(current - $0) <= Self.comparisonTolerance } == true
+                    || targetBrightness.map { abs(current - $0) <= Self.comparisonTolerance } == true)
             if !hasUnmodifiedBaseline {
                 baselineBrightness = current
             }
@@ -95,6 +104,7 @@ final class MobileWindowBrightnessController {
             writing = false
             self.owner = owner
             self.appliedBrightness = observed
+            self.targetBrightness = target
             self.userModifiedSinceApply = false
             return MobileServiceResult(status: "completed", message: "Display brightness set to \(percent)% while this screen stays active.")
         case "reset":
@@ -147,13 +157,17 @@ final class MobileWindowBrightnessController {
                                      writeBrightness: (Double) -> Void) -> Bool {
         let savedBaseline = baselineBrightness
         let savedApplied = appliedBrightness
+        let savedTarget = targetBrightness
         owner = nil
         baselineBrightness = nil
         appliedBrightness = nil
+        targetBrightness = nil
         userModifiedSinceApply = false
-        guard let savedBaseline, let savedApplied else { return false }
+        guard let savedBaseline else { return false }
         let current = readBrightness()
-        guard abs(current - savedApplied) <= Self.comparisonTolerance else {
+        let matchesApplied = savedApplied.map { abs(current - $0) <= Self.comparisonTolerance } ?? false
+        let matchesTarget = savedTarget.map { abs(current - $0) <= Self.comparisonTolerance } ?? false
+        guard matchesApplied || matchesTarget else {
             return false
         }
         writing = true
@@ -186,14 +200,18 @@ enum MobileWindowBrightnessEnvironment {
         if let screen = window?.windowScene?.screen {
             return screen
         }
-        return UIApplication.shared.connectedScenes
+        let appScenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
-            .first?.screen
+            .filter { $0.session.role == .windowApplication }
+        if let active = appScenes.first(where: { $0.activationState == .foregroundActive }) {
+            return active.screen
+        }
+        return appScenes.first?.screen
         #endif
     }
 
-    static func isFullScreenScene(window: UIWindow?) -> Bool {
-        MobileScreenOrientationEnvironment.isFullScreenScene(window: window)
+    static func isFullScreenScene(window: UIWindow?, presenter: UIViewController? = nil) -> Bool {
+        MobileScreenOrientationEnvironment.isFullScreenScene(window: window, presenter: presenter)
     }
 
     static func readBrightness(for window: UIWindow?) -> Double {

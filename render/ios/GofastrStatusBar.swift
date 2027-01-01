@@ -71,9 +71,12 @@ final class MobileStatusBarController {
             applyAppearance()
             return MobileServiceResult(status: "completed")
         case "reset":
+            let hadOverride = overrideStyle != nil || owner != nil
             self.owner = nil
             self.overrideStyle = nil
-            applyAppearance()
+            if hadOverride {
+                applyAppearance()
+            }
             return MobileServiceResult(status: "completed")
         default:
             return MobileServiceResult(status: "unsupported")
@@ -129,7 +132,8 @@ enum MobileStatusBarEnvironment {
     /// Card modals (.pageSheet / .formSheet) do not control the status bar
     /// unless modalPresentationCapturesStatusBarAppearance is enabled.
     static func controlsStatusBarAppearance(for controller: UIViewController) -> Bool {
-        let presentedRoot = controller.navigationController ?? controller
+        var presentedRoot = controller
+        while let parent = presentedRoot.parent { presentedRoot = parent }
         guard presentedRoot.presentingViewController != nil else {
             return true
         }
@@ -148,7 +152,14 @@ enum MobileStatusBarEnvironment {
         controller?.setNeedsStatusBarAppearanceUpdate()
         controller?.navigationController?.setNeedsStatusBarAppearanceUpdate()
         controller?.tabBarController?.setNeedsStatusBarAppearanceUpdate()
-        window?.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+        if let root = window?.rootViewController {
+            root.setNeedsStatusBarAppearanceUpdate()
+            var presented = root.presentedViewController
+            while let current = presented {
+                current.setNeedsStatusBarAppearanceUpdate()
+                presented = current.presentedViewController
+            }
+        }
     }
 }
 #endif

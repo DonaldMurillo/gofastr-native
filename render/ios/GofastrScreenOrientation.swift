@@ -49,6 +49,15 @@ struct MobileOrientationMask: OptionSet, Equatable {
         return isPad ? .all : .allButUpsideDown
     }
 
+    static func supportsGeometryUpdate(isPad: Bool,
+                                       isCatalyst: Bool,
+                                       ios16OrNewer: Bool,
+                                       requiresFullScreen: Bool) -> Bool {
+        guard !isCatalyst, ios16OrNewer else { return false }
+        if isPad { return requiresFullScreen }
+        return true
+    }
+
     static func advertisedOperations(declared: MobileOrientationMask, supportsGeometryUpdate: Bool) -> [String] {
         guard supportsGeometryUpdate else { return [] }
         var ops: [String] = []
@@ -170,6 +179,13 @@ final class MobileScreenOrientationController {
         entries.removeAll()
         applyMask(declared) {}
     }
+
+    func recheckFullScreenEligibility(isFullScreenScene: Bool,
+                                      declared: MobileOrientationMask,
+                                      applyMask: (MobileOrientationMask, @escaping () -> Void) -> Void) {
+        guard !isFullScreenScene, !entries.isEmpty else { return }
+        releaseAll(declared: declared, applyMask: applyMask)
+    }
 }
 
 #if canImport(UIKit)
@@ -189,11 +205,19 @@ extension MobileOrientationMask {
 enum MobileScreenOrientationEnvironment {
     static var supportsGeometryUpdate: Bool {
         #if targetEnvironment(macCatalyst)
-        return false
+        let isCatalyst = true
         #else
-        if #available(iOS 16.0, *) { return true }
-        return false
+        let isCatalyst = false
         #endif
+        let ios16OrNewer: Bool
+        if #available(iOS 16.0, *) { ios16OrNewer = true } else { ios16OrNewer = false }
+        let requiresFullScreen = Bundle.main.object(forInfoDictionaryKey: "UIRequiresFullScreen") as? Bool == true
+        return MobileOrientationMask.supportsGeometryUpdate(
+            isPad: UIDevice.current.userInterfaceIdiom == .pad,
+            isCatalyst: isCatalyst,
+            ios16OrNewer: ios16OrNewer,
+            requiresFullScreen: requiresFullScreen
+        )
     }
 
     static func declaredMask() -> MobileOrientationMask {
@@ -210,7 +234,17 @@ enum MobileScreenOrientationEnvironment {
         )
     }
 
-    static func isFullScreenScene(window: UIWindow?) -> Bool {
+    static func isFullScreenPresenter(_ presenter: UIViewController) -> Bool {
+        var root = presenter
+        while let parent = root.parent { root = parent }
+        guard root.presentingViewController != nil else { return true }
+        return root.modalPresentationStyle == .fullScreen || root.modalPresentationStyle == .overFullScreen
+    }
+
+    static func isFullScreenScene(window: UIWindow?, presenter: UIViewController? = nil) -> Bool {
+        if let presenter, !isFullScreenPresenter(presenter) {
+            return false
+        }
         guard let window, let scene = window.windowScene else { return false }
         #if targetEnvironment(macCatalyst)
         return false
