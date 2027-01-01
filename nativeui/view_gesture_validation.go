@@ -226,17 +226,17 @@ func validateGestureDraggable(drag *DragSource) error {
 	if drag.RemoveBanner != "" && !uitext.Plain(drag.RemoveBanner, 64) {
 		return errors.New("nativeui: invalid draggable removeBanner")
 	}
-	if drag.ExcludeTargetID != "" && !behavior.SafeToken(drag.ExcludeTargetID) {
-		return errors.New("nativeui: invalid draggable excludeTargetId")
-	}
 	if drag.HoldDelayMs != 0 && (drag.HoldDelayMs < 50 || drag.HoldDelayMs > 3000) {
 		return errors.New("nativeui: invalid draggable holdDelayMs")
 	}
-	if drag.HandleID != "" && !behavior.SafeToken(drag.HandleID) {
-		return errors.New("nativeui: invalid draggable handleId")
-	}
-	if drag.ExtractFromID != "" && !behavior.SafeToken(drag.ExtractFromID) {
-		return errors.New("nativeui: invalid draggable extractFromId")
+	for _, field := range [...]struct{ name, id string }{
+		{"excludeTargetId", drag.ExcludeTargetID},
+		{"handleId", drag.HandleID},
+		{"extractFromId", drag.ExtractFromID},
+	} {
+		if field.id != "" && !behavior.SafeToken(field.id) {
+			return fmt.Errorf("nativeui: invalid draggable %s", field.name)
+		}
 	}
 	for _, field := range [...]struct{ name, label string }{{"moveLabel", drag.MoveLabel}, {"cancelLabel", drag.CancelLabel}} {
 		name, label := field.name, field.label
