@@ -87,6 +87,8 @@ type Host struct {
 	serveErr error
 	stopDone chan struct{}
 	stopErr  error
+	handlers int
+	drained  chan struct{}
 }
 
 // New prepares a Host for app and registers it as the app's "mobile"
@@ -169,7 +171,7 @@ func (h *Host) Init(app *framework.App) error {
 		// the startup banner's "No auth is wired" does not apply.
 		app.NoteAuthenticator()
 	}
-	app.Use(h.identityMiddleware)
+	app.Use(h.trackHandlers, h.identityMiddleware)
 	if h.cfg.ServiceOnly {
 		return nil
 	}
@@ -189,6 +191,54 @@ func (h *Host) Init(app *framework.App) error {
 		return fmt.Errorf("mobilehost: register bridge script: %w", err)
 	}
 	return nil
+}
+
+// OnStart implements framework.BatteryLifecycle. Init installed the middleware.
+func (h *Host) OnStart(context.Context) error { return nil }
+
+// OnStop joins canceled handlers before the app's storage stop hooks run.
+// The framework timeout middleware can return to net/http while its worker
+// is still cleaning up, so draining the HTTP server alone is insufficient.
+func (h *Host) OnStop(ctx context.Context) error {
+	h.mu.Lock()
+	if h.drained == nil {
+		h.drained = make(chan struct{})
+	}
+	if h.handlers == 0 {
+		h.mu.Unlock()
+		return nil
+	}
+	drained := h.drained
+	h.mu.Unlock()
+	select {
+	case <-drained:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("mobilehost: waiting for request handlers: %w", ctx.Err())
+	}
+}
+
+// Count inside the timeout middleware, including cleanup after cancellation.
+func (h *Host) trackHandlers(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		if h.drained != nil {
+			h.mu.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		h.handlers++
+		h.mu.Unlock()
+		defer func() {
+			h.mu.Lock()
+			h.handlers--
+			if h.handlers == 0 && h.drained != nil {
+				close(h.drained)
+			}
+			h.mu.Unlock()
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Start runs the app and waits for ServicesReady in service-only mode,

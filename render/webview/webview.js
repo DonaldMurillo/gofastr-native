@@ -2191,7 +2191,11 @@
       state.navigationEpoch === navigationEpoch;
     if (state.hasEditor && stillCurrent()) {
       const refreshed = await command(root, state, 'render-media');
-      if (stillCurrent() && !refreshed.error && refreshed.screen) showProgress(root, state, refreshed.screen.progress);
+      if (stillCurrent() && !refreshed.error && refreshed.screen) {
+        showProgress(root, state, refreshed.screen.progress);
+        showImages(root, state, refreshed.screen.images || []);
+        showAttachments(root, state, refreshed.screen.attachments || []);
+      }
     } else if (!state.hasEditor) {
       await refreshScreenInPlace(root, state, stillCurrent);
     }
@@ -2200,6 +2204,8 @@
   const showAttachments = (root, state, attachments) => {
     const section = Array.from(root.querySelectorAll('[data-gfw-attachments]')).find(item => !item.closest('[data-gfw-component]'));
     if (!section || !Array.isArray(attachments)) return;
+    // An unrelated editor action should leave current audio playback alone.
+    if (state.attachmentSection === section && JSON.stringify(state.attachments) === JSON.stringify(attachments)) return;
     services?.releasePlayback(section);
     const heading = document.createElement('h2');
     heading.textContent = 'Attachments';
@@ -2226,6 +2232,8 @@
     }
     section.replaceChildren(heading, list);
     section.hidden = list.children.length === 0;
+    state.attachmentSection = section;
+    state.attachments = attachments;
   };
 
   const showImages = (root, state, images) => {

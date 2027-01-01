@@ -1563,8 +1563,20 @@ await new Promise(r => setImmediate(r));
 assert.equal(createdPCs[0].iceCandidates.length, 1);
 assert.equal(ws1.sent.some(m => m.kind === 'signal' && m.to === 'p-2' && m.type === 'answer'), true);
 
-createdPCs[0].connectionState = 'connected';
-createdPCs[0].onconnectionstatechange();
+const pc = createdPCs[0];
+pc.iceGatheringState = 'complete';
+pc.onicegatheringstatechange();
+assert.equal(statusText.textContent, 'No media connection');
+assert.match(noticeEl.textContent, /rejoin the call/);
+pc.iceGatheringState = 'gathering';
+pc.onicegatheringstatechange();
+assert.equal(noticeEl.hidden, true);
+pc.localDescription.sdp += '\r\na=candidate:1 1 udp 1 127.0.0.1 9 typ host\r\n';
+pc.iceGatheringState = 'complete';
+pc.onicegatheringstatechange();
+assert.notEqual(statusText.textContent, 'No media connection');
+pc.connectionState = 'connected';
+pc.onconnectionstatechange();
 assert.equal(statusText.textContent, 'Huddle \u00b7 2 people');
 
 // Camera on -> flip -> camera off (verifies old.stop() and camOpSeq fence!).

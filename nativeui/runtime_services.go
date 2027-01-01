@@ -384,9 +384,9 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	}
 	screen := runtime.actionScreen(session)
 	session.active = true
-	session.mu.Unlock()
-	_, _, err = runtime.app.actionRequest(ctx, screen.Route, record.sourceAction, values, &screen, false)
-	session.mu.Lock()
+	session.withoutLock(func() {
+		_, _, err = runtime.app.actionRequest(ctx, screen.Route, record.sourceAction, values, &screen, false)
+	})
 	session.active = false
 	if runtime.finishRevoked(session, reply) {
 		return

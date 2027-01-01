@@ -1104,3 +1104,35 @@ test('combobox synchronizes hidden value, visible label, and clear button across
   assert.equal(openCollectionRoute, '/items?project=beta', 'filter combobox commit must trigger updateQuery with new filter value');
   filterFixture.depart();
 });
+
+test('editor refresh adds and clears photos and attachments without replacing the draft', async () => {
+  let media = {
+    images: [{ id: 'photo', data: 'YQ==', width: 1, height: 1, alt: 'Photo' }],
+    attachments: [{ id: 'note', destination: '/items', name: 'Note.txt', mediaType: 'text/plain', size: 5 }],
+  };
+  const fixture = await connected(async command => command.kind === 'render-media' ? { screen: media } : { response: {} }, {
+    openScreen: { form: { fields: [] } },
+    beforeRuntime(f) {
+      for (const kind of ['images', 'attachments']) {
+        const section = f.document.createElement('section');
+        section.setAttribute('data-gfw-' + kind, '');
+        f.root.append(section);
+      }
+    },
+  });
+  fixture.field.value = 'Draft';
+  fixture.document.dispatchEvent({ type: 'input', target: fixture.field });
+  await fixture.launch();
+  assert.equal(fixture.commands.some(c => c.kind === 'render-media'), true);
+  assert.equal(fixture.root.querySelector('img')?.alt, 'Photo');
+  assert.equal(fixture.root.querySelector('strong')?.textContent, 'Note.txt');
+  const attachment = fixture.root.querySelector('strong');
+  await fixture.launch();
+  assert.equal(fixture.root.querySelector('strong'), attachment);
+  media = {};
+  await fixture.launch();
+  assert.equal(fixture.root.querySelector('[data-gfw-images]').hidden, true);
+  assert.equal(fixture.root.querySelector('[data-gfw-attachments]').hidden, true);
+  assert.equal(fixture.field.value, 'Draft');
+  fixture.depart();
+});

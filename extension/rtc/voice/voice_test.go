@@ -546,7 +546,10 @@ func TestSoundReturnsAfterChromeLosesTheNetwork(t *testing.T) {
 				}
 				for _, outage := range []time.Duration{3 * time.Second, 30 * time.Second} {
 					cut.Store(true)
-					eventually(t, "the call loses Chrome", func() bool { return !call.State().Peers[0].Connected })
+					eventually(t, "the call loses Chrome", func() bool {
+						peers := call.State().Peers
+						return len(peers) == 1 && !peers[0].Connected
+					})
 					time.Sleep(outage)
 					cut.Store(false)
 					both(t, ctx, call, "sound returns after "+outage.String())

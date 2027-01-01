@@ -84,28 +84,23 @@ func (runtime *Runtime) watch(ctx context.Context, session *runtimeSession, comm
 	go func() {
 		outcome := observed{}
 		defer func() {
+			// This worker runs outside the host's panic boundary.
+			if recover() != nil {
+				outcome = observed{err: errors.New("nativeui: live read panicked")}
+			}
 			session.mu.Lock()
 			<-runtime.watchSlots
 			session.watchWorker = false
 			session.mu.Unlock()
 			finished <- outcome
 		}()
-		current, failure := runtime.app.Render(withRefreshRender(wait), screen.Route, query)
-		if failure == nil && current.Live == nil {
-			failure = unavailableAction("watch")
-		}
-		if failure != nil {
-			outcome.err = failure
+		if outcome.err = runtime.checkLiveQuery(wait, screen.Route, query); outcome.err != nil {
 			return
 		}
-		version, failure := invokeWatch(route.Watch, wait, request, command.DataVersion)
-		if failure == nil {
-			current, failure = runtime.app.Render(withRefreshRender(wait), screen.Route, query)
-			if failure == nil && (current.Live == nil || !maps.Equal(authorizedQuery(current), query)) {
-				failure = unavailableAction("watch")
-			}
+		outcome.version, outcome.err = invokeWatch(route.Watch, wait, request, command.DataVersion)
+		if outcome.err == nil {
+			outcome.err = runtime.checkLiveQuery(wait, screen.Route, query)
 		}
-		outcome = observed{version: version, err: failure}
 	}()
 	var outcome observed
 	select {
@@ -139,4 +134,18 @@ func (runtime *Runtime) watch(ctx context.Context, session *runtimeSession, comm
 	}
 	reply.DataVersion, reply.Changed = outcome.version, outcome.version != command.DataVersion
 	return reply
+}
+
+func (runtime *Runtime) checkLiveQuery(ctx context.Context, route string, query map[string]string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	current, err := runtime.app.Render(withRefreshRender(ctx), route, query)
+	if err != nil {
+		return err
+	}
+	if current.Live == nil || !maps.Equal(authorizedQuery(current), query) {
+		return unavailableAction("watch")
+	}
+	return ctx.Err()
 }

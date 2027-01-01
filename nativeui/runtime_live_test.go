@@ -213,10 +213,68 @@ func TestReadCallbackFailuresArePrivateAndRetryable(t *testing.T) {
 		}
 		return "epoch:2", nil
 	}, nil, false)
-	if r := serviceCommand(t, t.Context(), rt, cmd); r.Error == nil || r.Error.Code != "internal" || strings.Contains(r.Error.Message, "private") {
+	if r := serviceCommand(t, t.Context(), rt, cmd); r.Error == nil || r.Error.Code != "internal" || r.Changed || strings.Contains(r.Error.Message, "private") {
 		t.Fatalf("watch failure: %+v", r)
 	}
-	if r := serviceCommand(t, t.Context(), rt, cmd); r.Error != nil || r.DataVersion != "epoch:2" {
+	if r := serviceCommand(t, t.Context(), rt, cmd); r.Error != nil || !r.Changed || r.DataVersion != "epoch:2" {
 		t.Fatalf("watch did not recover: %+v", r)
+	}
+}
+
+func TestWatchSkipsChangedQuery(t *testing.T) {
+	var calls atomic.Int32
+	var changed atomic.Bool
+	started := make(chan struct{})
+	app, err := New("/list", Route{Path: "/list", Screen: func(_ context.Context, req Request) (Screen, error) {
+		list := &List{SearchKey: "q"}
+		if req.Refresh && changed.Load() {
+			list.SearchKey = ""
+		}
+		return Screen{Title: "List", List: list, Live: &Live{Version: "1"}}, nil
+	}, Watch: func(ctx context.Context, _ Request, _ string) (string, error) {
+		calls.Add(1)
+		if !changed.Load() {
+			close(started)
+			<-ctx.Done()
+		}
+		return "2", nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := serviceConnection(t, rt)
+	opened := serviceCommand(t, t.Context(), rt, Command{Kind: "open", Connection: conn, Route: "/list", Values: map[string]string{"q": "old"}})
+	if opened.Error != nil {
+		t.Fatal(opened.Error)
+	}
+	cmd := Command{Kind: "watch", Connection: conn, Instance: opened.Instance, DataVersion: "1"}
+	changed.Store(true)
+	r := serviceCommand(t, t.Context(), rt, cmd)
+	if r.Error == nil || r.Error.Code != "forbidden" || calls.Load() != 0 {
+		t.Fatalf("obsolete query reached watch %d times: %+v", calls.Load(), r)
+	}
+	changed.Store(false)
+	done := make(chan Reply, 1)
+	go func() { done <- serviceCommand(t, t.Context(), rt, cmd) }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("watch did not start")
+	}
+	changed.Store(true)
+	if r := serviceCommand(t, t.Context(), rt, Command{Kind: "render-screen", Connection: conn, Instance: opened.Instance}); r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	select {
+	case r := <-done:
+		if r.Error == nil || r.Error.Code != "stale" {
+			t.Fatalf("obsolete watch: %+v", r)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("refresh did not cancel obsolete watch")
 	}
 }

@@ -128,6 +128,12 @@ func (runtime *Runtime) retryHash(encoded []byte) (sum [sha256.Size]byte) {
 	return sum
 }
 
+// Advance the revision only when the action actually accepts the input.
+func (session *runtimeSession) acceptActionInput(revision uint64) {
+	session.appendRequest = ""
+	session.revision = revision
+}
+
 func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, command Command, reply Reply) Reply {
 	if session.presented() {
 		reply.Error = commandFailure("pending", "Finish the presented task before starting another action.")
@@ -211,6 +217,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 			maps.Copy(fields, command.DraftNumbers)
 			_, unavailable := availableAction(session.screen, command.Action, inputValues)
 			if unavailable == nil && editorFieldChanges(session.screen, fields) == nil {
+				session.acceptActionInput(command.Revision)
 				session.editor.Checkpoint(fields)
 				runtime.persist(ctx, session)
 			}
@@ -221,6 +228,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		}
 		return reply
 	}
+	session.acceptActionInput(command.Revision)
 	record := &runtimeAction{action: command.Action, actionValues: inputHash, values: actionValues, sourceAction: command.Action, inputValues: maps.Clone(values), effectIDs: make(map[string]string)}
 	record.commit = definition.Commit
 	omitSecureValues(session.screen, record.inputValues)
@@ -507,11 +515,14 @@ func continuationValues(session *runtimeSession, action string, original, submit
 // handlers serialize across sessions. Release that lock before reacquiring the
 // session, including during panic unwinding through handleSession.
 func (runtime *Runtime) runMutation(session *runtimeSession, commit bool, run func()) {
-	session.mu.Unlock()
-	defer session.mu.Lock()
-	if commit {
-		runtime.mutations.Lock()
-		defer runtime.mutations.Unlock()
-	}
-	run()
+	session.withoutLock(func() {
+		if commit {
+			runtime.mutations.Lock()
+			defer runtime.mutations.Unlock()
+		}
+		run()
+	})
+	// A snapshot read before the action finished may now be obsolete.
+	session.refreshGeneration++
+	session.mediaGeneration++
 }

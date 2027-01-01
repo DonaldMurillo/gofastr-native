@@ -112,6 +112,9 @@ type runtimeSession struct {
 	privacyRevoked  bool
 	restoreBaseline behavior.Values
 
+	refreshGeneration uint64
+	mediaGeneration   uint64
+
 	retiredActionIDs   map[string]struct{}
 	retiredActionOrder []string
 	nextRetiredAction  int
@@ -435,6 +438,46 @@ func (runtime *Runtime) handleSession(ctx context.Context, contract Contract, co
 	return runtime.updateSession(ctx, session, contract, command, reply)
 }
 
+// withoutLock lets app callbacks reenter the runtime. Restore the lock
+// even if a callback panics, since handleSession defers its unlock.
+func (session *runtimeSession) withoutLock(run func()) {
+	session.mu.Unlock()
+	defer session.mu.Lock()
+	run()
+}
+
+// A retry or a result from an obsolete task can read a receipt or
+// report an error, but its buffer cannot replace the current draft.
+func (session *runtimeSession) acceptsTaskInput(command Command) bool {
+	if command.RequestID == "" || len(command.RequestID) > 128 || session.actions[command.RequestID] != nil {
+		return false
+	}
+	switch command.Kind {
+	case "respond":
+		p := session.presentation
+		return p != nil && p.id == command.PresentationID && !p.resolved
+	case "file-result":
+		p := session.files
+		return command.FileResult != nil && p != nil && p.id == command.FileID && !p.resolved
+	case "service-result":
+		p := session.service
+		return command.ServiceResult != nil && p != nil && p.id == command.ServiceID && !p.resolved
+	}
+	return command.Kind == "action"
+}
+
+func (session *runtimeSession) unappliedDraftAppend(command Command) *DraftAppend {
+	if (command.Kind != "complete" && command.Kind != "checkpoint") ||
+		command.UnappliedRevision == nil || *command.UnappliedRevision != session.appendRevision ||
+		session.appendRequest == "" || session.appendRequest != command.RequestID {
+		return nil
+	}
+	if record := session.actions[command.RequestID]; record != nil {
+		return record.draftAppend
+	}
+	return nil
+}
+
 // updateSession processes an editor revision or action with session.mu held.
 func (runtime *Runtime) updateSession(ctx context.Context, session *runtimeSession, contract Contract, command Command, reply Reply) Reply {
 	if command.Revision < session.revision {
@@ -450,24 +493,21 @@ func (runtime *Runtime) updateSession(ctx context.Context, session *runtimeSessi
 			reply.Error = commandFailure("conflict", "This request has already settled and its receipt was reclaimed.")
 			return reply
 		}
+	case "checkpoint", "leave":
+	default:
+		reply.Error = commandFailure("invalid_request", "Unknown mobile command.")
+		return reply
 	}
-	replay := false
+	acceptInput := true
 	reconcileAppend := false
-	var unapplied *DraftAppend
-	if (command.Kind == "complete" || command.Kind == "checkpoint") &&
-		command.UnappliedRevision != nil && *command.UnappliedRevision == session.appendRevision &&
-		session.appendRequest != "" && session.appendRequest == command.RequestID {
-		if record := session.actions[command.RequestID]; record != nil {
-			unapplied = record.draftAppend
-		}
-	}
+	unapplied := session.unappliedDraftAppend(command)
 	switch command.Kind {
-	case "respond", "file-result", "service-result":
-		replay = session.actions[command.RequestID] != nil
+	case "action", "respond", "file-result", "service-result":
+		acceptInput = session.acceptsTaskInput(command)
 	case "complete":
 		// A lost completion can be read again with the pre-insertion buffer.
 		record := session.actions[command.RequestID]
-		replay = record != nil && record.settled && record.draftAppend != nil && command.Revision == session.revision
+		acceptInput = record != nil && !(record.settled && record.draftAppend != nil && command.Revision == session.revision)
 		// Only the renderer knows whether the previous reply reached the controls.
 		// An ordinary newer buffer may intentionally omit the appended text.
 		if unapplied != nil && command.Revision > session.revision {
@@ -482,7 +522,7 @@ func (runtime *Runtime) updateSession(ctx context.Context, session *runtimeSessi
 			return reply
 		}
 	}
-	if !replay {
+	if acceptInput {
 		runtime.cancelWatch(session)
 	}
 	if command.Kind != "action" {
@@ -507,6 +547,9 @@ func (runtime *Runtime) updateSession(ctx context.Context, session *runtimeSessi
 			return reply
 		}
 	}
+	if command.Kind == "action" {
+		return runtime.action(context.WithValue(ctx, actionRequestKey{}, command.RequestID), session, command, reply)
+	}
 	// Persist the latest input with the unseen append, without consuming it.
 	if command.Kind == "checkpoint" && unapplied != nil {
 		if _, supplied := draftValues[unapplied.Field]; supplied {
@@ -518,13 +561,7 @@ func (runtime *Runtime) updateSession(ctx context.Context, session *runtimeSessi
 	}
 	// The continuation checks its input identity before returning the cached
 	// result. A replay must leave the live editor and its revision alone.
-	if !replay {
-		if unapplied == nil || reconcileAppend {
-			session.appendRequest = ""
-		}
-		session.revision = command.Revision
-	}
-	if !replay && session.editor != nil && command.Kind != "action" {
+	if acceptInput && session.editor != nil {
 		if command.Kind == "complete" {
 			record := session.actions[command.RequestID]
 			// An admitted save matches the normalized snapshot it submitted.
@@ -538,6 +575,12 @@ func (runtime *Runtime) updateSession(ctx context.Context, session *runtimeSessi
 			return reply
 		}
 		session.editor.Checkpoint(values)
+	}
+	if acceptInput {
+		if unapplied == nil || reconcileAppend {
+			session.appendRequest = ""
+		}
+		session.revision = command.Revision
 	}
 	switch command.Kind {
 	case "checkpoint", "leave":
@@ -572,8 +615,6 @@ func (runtime *Runtime) updateSession(ctx context.Context, session *runtimeSessi
 		if command.Kind == "leave" && command.Choice == "keep" && reply.Error == nil && reply.Editor != nil && !reply.Editor.Pending && !reply.Editor.Unknown && reply.Editor.DraftStored {
 			reply.Editor.CanLeave = true
 		}
-	case "action":
-		return runtime.action(context.WithValue(ctx, actionRequestKey{}, command.RequestID), session, command, reply)
 	case "respond":
 		return runtime.respond(ctx, session, command, reply)
 	case "file-result":
@@ -582,8 +623,6 @@ func (runtime *Runtime) updateSession(ctx context.Context, session *runtimeSessi
 		return runtime.serviceResult(ctx, session, command, reply)
 	case "complete":
 		return runtime.complete(ctx, session, command, reply, reconcileAppend)
-	default:
-		reply.Error = commandFailure("invalid_request", "Unknown mobile command.")
 	}
 	return reply
 }
