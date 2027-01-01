@@ -2503,6 +2503,10 @@ enum StatusBarChecks {
 
         let cardSheet = controller.perform(lightReq.statusBar!, owner: "sheet", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: false, applyAppearance: { refreshes += 1 })
         precondition(cardSheet.status == "unsupported" && refreshes == 0)
+        let cardSheetDark = controller.perform(darkReq.statusBar!, owner: "sheet", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: false, applyAppearance: { refreshes += 1 })
+        precondition(cardSheetDark.status == "unsupported" && refreshes == 0)
+        let cardSheetReset = controller.perform(resetReq.statusBar!, owner: "sheet", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: false, applyAppearance: { refreshes += 1 })
+        precondition(cardSheetReset.status == "completed" && refreshes == 0)
 
         // Reset when idle completes without redundant appearance refresh.
         let idleReset = controller.perform(resetReq.statusBar!, owner: "s1", canApply: true, viewControllerBased: true, supportsStatusBar: true, controlsStatusBarAppearance: true, applyAppearance: { refreshes += 1 })
