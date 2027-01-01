@@ -37,7 +37,7 @@ var (
 
 var capabilityMatrix = map[Capability]CapabilitySpec{
 	CapabilityAnnouncement:           {Capability: CapabilityAnnouncement, Renderers: allRenderers, Verification: VerifyEmulator},
-	CapabilityAppSettings:            {Capability: CapabilityAppSettings, Renderers: []string{"android", "webview"}, Verification: VerifyEmulator},
+	CapabilityAppSettings:            {Capability: CapabilityAppSettings, Renderers: mobileWebRenderers, Verification: VerifyEmulator},
 	CapabilityAR:                     {Capability: CapabilityAR, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "AR tracking and plane placement require a physical camera and motion sensors"},
 	CapabilityAudio:                  {Capability: CapabilityAudio, Renderers: mobileWebRenderers, Verification: VerifyRealDevice, RealDeviceReason: "microphone capture, Bluetooth/wired headsets, audio route switching, and OS interruptions require a physical device"},
 	CapabilityBackgroundJobs:         {Capability: CapabilityBackgroundJobs, Renderers: []string{"android"}, Verification: VerifyRealDevice, RealDeviceReason: "OS background job scheduling, Doze mode, and process restart require a physical device"},

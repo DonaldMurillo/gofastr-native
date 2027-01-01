@@ -95,6 +95,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             "quick-actions/v1": "available",
             "spotlight/v1": "available",
             "open-url/v1": "available",
+            "app-settings/v1": "available",
             "system-handoff/v1": handoffOperations.isEmpty ? "unavailable" : "available",
             "ar/v1": "available",
             "audio/v1": "available",
@@ -155,7 +156,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         queue.async {
             let decoded = Result { () throws -> MobileServiceRequest in
                 let request = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(requestJSON.utf8))
-                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.quickActions != nil || request.spotlight != nil {
+                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil {
                     throw MobileServiceFailure.unsupported
                 }
                 if request.passkey != nil, !allowPasskeys {
@@ -392,7 +393,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             performClipboard(clipboard, token: token)
             return
         }
-        if request.openURL != nil || request.handoff != nil {
+        if request.openURL != nil || request.handoff != nil || request.appSettings != nil {
             // UIKit owns the handoff once submitted. Wait for its result.
             durableServiceActive = true
             let open: (URL, @escaping (Bool) -> Void) -> Void = { url, completed in
@@ -403,6 +404,13 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 self.durableServiceActive = false
                 self.finish(token, result)
             }
+            request.appSettings?.perform(canPresent: canPresent, open: { callback in
+                guard let target = URL(string: UIApplication.openSettingsURLString) else {
+                    callback(false)
+                    return
+                }
+                open(target, callback)
+            }, completion: settle)
             request.openURL?.perform(open: open, completion: settle)
             request.handoff?.perform(open: open, completion: settle)
             return

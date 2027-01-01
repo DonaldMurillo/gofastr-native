@@ -85,6 +85,7 @@ struct MobileServiceRequest: Codable {
     var print: MobilePrintRequest? = nil
     var browser: MobileBrowserRequest? = nil
     var openURL: MobileOpenURLRequest? = nil
+    var appSettings: MobileAppSettingsRequest? = nil
     var handoff: MobileSystemHandoffRequest? = nil
     let clipboard: MobileClipboardRequest?
     let audio: MobileAudioRequest?
@@ -114,7 +115,7 @@ struct MobileServiceRequest: Codable {
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, handoff != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, quickActions != nil, spotlight != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, appSettings != nil, handoff != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, quickActions != nil, spotlight != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
@@ -126,6 +127,7 @@ struct MobileServiceRequest: Codable {
         }
         try browser?.validate()
         try openURL?.validate()
+        try appSettings?.validate()
         if let handoff {
             guard commit != true else { throw MobileServiceFailure.invalid }
             try handoff.validate()
@@ -168,6 +170,35 @@ struct MobileServiceRequest: Codable {
         try iap?.validate()
         try storeReview?.validate()
         try `extension`?.validate()
+    }
+}
+
+struct MobileAppSettingsResult: Codable {
+    let handedOff: Bool
+}
+
+struct MobileAppSettingsRequest: Codable {
+    let operation: String
+
+    func validate() throws {
+        guard operation == "open-app" else { throw MobileServiceFailure.unsupported }
+    }
+
+    func perform(canPresent: Bool, open: (@escaping (Bool) -> Void) -> Void,
+                 completion: @escaping (MobileServiceResult) -> Void) {
+        guard operation == "open-app" else {
+            completion(MobileServiceResult(status: "unsupported"))
+            return
+        }
+        guard canPresent else {
+            completion(MobileServiceResult(status: "cancelled"))
+            return
+        }
+        open { accepted in
+            completion(accepted
+                ? MobileServiceResult(status: "completed", appSettings: MobileAppSettingsResult(handedOff: true))
+                : MobileServiceResult(status: "failed", message: "iOS could not open app settings."))
+        }
     }
 }
 
@@ -562,6 +593,7 @@ struct MobileServiceResult: Codable {
     var network: MobileNetworkResult?
     var deviceInfo: MobileDeviceInfoResult?
     var storeReview: MobileStoreReviewResult?
+    var appSettings: MobileAppSettingsResult?
     var audioRoute: MobileAudioRouteSelectionResult? = nil
     var transcript: String?
     var speechCapabilities: MobileSpeechStatus?
@@ -573,7 +605,7 @@ struct MobileServiceResult: Codable {
         case status, message, permission, identifier, file, durationMillis
         case incomingShare, secureStorage, location, calendar, widget, quickActions, spotlight, contacts
         case scan, ar, authentication, passkey, refresh, push, iap
-        case network, deviceInfo, storeReview, audioRoute, transcript, speechCapabilities
+        case network, deviceInfo, storeReview, appSettings, audioRoute, transcript, speechCapabilities
         case extensionResult = "extension"
         case clipboard
     }
@@ -609,6 +641,7 @@ struct MobileServiceResult: Codable {
             if let extensionResult { value["extension"] = extensionResult }
             if let iap, let data = try? JSONEncoder().encode(iap), let encoded = try? JSONSerialization.jsonObject(with: data) { value["iap"] = encoded }
             if let clipboard, let encoded = clipboard.wire { value["clipboard"] = encoded }
+            if let appSettings { value["appSettings"] = ["handedOff": appSettings.handedOff] }
             if let storeReview { value["storeReview"] = ["handedOff": storeReview.handedOff] }
             if let audioRoute { value["audioRoute"] = audioRoute.wire }
         }
