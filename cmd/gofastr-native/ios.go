@@ -91,7 +91,6 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		}
 	}
 	iosWork := filepath.Join(work, "ios")
-	plist := filepath.Join(iosWork, "Info.plist")
 	sources, err := prepareIOSHost(r, a, iosWork)
 	if err != nil {
 		return "", err
@@ -108,6 +107,9 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		"-framework", "Contacts", "-framework", "ContactsUI", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-lresolv",
 		"-o", filepath.Join(appDir, a.Exe)}
 	args = append(append(args, iosFrameworkArgs(a.Extensions)...), sources...)
+	if a.IOSAppIntents != "" {
+		args = append(args, intentCompilerFlags(iosWork)...)
+	}
 	// The simulator reads entitlements from this section. They stay out of the
 	// ad hoc signature, because macOS refuses to start a process whose ad hoc
 	// signature claims restricted ones such as keychain-access-groups.
@@ -123,15 +125,7 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 	if err := r.run("compile the Swift host and link the Go framework", "xcrun", args...); err != nil {
 		return "", err
 	}
-	if err := r.do("copy Info.plist into the bundle", func() error {
-		return projectfs.CopyFileOwnerOnly(plist, filepath.Join(appDir, "Info.plist"))
-	}); err != nil {
-		return "", err
-	}
-	if err := addIOSIcon(r, a, work, appDir, t); err != nil {
-		return "", err
-	}
-	if err := addIOSPrivacyManifest(r, a, appDir); err != nil {
+	if err := addIOSResources(r, a, work, appDir, sdk, t); err != nil {
 		return "", err
 	}
 	if err := buildIOSExtensions(r, a, work, appDir, sdk, t, signer); err != nil {
@@ -146,10 +140,32 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 	return appDir, nil
 }
 
+func addIOSResources(r *runner, a app, work, appDir, sdk string, t iosTarget) error {
+	iosWork := filepath.Join(work, "ios")
+	if err := r.do("copy Info.plist into the bundle", func() error {
+		return projectfs.CopyFileOwnerOnly(filepath.Join(iosWork, "Info.plist"), filepath.Join(appDir, "Info.plist"))
+	}); err != nil {
+		return err
+	}
+	if err := addIOSIcon(r, a, work, appDir, t); err != nil {
+		return err
+	}
+	if err := addIOSPrivacyManifest(r, a, appDir); err != nil {
+		return err
+	}
+	if a.IOSAppIntents != "" {
+		return extractIntentMetadata(r, a, iosWork, appDir, sdk, t)
+	}
+	return nil
+}
+
 func (a app) iosBindPackages() []string {
 	packages := []string{a.PkgPath}
 	if a.Renderer == "native" && a.HostTemplate == "" {
 		packages = append(packages, "github.com/DonaldMurillo/gofastr-native/render/ios/iosfilebind")
+		if a.IOSAppIntents != "" {
+			packages = append(packages, "github.com/DonaldMurillo/gofastr-native/render/ios/iosintentbind")
+		}
 		for _, d := range a.Extensions {
 			for _, bind := range d.manifest.IOS.Bind {
 				packages = append(packages, d.importPath+"/"+bind)
@@ -207,6 +223,13 @@ func prepareIOSHost(r *runner, a app, directory string) ([]string, error) {
 		return nil, err
 	}
 	sources = slices.Concat(sources, rendererSources, extensionSources)
+	if a.IOSAppIntents != "" {
+		path, err := generateIOSAppIntents(r, a.IOSAppIntents, directory)
+		if err != nil {
+			return nil, err
+		}
+		sources = append(sources, path)
+	}
 	if a.Renderer != "native" {
 		hostSources, err := copyIOSLibrary(r, hostios.Sources, filepath.Join(directory, "host"), "WebView service adapter")
 		if err != nil {

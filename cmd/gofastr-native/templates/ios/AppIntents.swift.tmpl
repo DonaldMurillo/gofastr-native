@@ -1,0 +1,39 @@
+#if canImport(AppIntents)
+import AppIntents
+import UIKit
+{{range .}}
+@available(iOS 16.0, *)
+struct GofastrIntent_{{id .ID}}: AppIntent {
+    static var title: LocalizedStringResource = {{swift .Title}}
+{{if .Description}}    static var description = IntentDescription({{swift .Description}})
+{{end}}    static var openAppWhenRun: Bool = true
+{{range .Parameters}}
+    @Parameter(title: {{swift .Title}})
+    var input_{{id .ID}}: String{{if .Optional}}?{{end}}
+{{end}}
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard let app = UIApplication.shared.delegate as? AppDelegate else {
+            throw CocoaError(.userCancelled)
+        }
+        try app.openAppIntent({{target .}}, values: [{{if .Parameters}}
+{{range .Parameters}}            {{swift .ID}}: input_{{id .ID}},
+{{end}}        {{else}}:{{end}}])
+        return .result()
+    }
+}
+{{end}}
+@available(iOS 16.0, *)
+struct GofastrAppShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+{{range .}}        AppShortcut(
+            intent: GofastrIntent_{{id .ID}}(),
+            phrases: [
+{{range .Phrases}}                {{phrase .}},
+{{end}}            ],
+            shortTitle: {{swift (or .ShortTitle .Title)}},
+            systemImageName: {{swift (or .SystemImage "app")}}
+        )
+{{end}}    }
+}
+#endif

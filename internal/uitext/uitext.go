@@ -3,10 +3,31 @@
 package uitext
 
 import (
+	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
+
+// LocalRoute checks the destination a widget or shortcut hands to a native host.
+func LocalRoute(route string) bool {
+	parsed, err := url.ParseRequestURI(route)
+	if err != nil || !Plain(route, 2048) || strings.ContainsFunc(route, unicode.IsSpace) || !strings.HasPrefix(route, "/") || strings.HasPrefix(route, "//") || strings.ContainsAny(route, "#\\") || parsed.IsAbs() || parsed.Host != "" {
+		return false
+	}
+	// A single decoded path must not introduce authority, backslashes, controls,
+	// or traversal that changes the destination after native URL parsing.
+	decoded, decodeErr := url.PathUnescape(route)
+	if decodeErr != nil || strings.Contains(strings.ToLower(parsed.RawPath), "%2f") || strings.Contains(parsed.Path, "//") || strings.ContainsAny(parsed.Path, "\\?#") || !Plain(decoded, 2048) {
+		return false
+	}
+	for _, part := range strings.Split(parsed.Path, "/") {
+		if part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
 
 // Plain reports whether value is valid UTF-8, at most maximum bytes long,
 // and free of control characters.

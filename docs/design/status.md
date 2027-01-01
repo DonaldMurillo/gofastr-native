@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Native iOS builds can opt into [App Intents and Siri Shortcuts](../ios-app-intents.md)
+  with `--ios-app-intents ./cmd/shortcuts`. A Go command declares the actions,
+  phrases and text parameters. UIKit opens a local screen through its existing
+  navigation guards. The starter example opens an item draft for review.
+  Go tests cover declaration validation, Swift generation and routing.
+  Simulator, device, Siri and accessibility checks NOT RUN.
+
 - UIKit and Android can [replace a finished form](../mobile-runtime.md#leaving-a-completed-form)
   and load an action destination once. UIKit shows progress during slow
   actions without changing the title. Long grouped labels wrap beside switches.

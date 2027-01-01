@@ -70,7 +70,7 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 
 | Path | What it shows |
 |---|---|
-| [`examples/starter`](examples/starter) | What `init` generates, kept in the repository. |
+| [`examples/starter`](examples/starter) | The `init` scaffold plus a sample Go command for [iOS App Intents and Siri Shortcuts](docs/ios-app-intents.md). |
 | [`examples/notes`](examples/notes) | One Notes service with phone, web, terminal and desktop presentations. The desktop editor exercises text fields, validation and draft recovery. |
 | [`examples/gallery`](examples/gallery) | Screen contracts and a searchable matrix of negotiated capabilities and operations. |
 | [`examples/customcomponent`](examples/customcomponent) | A standalone Go module with an interactive bar chart for UIKit and native Android. |

@@ -1,5 +1,6 @@
 //gofastr:test-reads extension/blockeditor/
 //gofastr:test-reads extension/rtc/
+//gofastr:test-reads examples/starter/
 
 package main
 
@@ -11,6 +12,7 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"image"
@@ -30,7 +32,10 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/provision"
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/report"
+	"github.com/DonaldMurillo/gofastr-native/examples/starter/screens"
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/nativeui/appintents"
+	"github.com/DonaldMurillo/gofastr-native/render/ios/iosintentbind"
 )
 
 const (
@@ -278,6 +283,156 @@ func TestIOSAppStoreRealActoolAndBundleVerification(t *testing.T) {
 		if c.Status != "PASS" {
 			t.Errorf("%q = %s (%s)", c.Name, c.Status, c.Detail)
 		}
+	}
+	t.Run("AppIntents", func(t *testing.T) {
+		source := mustVal(generateIOSAppIntents(r, starterShortcuts, work))(t)
+		entry := filepath.Join(work, "App.swift")
+		mustWrite(t, entry, `import UIKit
+@main final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func openAppIntent(_ declaration: String, values: [String: String?]) throws {}
+}`)
+		target := deviceTarget(a.MinOS)
+		sdk := mustVal(r.output("find SDK", "", "xcrun", "--sdk", target.sdk, "--show-sdk-path"))(t)
+		args := []string{"--sdk", target.sdk, "swiftc", "-parse-as-library", "-O", "-module-name", "GofastrHost",
+			"-target", target.triple, "-sdk", sdk, "-o", filepath.Join(appDir, a.Exe), source, entry}
+		if err := r.run("compile App Intents", "xcrun", append(args, intentCompilerFlags(work)...)...); err != nil {
+			t.Fatalf("%v\n%s", err, &log)
+		}
+		if err := extractIntentMetadata(r, a, work, appDir, sdk, target); err != nil {
+			t.Fatalf("%v\n%s", err, &log)
+		}
+		actions := mustReadStr(t, filepath.Join(appDir, "Metadata.appintents", "extract.actionsdata"))
+		assertContainsAll(t, "extracted intents", actions, "GofastrIntent_new_hitem", "GofastrIntent_items")
+	})
+}
+
+const starterShortcuts = "../../examples/starter/cmd/shortcuts"
+
+func TestIOSAppIntentsMetadata(t *testing.T) {
+	bundle := t.TempDir()
+	path := filepath.Join(bundle, "Metadata.appintents", "extract.actionsdata")
+	if verifyIntentMetadata(bundle) == nil {
+		t.Fatal("accepted missing metadata")
+	}
+	for _, data := range []string{"", "{}", `{"actions":{}}`, `{"actions":{"Other":{}}}`} {
+		mustWrite(t, path, data)
+		if verifyIntentMetadata(bundle) == nil {
+			t.Fatalf("accepted metadata %q", data)
+		}
+	}
+	mustWrite(t, path, `{"actions":{"GofastrIntent_create":{}}}`)
+	must(t, verifyIntentMetadata(bundle))
+}
+
+func TestIOSAppIntentSource(t *testing.T) {
+	declarations := appintents.Shortcuts{
+		{ID: "a-b", Title: `Add "Milk" \(.bad) 🥛`, Description: "A\u2028B", TargetRoute: "/create",
+			Phrases: []string{`Add "Milk" in {app} \(.bad)`}, Parameters: []appintents.Parameter{
+				{ID: "class", Title: "Task"}, {ID: "1.note", Title: "Note", Optional: true},
+			}},
+		{ID: "a_hb", Title: "Open pinned", TargetRoute: "/pinned", Phrases: []string{"Show pinned in {app}"}},
+	}
+	data := mustVal(json.Marshal(declarations))(t)
+	got := string(mustVal(renderIOSAppIntents(data))(t))
+	assertContainsAll(t, "App Intents", got, "#if canImport(AppIntents)", "@available(iOS 16.0, *)", "import AppIntents",
+		"struct GofastrIntent_a_hb: AppIntent", "struct GofastrIntent_a_uhb: AppIntent",
+		`LocalizedStringResource = "Add \"Milk\" \\(.bad) 🥛"`, `IntentDescription("A\u{2028}B")`,
+		`@Parameter(title: "Task")`, "var input_class: String", "var input_1_dnote: String?", `"1.note": input_1_dnote`,
+		"openAppWhenRun: Bool = true", "@MainActor", "try app.openAppIntent(", `\"TargetRoute\":\"/create\"`, "values: [:]",
+		"AppShortcutsProvider", `"Add \"Milk\" in \(.applicationName) \\(.bad)"`, `shortTitle: "Open pinned"`, `systemImageName: "app"`)
+	if strings.Count(got, "AppShortcut(") != 2 || got != string(mustVal(renderIOSAppIntents(data))(t)) {
+		t.Fatal("missing or unstable shortcuts")
+	}
+	for _, invalid := range []string{"null", "[]", "bad", "[{}]", string(data) + "[]", `[{"Action":"delete"}]`, "\xff"} {
+		if _, err := renderIOSAppIntents([]byte(invalid)); err == nil {
+			t.Errorf("accepted %q", invalid)
+		}
+	}
+}
+
+func TestIOSAppIntentsHost(t *testing.T) {
+	r := &runner{ctx: context.Background(), out: io.Discard}
+	a, dir := nativeApp(t), t.TempDir()
+	path := filepath.Join(dir, "renderer", intentSource)
+	plain := mustVal(prepareIOSHost(r, a, dir))(t)
+	if slices.Contains(plain, path) {
+		t.Fatal("default host includes App Intents")
+	}
+	assertNotExists(t, path)
+	assertNotContainsAny(t, "default host", mustReadStr(t, filepath.Join(dir, "App.swift")), "Iosintentbind", "openAppIntent")
+	a.IOSAppIntents = starterShortcuts
+	sources := mustVal(prepareIOSHost(r, a, dir))(t)
+	if !slices.Contains(sources, path) {
+		t.Fatal("App Intents missing from compile inputs")
+	}
+	assertContainsAll(t, "shortcuts", mustReadStr(t, path), `"Create an item in \(.applicationName)"`, `"Add a to-do in \(.applicationName)"`, `shortTitle: "New Item"`, `systemImageName: "plus.circle"`)
+	assertContainsAll(t, "host", mustReadStr(t, filepath.Join(dir, "App.swift")), "IosintentbindRoute(", "values.compactMapValues", "renderer.openAppIntentRoute(route)")
+	assertNotContainsAny(t, "plist", mustReadStr(t, filepath.Join(dir, "Info.plist")), "NSSiriUsageDescription", "CFBundleURLTypes")
+	assertContainsAll(t, "renderer", mustReadStr(t, filepath.Join(dir, "renderer", "GofastrNative.swift")), "func openAppIntentRoute(", "pendingStartupRoute = MobilePendingRoute(", "return openLocalRoute(route)")
+	must(t, pruneGeneratedSources(r, []string{filepath.Join(dir, "renderer")}, plain))
+	assertNotExists(t, path)
+}
+
+func TestIOSAppIntentsPlan(t *testing.T) {
+	session := devSession{pkg: starterPkg}
+	if !slices.Equal(session.buildWatchQueries(), []watchQuery{{pattern: starterPkg}}) {
+		t.Fatal("unexpected default watch packages")
+	}
+	session.a.IOSAppIntents = starterShortcuts
+	if !slices.Equal(session.buildWatchQueries(), []watchQuery{{pattern: starterPkg}, {pattern: starterShortcuts}}) {
+		t.Fatal("dev must rebuild when the declarations change")
+	}
+	for _, tc := range [][]string{
+		{"build", "--platform", "android-emu", "--renderer", "native"},
+		{"build", "--platform", "ios-sim", "--renderer", "webview"},
+		{"doctor", "--platform", "ios-device"},
+	} {
+		assertCLI(t, 2, "--ios-app-intents", append(tc, "--ios-app-intents", "./cmd/shortcuts", "--pkg", starterPkg, "--dry-run")...)
+	}
+	args := []string{"build", "--platform", "ios-sim", "--renderer", "native", "--pkg", starterPkg, "--dry-run"}
+	plain, _ := assertCLI(t, 0, "", args...)
+	assertNotContainsAny(t, "plain plan", plain, "iosintentbind", intentSource, "appintentsmetadataprocessor", "-emit-const-values")
+	assertCLI(t, 2, "--ios-app-intents", append(args, "--ios-app-intents=-exec")...)
+	plan, _ := assertCLI(t, 0, "", append(args, "--ios-app-intents", "./missing-command")...)
+	assertContainsAll(t, "intent plan", plan, "go run -mod=readonly ./missing-command", "iosintentbind", intentSource, "-framework AppIntents", "-emit-const-values-path", "appintentsmetadataprocessor", "--swift-const-vals-list", "--compile-time-extraction")
+	if strings.Index(plan, "appintentsmetadataprocessor") > strings.Index(plan, "codesign") {
+		t.Fatal("metadata added after signing")
+	}
+}
+
+func TestIOSAppIntentDispatch(t *testing.T) {
+	r := &runner{ctx: context.Background(), out: io.Discard}
+	data := mustVal(r.outputBytes("read shortcuts", nil, "go", "run", "-mod=readonly", starterShortcuts))(t)
+	var shortcuts appintents.Shortcuts
+	must(t, json.Unmarshal(data, &shortcuts))
+	app := mustVal(screens.New(mustVal(screens.OpenStore(t.TempDir()))(t)))(t)
+	for _, i := range shortcuts {
+		mustVal(app.Resolve(i.TargetRoute))(t)
+	}
+	declaration := string(mustVal(json.Marshal(shortcuts[0]))(t))
+	route := mustVal(iosintentbind.Route(declaration, `{"title":"Fish & chips + tea #1"}`))(t)
+	screen := mustVal(app.Render(context.Background(), route, nil))(t)
+	if screen.Form == nil || screen.Form.Fields[0].Value != "Fish & chips + tea #1" {
+		t.Fatalf("prefill failed: %+v", screen.Form)
+	}
+	list := mustVal(app.Render(context.Background(), app.Root(), nil))(t)
+	if len(list.List.Rows) != 0 {
+		t.Fatal("opening a shortcut saved an item")
+	}
+	for _, inputs := range []string{`{}`, `null`, `[]`, `{"title":true}`, `{"title":"private","action":"save"}`, strings.Repeat(" ", 16385)} {
+		if _, err := iosintentbind.Route(declaration, inputs); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatalf("invalid input: %v", err)
+		}
+	}
+}
+
+func TestIOSAppIntentsCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
+	requireIOSDeviceSDK(t)
+	a := mustVal(newApp("github.com/DonaldMurillo/gofastr-native/examples/starter/starter", "starter", "", "", ""))(t)
+	a.Renderer, a.IOSAppIntents = "native", starterShortcuts
+	var out bytes.Buffer
+	if _, err := buildIOSFor(&runner{ctx: t.Context(), out: &out}, a, t.TempDir(), deviceTarget(a.MinOS), nil, false); err != nil {
+		t.Fatalf("%v\n%s", err, &out)
 	}
 }
 

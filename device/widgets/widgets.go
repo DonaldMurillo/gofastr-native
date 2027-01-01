@@ -5,9 +5,7 @@ package widgets
 import (
 	"encoding/json"
 	"errors"
-	"net/url"
 	"strings"
-	"unicode"
 
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
@@ -79,7 +77,7 @@ func (request Request) Validate() error {
 }
 
 func (snapshot Snapshot) Validate() error {
-	if !uitext.Plain(snapshot.Title, 200) || snapshot.Title == "" || !uitext.Multiline(snapshot.Text, 2048) || !localRoute(snapshot.Route) || len(snapshot.Items) > MaxItems || len(snapshot.Actions) > MaxActions {
+	if !uitext.Plain(snapshot.Title, 200) || snapshot.Title == "" || !uitext.Multiline(snapshot.Text, 2048) || !uitext.LocalRoute(snapshot.Route) || len(snapshot.Items) > MaxItems || len(snapshot.Actions) > MaxActions {
 		return errors.New("widgets: invalid snapshot text, route, item count, or action count")
 	}
 	seen := map[string]bool{}
@@ -91,7 +89,7 @@ func (snapshot Snapshot) Validate() error {
 	}
 	seenActions := map[string]bool{}
 	for _, action := range snapshot.Actions {
-		if action.ID == "" || !uitext.Token(action.ID, 64) || seenActions[action.ID] || strings.TrimSpace(action.Label) == "" || !uitext.Plain(action.Label, 64) || !localRoute(action.Route) {
+		if action.ID == "" || !uitext.Token(action.ID, 64) || seenActions[action.ID] || strings.TrimSpace(action.Label) == "" || !uitext.Plain(action.Label, 64) || !uitext.LocalRoute(action.Route) {
 			return errors.New("widgets: invalid or duplicate action")
 		}
 		seenActions[action.ID] = true
@@ -112,23 +110,4 @@ func (request Request) Accept(state State) error {
 		return errors.New("widgets: result does not match the requested change")
 	}
 	return nil
-}
-
-func localRoute(route string) bool {
-	parsed, err := url.ParseRequestURI(route)
-	if err != nil || !uitext.Plain(route, 2048) || strings.ContainsFunc(route, unicode.IsSpace) || !strings.HasPrefix(route, "/") || strings.HasPrefix(route, "//") || strings.ContainsAny(route, "#\\") || parsed.IsAbs() || parsed.Host != "" {
-		return false
-	}
-	// A single decoded path must not introduce authority, backslashes, controls,
-	// or traversal that changes the destination after native URL parsing.
-	decoded, decodeErr := url.PathUnescape(route)
-	if decodeErr != nil || strings.Contains(strings.ToLower(parsed.RawPath), "%2f") || strings.Contains(parsed.Path, "//") || strings.ContainsAny(parsed.Path, "\\?#") || !uitext.Plain(decoded, 2048) {
-		return false
-	}
-	for _, part := range strings.Split(parsed.Path, "/") {
-		if part == "." || part == ".." {
-			return false
-		}
-	}
-	return true
 }
