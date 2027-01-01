@@ -251,9 +251,10 @@ same.
 
 **Keep the screen on.** Ask for it while a file is on its way, with
 `nativeui.ServiceRequest{KeepAwake: &keepawake.Request{Enabled: true}}`
-([Android keep-awake](android.md#keep-awake)). Native Android, Win32 and the GPU
-windows offer it. UIKit does not yet: on an iPhone the person keeps the app
-open, and a locked phone ends the transfer as above.
+([Android keep-awake](android.md#keep-awake), [UIKit keep-awake](../render/ios/docs/services.md#keep-awake)).
+Native Android, UIKit (iOS/iPadOS), Win32 and the GPU windows offer it while the
+transfer screen stays in the foreground; leaving the screen, locking the phone,
+or switching apps releases keep-awake and can end the transfer as above.
 
 **Another network.** `NetworkChanged` is for a move from Wi-Fi to mobile data
 and back. The room does what `Resume` does: a server connection that still

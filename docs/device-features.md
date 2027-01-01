@@ -177,7 +177,7 @@ Capabilities marked `real-device-required` — including `keep-awake/v1`,
 `motion/v1`, `location/v1`, `secure-storage/v1`, `passkeys/v1`, `push/v1`,
 `background-refresh/v1`, `background-jobs/v1`, `audio/v1`,
 `speech-recognition/v1`, `text-to-speech/v1`, `iap/v1`, `photos/v1`,
-`widgets/v1`, `viewport/v1`, and `window-brightness/v1` — cannot be signed off
+`widgets/v1`, `viewport/v1`, `screen-orientation/v1`, and `window-brightness/v1` — cannot be signed off
 by unit tests or simulators alone. Running `gofastr-native inspect --pkg <pkg>`
 reports every required `real-device-required` capability as
 `Pending real-device check` with the hardware reason.

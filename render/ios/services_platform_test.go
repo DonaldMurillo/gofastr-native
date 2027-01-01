@@ -2233,6 +2233,18 @@ enum KeepAwakeChecks {
         controller.releaseAll()
         precondition(!idleDisabled && writes == [true, true, false])
 
+        // Deallocating the controller while active restores the baseline idle timer state.
+        var deinitIdle = false
+        do {
+            let scoped = MobileKeepAwakeController(
+                readIdleTimerDisabled: { deinitIdle },
+                writeIdleTimerDisabled: { deinitIdle = $0 }
+            )
+            _ = scoped.perform(enableReq.keepAwake!, owner: "scoped", canApply: true)
+            precondition(deinitIdle)
+        }
+        precondition(!deinitIdle)
+
         var legacy = MobileHelloNegotiation(capabilities: ["keep-awake/v1": "available"], operations: ["keep-awake/v1": ["set"]])
         precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
         precondition(legacy.capabilities["keep-awake/v1"] == nil && legacy.operations.isEmpty)
@@ -2256,11 +2268,14 @@ func TestScreenOrientationWiring(t *testing.T) {
 			"override var supportedInterfaceOrientations: UIInterfaceOrientationMask",
 			"host.releaseAllOrientation(in: window)",
 			"host.releaseOrientation(owner: keepAwakeOwner, in: viewIfLoaded?.window)",
+			"host.orientation.isOwned(by: keepAwakeOwner)",
+			"host.recheckOrientationFullScreen(in: window)",
 			"var orientationController: MobileScreenOrientationController { host.orientation }",
 		},
 		"GofastrNavigation.swift": {
 			"class MobileNavigationController: UINavigationController",
 			"override var supportedInterfaceOrientations: UIInterfaceOrientationMask",
+			"(selectedViewController as? UINavigationController)?.topViewController ?? selectedViewController",
 		},
 		"GofastrScreenOrientation.swift": {
 			"UIWindowScene.GeometryPreferences.iOS",
@@ -2305,6 +2320,11 @@ enum ScreenOrientationChecks {
         precondition(!MobileOrientationMask.supportsGeometryUpdate(isPad: false, isCatalyst: true, ios16OrNewer: true, requiresFullScreen: true))
         precondition(!MobileOrientationMask.supportsGeometryUpdate(isPad: true, isCatalyst: false, ios16OrNewer: true, requiresFullScreen: false))
         precondition(MobileOrientationMask.supportsGeometryUpdate(isPad: true, isCatalyst: false, ios16OrNewer: true, requiresFullScreen: true))
+
+        precondition(MobileOrientationMask.declaredMask(infoDictionary: nil, isPad: false) == .allButUpsideDown)
+        precondition(MobileOrientationMask.declaredMask(infoDictionary: nil, isPad: true) == .all)
+        let upsideDownOnly = MobileOrientationMask.fromInfoPlistStrings(["UIInterfaceOrientationPortraitUpsideDown"])
+        precondition(upsideDownOnly.resolvedTarget(for: "portrait") == .portraitUpsideDown)
 
         let iphoneInfo: [String: Any] = ["UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"]]
         let iphoneDeclared = MobileOrientationMask.declaredMask(infoDictionary: iphoneInfo, isPad: false)

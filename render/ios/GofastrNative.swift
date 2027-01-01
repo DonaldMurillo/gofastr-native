@@ -1273,14 +1273,11 @@ public final class GofastrNativeRenderer {
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
-            self.suspend()
-            MobileComponentExtensions.leftSinceAction = true
-            self.host.publishVisibility(false)
-            self.lockProtectedScreens()
+            self.host.releaseAllScreenOverrides(in: self.window)
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
-            self.suspend()
+            self.host.releaseAllScreenOverrides(in: self.window)
         })
         return window
     }
