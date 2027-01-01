@@ -1361,6 +1361,9 @@ enum ViewPrimitiveChecks {
         }
         precondition(handlePan.isHandle && handlePan.dragSourceView === card && grip.isUserInteractionEnabled,
                      "DragHandle recognizer must bind to the parent draggable card and enable interaction")
+        let gripCenterInCard = card.convert(CGPoint(x: grip.bounds.midX, y: grip.bounds.midY), from: grip)
+        precondition(card.hitTest(gripCenterInCard, with: nil) === grip,
+                     "transparent drag handle must receive hit-test touches directly")
         guard let cardHold = card.gestureRecognizers?.compactMap({ $0 as? MobileDragSourceHoldRecognizer }).first else {
             fatalError("DragHandle must keep the parent HoldDelayMs recognizer intact")
         }
