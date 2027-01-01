@@ -93,12 +93,12 @@ cr_reviewers=$(jq -r '
   | .[] | "  ! [\(.user.login)] CHANGES_REQUESTED on \(.commit_id // "unknown" | .[0:10])"' <<<"$reviews_json")
 cr_count=$(printf '%s\n' "$cr_reviewers" | grep -c '^  ! ' || true)
 
-# Check latest GoFastr Agent Review bot summary comment for body-dumped "### Must be fixed".
-body_mustfix=$(jq -r --arg sha "$head_sha" '
+# Check latest GoFastr Agent Review bot summary comment for body-dumped "### Must be fixed" on the current head.
+body_mustfix=$(jq -r --arg sha "$head_sha" --arg short "$head_short" '
   map(select(.user.type == "Bot" and ((.body // "") | startswith("<!-- gofastr-agent-review summary -->"))))
   | last // empty
+  | select($short != "" and (((.body // "") | contains($sha)) or ((.body // "") | contains($short))))
   | select((.body // "") | contains("### Must be fixed"))
-  | select(($sha != "" and ((.body // "") | contains($sha))) or ((.body // "") | contains("Changes requested")))
   | "  ! GoFastr Agent Review summary lists unaddressed \"### Must be fixed\" items"' <<<"$issue_comments_json")
 body_mustfix_count=$(printf '%s\n' "$body_mustfix" | grep -c '^  ! ' || true)
 
@@ -117,18 +117,17 @@ substantive_line_comments=$(jq -r --arg sha "$head_sha" '
   )) | length' <<<"$line_comments_json")
 substantive_bot_summaries=$(jq -r --arg skip "$skip_re" --arg sha "$head_sha" --arg short "$head_short" '
   map(select(
-    .user.type == "Bot" and $short != "" and (((.body // "") | contains($sha)) or ((.body // "") | contains($short))) and (
+    .user.type == "Bot" and $short != "" and (((.body // "") | contains($sha)) or ((.body // "") | contains($short))) and
+    ((.body // "") | test($skip; "i") | not) and (
       (((.body // "") | startswith("<!-- gofastr-agent-review summary -->")) and
        ((.body // "") | test("### Risk:|### Summary|<sub>Review "))) or
-      (((.body // "") | test("<!-- codex-pull-request-review-summary -->|<!-- This is an auto-generated comment: summarize by coderabbit")) and # repocheck:allow
-       ((.body // "") | test($skip; "i") | not))
+      ((.body // "") | test("<!-- codex-pull-request-review-summary -->|<!-- This is an auto-generated comment: summarize by coderabbit")) # repocheck:allow
     )
   )) | length' <<<"$issue_comments_json")
 substantive_reviews=$((substantive_pr_reviews + substantive_line_comments + substantive_bot_summaries))
 skipped_issue_notices=$(jq -r --arg skip "$skip_re" '
   map(select(
     .user.type == "Bot" and
-    (((.body // "") | startswith("<!-- gofastr-agent-review summary -->")) | not) and
     ((.body // "") | test($skip; "i"))
   )) | length' <<<"$issue_comments_json")
 skipped_review_notices=$(jq -r --arg skip "$skip_re" '
