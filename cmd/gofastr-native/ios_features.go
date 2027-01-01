@@ -31,7 +31,7 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 	}
 	features := []feature{
 		{a.ReceiveShares, "Share", "GofastrShareExtension", "ShareExtension.plist.tmpl", "GofastrIncomingShares.swift", nil, shareextension.Sources, []string{"UIKit", "Social", "UniformTypeIdentifiers"}, nil},
-		{a.hasIOSWidgetExtension(), "Widget", "GofastrWidgetExtension", "WidgetExtension.plist.tmpl", "GofastrWidgets.swift", []string{"GofastrLiveActivities.swift"}, widgetSources.(fs.ReadFileFS), []string{"SwiftUI", "WidgetKit"}, []string{"ActivityKit"}},
+		{a.hasIOSWidgetExtension(), "Widget", "GofastrWidgetExtension", "WidgetExtension.plist.tmpl", "GofastrWidgets.swift", []string{"GofastrLiveActivities.swift"}, widgetSources.(fs.ReadFileFS), []string{"SwiftUI", "UIKit", "WidgetKit"}, []string{"ActivityKit"}},
 	}
 	for _, f := range features {
 		if !f.enabled {
