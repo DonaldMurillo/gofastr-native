@@ -363,7 +363,7 @@ func TestInspectRecognizesOpenURLCapability(t *testing.T) {
 	}
 	for _, p := range inspectcmd.InspectProfiles() {
 		want := ""
-		if slices.Contains([]string{"android", "android-webview", "uikit", "appkit", "win32", "gtk", "windows-gpu"}, p.Name) {
+		if slices.Contains([]string{"android", "android-webview", "uikit", "appkit", "win32", "gtk", "windows-gpu", "macos-gpu"}, p.Name) {
 			want = "available"
 		}
 		if p.Caps["open-url/v1"] != want {

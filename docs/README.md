@@ -88,6 +88,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 
 ### Optional UIKit and Android adapters
 
+- [Nearby peer discovery](nearby-peers.md) uses Bonjour on iOS and DNS-SD on Android.
 - [Camera controls](camera-controls.md) include preview, zoom, torch, focus and exposure, plus temporary still review on UIKit.
 - [Health data](health.md) covers read-only HealthKit on iOS and Health Connect reads and writes on Android.
 - [Wallet payments](wallet-payments.md) through Apple Pay with a host authorizer or Google Pay with an app provider.
@@ -99,7 +100,6 @@ own guide in [`tui/README.md`](../tui/README.md).
 ### Optional Android adapters
 
 - [USB and serial accessories](usb-accessories.md)
-- [Nearby peer discovery](nearby-peers.md): DNS-SD discovery and advertising.
 - [Geocoding](geocoding.md): forward and reverse lookups.
 - [Offline maps](offline-maps.md): tile-pack storage, not rendering.
 
