@@ -160,3 +160,23 @@ display, Back cancellation and reopening, using a local Gallery build with the
 iOS-only map screen stubbed out. Emulator runtime for expanded `--contacts`,
 physical-device Contacts picker and `READ_CONTACTS` permission prompt, and
 TalkBack checks are **NOT RUN**. See [contacts](contacts-services.md).
+
+## Capability parity and real-device verification matrix
+
+`nativeui.CapabilityMatrix()` is the single source of truth mapping every
+built-in capability in `nativeui.BuiltinCapabilities()` to:
+
+1. The renderers that provide a real implementation (checked against renderer
+   declarations and `inspectcmd.InspectProfiles()` in tests).
+2. The minimum verification tier (`unit`, `simulator-or-emulator`, or
+   `real-device-required`).
+
+Capabilities marked `real-device-required` — including `keep-awake/v1`,
+`haptics/v1`, `camera/v1`, `scanner/v1`, `ar/v1`, `bluetooth-le/v1`, `nfc/v1`,
+`motion/v1`, `location/v1`, `secure-storage/v1`, `passkeys/v1`, `push/v1`,
+`background-refresh/v1`, `background-jobs/v1`, `audio/v1`,
+`speech-recognition/v1`, `text-to-speech/v1`, `iap/v1`, `photos/v1`,
+`widgets/v1`, `viewport/v1`, and `window-brightness/v1` — cannot be signed off
+by unit tests or simulators alone. Running `gofastr-native inspect --pkg <pkg>`
+reports every required `real-device-required` capability as
+`Pending real-device check` with the hardware reason.
