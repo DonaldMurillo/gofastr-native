@@ -12,6 +12,9 @@
 - [Screen inspection](../debugging.md) adds `macos-gpu`, `ios-webview`
   and `tui` profiles. All three opened all 17 Notes screens and the
   Starter root. These profiles simulate capability negotiation.
+- Incoming WebRTC file offers appear once the local data channel can
+  accept them. The regression test covers an offer arriving before the
+  open callback. Browser tests now report ICE candidate counts on failure.
 
 - UIKit and Android can [replace a finished form](../mobile-runtime.md#leaving-a-completed-form)
   and load an action destination once. UIKit shows progress during slow
