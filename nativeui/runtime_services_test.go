@@ -231,11 +231,15 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 		"speak":     {ID: "device", Speech: &speech.Request{Operation: speech.Speak, Text: "Hello", Language: "en-US"}},
 		"recognize": {ID: "device", Speech: &speech.Request{Operation: speech.Recognize}},
 	}
+	definitions["uikit-settings"] = definitions["settings"]
 	for name, definition := range definitions {
 		renderer := "webview"
 		var clipboardOperations []string
 		if definition.Speech != nil || definition.Handoff != nil || definition.AppSettings != nil || definition.BluetoothLE != nil || definition.Authentication != nil {
 			renderer = "android"
+		}
+		if name == "uikit-settings" {
+			renderer = "uikit"
 		}
 		if name == "read" {
 			renderer, clipboardOperations = "android", []string{sharing.ClipboardRead, sharing.ClipboardWrite}
@@ -270,7 +274,7 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 							if outcome.Clipboard == nil || outcome.Clipboard.Text != clipboardText {
 								t.Error("continuation lost the clipboard text")
 							}
-						case "settings":
+						case "settings", "uikit-settings":
 							if outcome.AppSettings == nil || !outcome.AppSettings.HandedOff || outcome.Permission != "" {
 								t.Error("continuation did not receive a handoff-only result")
 							}
@@ -311,7 +315,7 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 						command.ServiceResult.Clipboard = &sharing.ClipboardResult{Text: clipboardText}
 					case "bluetooth":
 						command.ServiceResult.BluetoothLE = &bluetoothle.Result{Devices: []bluetoothle.Device{}}
-					case "settings":
+					case "settings", "uikit-settings":
 						command.ServiceResult.AppSettings = &settings.Result{HandedOff: true}
 					case "status":
 						command.ServiceResult.Permission, command.ServiceResult.Identifier = "denied", definition.Notification.Identifier

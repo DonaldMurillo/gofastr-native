@@ -239,10 +239,10 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 		return fail("invalid_request", "Choose a screen action to start a purchase.")
 	}
 	if def.AppSettings != nil {
-		if !rendererIn(r, "android", "webview") || unavail(CapabilityAppSettings, settings.OpenApp) {
+		if !rendererIn(r, "android", "uikit", "webview") || unavail(CapabilityAppSettings, settings.OpenApp) {
 			return fail("unsupported", "App settings are unavailable in this window.")
 		}
-		if record.resolves != "" {
+		if implicit {
 			return fail("invalid_request", "Choose a screen action to open app settings.")
 		}
 	}

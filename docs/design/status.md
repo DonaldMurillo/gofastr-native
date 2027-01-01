@@ -1,5 +1,26 @@
 # Status
 
+## Unreleased
+
+- UIKit can [open the current app’s settings](../../render/ios/docs/services.md#open-this-apps-settings)
+  through `app-settings/v1` and `open-app`. The handoff requires a foreground
+  action and reports whether iOS accepted the launch. A live Settings handoff
+  on an iPhone or simulator was NOT RUN.
+- The [desktop GPU renderer](desktop-renderers.md) now advertises number
+  fields, secure text fields, sliders, progress, rich text, tables, grids,
+  sectioned lists and list reordering on macOS and Linux as well as Windows.
+  The macOS and Linux accessibility adapters identify protected text and
+  report read-only progress. The macOS adapter also accepts slider
+  increment and decrement actions. Linux renderer tests passed. Desktop test
+  binaries cross-compiled for macOS and Windows. Native GUI and screen
+  reader checks were NOT RUN.
+- [Screen inspection](../debugging.md) adds `macos-gpu`, `ios-webview`
+  and `tui` profiles. All three opened all 17 Notes screens and the
+  Starter root. These profiles simulate capability negotiation.
+- Incoming WebRTC file offers appear once the local data channel can
+  accept them. The regression test covers an offer arriving before the
+  open callback. Browser tests now report ICE candidate counts on failure.
+
 ## v0.18.0
 
 - **UIKit drag handles and anchored menu popovers** (`nativeui`, `render/ios`):
@@ -60,21 +81,6 @@
   `Pending real-device check` in text and JSON reports. Verified with
   `GOWORK=off go test ./cmd/mergegate ./nativeui ./cmd/gofastr-native/... ./internal/repocheck`.
   Physical device checks for `real-device-required` capabilities remain NOT RUN.
-
-- The [desktop GPU renderer](desktop-renderers.md) now advertises number
-  fields, secure text fields, sliders, progress, rich text, tables, grids,
-  sectioned lists and list reordering on macOS and Linux as well as Windows.
-  The macOS and Linux accessibility adapters identify protected text and
-  report read-only progress. The macOS adapter also accepts slider
-  increment and decrement actions. Linux renderer tests passed. Desktop test
-  binaries cross-compiled for macOS and Windows. Native GUI and screen
-  reader checks were NOT RUN.
-- [Screen inspection](../debugging.md) adds `macos-gpu`, `ios-webview`
-  and `tui` profiles. All three opened all 17 Notes screens and the
-  Starter root. These profiles simulate capability negotiation.
-- Incoming WebRTC file offers appear once the local data channel can
-  accept them. The regression test covers an offer arriving before the
-  open callback. Browser tests now report ICE candidate counts on failure.
 
 - UIKit and Android can [replace a finished form](../mobile-runtime.md#leaving-a-completed-form)
   and load an action destination once. UIKit shows progress during slow
