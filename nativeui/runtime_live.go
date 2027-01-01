@@ -85,25 +85,12 @@ func (runtime *Runtime) watch(ctx context.Context, session *runtimeSession, comm
 			session.mu.Unlock()
 			finished <- outcome
 		}()
-		check := func() error {
-			if err := wait.Err(); err != nil {
-				return err
-			}
-			current, err := runtime.app.Render(withRefreshRender(wait), screen.Route, query)
-			if err != nil {
-				return err
-			}
-			if current.Live == nil || !maps.Equal(authorizedQuery(current), query) {
-				return unavailableAction("watch")
-			}
-			return wait.Err()
-		}
-		if outcome.err = check(); outcome.err != nil {
+		if outcome.err = runtime.checkLiveQuery(wait, screen.Route, query); outcome.err != nil {
 			return
 		}
 		outcome.version, outcome.err = route.Watch(wait, request, command.DataVersion)
 		if outcome.err == nil {
-			outcome.err = check()
+			outcome.err = runtime.checkLiveQuery(wait, screen.Route, query)
 		}
 	}()
 	var outcome observed
@@ -138,4 +125,18 @@ func (runtime *Runtime) watch(ctx context.Context, session *runtimeSession, comm
 	}
 	reply.DataVersion, reply.Changed = outcome.version, outcome.version != command.DataVersion
 	return reply
+}
+
+func (runtime *Runtime) checkLiveQuery(ctx context.Context, route string, query map[string]string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	current, err := runtime.app.Render(withRefreshRender(ctx), route, query)
+	if err != nil {
+		return err
+	}
+	if current.Live == nil || !maps.Equal(authorizedQuery(current), query) {
+		return unavailableAction("watch")
+	}
+	return ctx.Err()
 }

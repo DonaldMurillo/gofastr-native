@@ -60,35 +60,7 @@ func (runtime *Runtime) refreshScreen(ctx context.Context, session *runtimeSessi
 			if screen.Live != nil {
 				reply.DataVersion = screen.Live.Version
 			}
-			canPatch := contract.Capabilities[CapabilityViewPatch] == SupportAvailable &&
-				command.ViewRevision != 0 && command.ViewRevision == session.viewRevision &&
-				session.screen.View != nil && screen.View != nil &&
-				screenMetadataEqualForViewPatch(session.screen, screen)
-			if canPatch {
-				patch, viewChanged := DiffView(session.screen.View, screen.View)
-				compsChanged := !reflect.DeepEqual(session.screen.Components, screen.Components)
-				if !viewChanged && !compsChanged {
-					reply.Changed = false
-					reply.ViewRevision = session.viewRevision
-				} else if viewChanged && patch == nil {
-					reply.Changed = true
-					reply.Screen = &screen
-				} else {
-					if patch == nil {
-						patch = &ViewPatch{Ops: []ViewPatchOp{}}
-					}
-					patch.BaseRevision = session.viewRevision
-					reply.Changed = true
-					reply.ViewPatch = patch
-					if compsChanged {
-						reply.Components = screen.Components
-						reply.ComponentsUpdated = true
-					}
-				}
-			} else {
-				reply.Changed = true
-				reply.Screen = &screen
-			}
+			session.buildViewUpdate(contract, command, screen, &reply)
 			runtime.installRefresh(session, screen)
 			if reply.Changed {
 				session.viewRevision++
@@ -129,4 +101,35 @@ func (runtime *Runtime) installRefresh(session *runtimeSession, screen Screen) {
 		runtime.cancelWatch(session)
 	}
 	session.screen = screen
+}
+
+func (session *runtimeSession) buildViewUpdate(contract Contract, command Command, screen Screen, reply *Reply) {
+	reply.Changed = true
+	if contract.Capabilities[CapabilityViewPatch] != SupportAvailable ||
+		command.ViewRevision == 0 || command.ViewRevision != session.viewRevision ||
+		session.screen.View == nil || screen.View == nil ||
+		!screenMetadataEqualForViewPatch(session.screen, screen) {
+		reply.Screen = &screen
+		return
+	}
+	patch, viewChanged := DiffView(session.screen.View, screen.View)
+	if viewChanged && patch == nil {
+		reply.Screen = &screen
+		return
+	}
+	compsChanged := !reflect.DeepEqual(session.screen.Components, screen.Components)
+	if !viewChanged && !compsChanged {
+		reply.Changed = false
+		reply.ViewRevision = session.viewRevision
+		return
+	}
+	if patch == nil {
+		patch = &ViewPatch{Ops: []ViewPatchOp{}}
+	}
+	patch.BaseRevision = session.viewRevision
+	reply.ViewPatch = patch
+	if compsChanged {
+		reply.Components = screen.Components
+		reply.ComponentsUpdated = true
+	}
 }

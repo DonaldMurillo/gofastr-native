@@ -446,6 +446,38 @@ func (session *runtimeSession) withoutLock(run func()) {
 	run()
 }
 
+// A retry or a result from an obsolete task can read a receipt or
+// report an error, but its buffer cannot replace the current draft.
+func (session *runtimeSession) acceptsTaskInput(command Command) bool {
+	if command.RequestID == "" || len(command.RequestID) > 128 || session.actions[command.RequestID] != nil {
+		return false
+	}
+	switch command.Kind {
+	case "respond":
+		p := session.presentation
+		return p != nil && p.id == command.PresentationID && !p.resolved
+	case "file-result":
+		p := session.files
+		return command.FileResult != nil && p != nil && p.id == command.FileID && !p.resolved
+	case "service-result":
+		p := session.service
+		return command.ServiceResult != nil && p != nil && p.id == command.ServiceID && !p.resolved
+	}
+	return command.Kind == "action"
+}
+
+func (session *runtimeSession) unappliedDraftAppend(command Command) *DraftAppend {
+	if (command.Kind != "complete" && command.Kind != "checkpoint") ||
+		command.UnappliedRevision == nil || *command.UnappliedRevision != session.appendRevision ||
+		session.appendRequest == "" || session.appendRequest != command.RequestID {
+		return nil
+	}
+	if record := session.actions[command.RequestID]; record != nil {
+		return record.draftAppend
+	}
+	return nil
+}
+
 // updateSession processes an editor revision or action with session.mu held.
 func (runtime *Runtime) updateSession(ctx context.Context, session *runtimeSession, contract Contract, command Command, reply Reply) Reply {
 	if command.Revision < session.revision {
@@ -468,27 +500,10 @@ func (runtime *Runtime) updateSession(ctx context.Context, session *runtimeSessi
 	}
 	acceptInput := true
 	reconcileAppend := false
-	var unapplied *DraftAppend
-	if (command.Kind == "complete" || command.Kind == "checkpoint") &&
-		command.UnappliedRevision != nil && *command.UnappliedRevision == session.appendRevision &&
-		session.appendRequest != "" && session.appendRequest == command.RequestID {
-		if record := session.actions[command.RequestID]; record != nil {
-			unapplied = record.draftAppend
-		}
-	}
+	unapplied := session.unappliedDraftAppend(command)
 	switch command.Kind {
 	case "action", "respond", "file-result", "service-result":
-		// A retry or a result from an obsolete task can read a receipt or
-		// report an error, but its buffer cannot replace the current draft.
-		acceptInput = command.RequestID != "" && len(command.RequestID) <= 128 && session.actions[command.RequestID] == nil
-		switch command.Kind {
-		case "respond":
-			acceptInput = acceptInput && session.presentation != nil && session.presentation.id == command.PresentationID && !session.presentation.resolved
-		case "file-result":
-			acceptInput = acceptInput && command.FileResult != nil && session.files != nil && session.files.id == command.FileID && !session.files.resolved
-		case "service-result":
-			acceptInput = acceptInput && command.ServiceResult != nil && session.service != nil && session.service.id == command.ServiceID && !session.service.resolved
-		}
+		acceptInput = session.acceptsTaskInput(command)
 	case "complete":
 		// A lost completion can be read again with the pre-insertion buffer.
 		record := session.actions[command.RequestID]
