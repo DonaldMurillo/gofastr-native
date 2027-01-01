@@ -819,3 +819,21 @@ func TestLegacyMatrixAndTextReport(t *testing.T) {
 		}
 	}
 }
+
+func TestUIKitBrightnessRouteCopyAndDispatch(t *testing.T) {
+	app, err := New()
+	mustErr(t, err)
+	uikit := connectOperations(t, app, "uikit", everything(), map[nativeui.Capability][]string{
+		nativeui.CapabilityWindowBrightness: {"set", "reset"},
+	})
+	opened := uikit.send(nativeui.Command{Kind: "open", Route: "/device/brightness"})
+	mustErrIf(t, opened.Error != nil || opened.Screen == nil, "open uikit brightness: %+v", opened)
+	if !strings.Contains(opened.Screen.Text, "entire display") {
+		t.Fatalf("expected UIKit brightness screen to state display-wide scope, got %q", opened.Screen.Text)
+	}
+	res := uikit.send(nativeui.Command{Kind: "action", Instance: opened.Instance, RequestID: "uikit-brightness-set", Action: "set-brightness"})
+	mustErrIf(t, res.Error != nil || res.Response == nil || res.Response.Service == nil || res.Response.Service.Brightness == nil, "uikit set-brightness: %+v", res)
+	if res.Response.Service.Brightness.Operation != "set" || res.Response.Service.Brightness.Percent == nil || *res.Response.Service.Brightness.Percent != 40 {
+		t.Fatalf("unexpected brightness request: %+v", res.Response.Service.Brightness)
+	}
+}

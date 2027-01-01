@@ -595,6 +595,7 @@ final class MobileHost {
     )
     let orientation = MobileScreenOrientationController()
     let statusBar = MobileStatusBarController()
+    let brightness = MobileWindowBrightnessController()
     var navigationChanged: (() -> Void)?
 
     func effectiveSupportedInterfaceOrientations() -> UIInterfaceOrientationMask {
@@ -629,6 +630,21 @@ final class MobileHost {
         statusBar.releaseAll { [weak window] in
             MobileStatusBarEnvironment.refreshStatusBarAppearance(from: nil, in: window)
         }
+    }
+
+    func releaseBrightness(owner: AnyHashable, in window: UIWindow?) {
+        brightness.release(
+            owner: owner,
+            readBrightness: { MobileWindowBrightnessEnvironment.readBrightness(for: window) },
+            writeBrightness: { MobileWindowBrightnessEnvironment.writeBrightness($0, for: window) }
+        )
+    }
+
+    func releaseAllBrightness(in window: UIWindow?) {
+        brightness.releaseAll(
+            readBrightness: { MobileWindowBrightnessEnvironment.readBrightness(for: window) },
+            writeBrightness: { MobileWindowBrightnessEnvironment.writeBrightness($0, for: window) }
+        )
     }
     var resetTabs: (() -> Bool)?
     var openServiceRoute: ((String) -> Bool)?
@@ -836,6 +852,9 @@ final class MobileHost {
         }
         if capabilities["status-bar/v1"] == "available" {
             operations["status-bar/v1"] = ["light-icons", "dark-icons", "reset"].filter { GofastrServiceRunner.statusBarOperations.contains($0) }
+        }
+        if capabilities["window-brightness/v1"] == "available" {
+            operations["window-brightness/v1"] = ["set", "reset"].filter { GofastrServiceRunner.windowBrightnessOperations.contains($0) }
         }
         if capabilities["system-handoff/v1"] == "available" { operations["system-handoff/v1"] = GofastrServiceRunner.handoffOperations }
         if viewport == nil { viewport = MobileViewport.current(in: nil) }
@@ -1110,6 +1129,7 @@ public final class GofastrNativeRenderer {
         host.keepAwake.releaseAll()
         host.releaseAllOrientation(in: window)
         host.releaseAllStatusBar(in: window)
+        host.releaseAllBrightness(in: window)
         let launch = MobileLaunchViewController(theme: nil)
         let navigation = MobileNavigationController(rootViewController: launch)
         navigation.setNavigationBarHidden(true, animated: false)
@@ -1237,7 +1257,22 @@ public final class GofastrNativeRenderer {
             self?.host.publishVisibility(true)
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.resume() })
-        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in self?.checkpoint() })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            if let self { self.host.releaseAllBrightness(in: self.window) }
+            self?.checkpoint()
+        })
+        #if !targetEnvironment(macCatalyst)
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScreen.brightnessDidChangeNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self else { return }
+            let activeScreen = MobileWindowBrightnessEnvironment.screen(for: self.window)
+            if let changed = notification.object as? UIScreen {
+                guard activeScreen == nil || changed === activeScreen else { return }
+                self.host.brightness.externalBrightnessChanged(current: Double(changed.brightness))
+            } else {
+                self.host.brightness.externalBrightnessChanged(current: activeScreen.map { Double($0.brightness) })
+            }
+        })
+        #endif
         return window
     }
 
@@ -1414,6 +1449,7 @@ public final class GofastrNativeRenderer {
         host.keepAwake.releaseAll()
         host.releaseAllOrientation(in: window)
         host.releaseAllStatusBar(in: window)
+        host.releaseAllBrightness(in: window)
         host.foreground.suspendAR(preservePermissionPrompt: preservePermissionPrompts)
         retainedScreens.forEach { $0.remaskSecureFields() }
         if !preservePermissionPrompts { host.foreground.suspendPrint() }
@@ -1570,6 +1606,7 @@ public final class GofastrNativeRenderer {
         host.keepAwake.releaseAll()
         host.releaseAllOrientation(in: window)
         host.releaseAllStatusBar(in: window)
+        host.releaseAllBrightness(in: window)
         retainedScreens.forEach { $0.suspendReads() }
         if let tabs = restoringTabs {
             restoringTabs = nil
@@ -1857,6 +1894,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     var keepAwakeController: MobileKeepAwakeController { host.keepAwake }
     var orientationController: MobileScreenOrientationController { host.orientation }
     var statusBarController: MobileStatusBarController { host.statusBar }
+    var brightnessController: MobileWindowBrightnessController { host.brightness }
 
     deinit {
         let host = self.host
@@ -1865,11 +1903,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             host.keepAwake.release(owner: owner)
             host.releaseOrientation(owner: owner, in: nil)
             host.releaseStatusBar(owner: owner, from: nil, in: nil)
+            host.releaseBrightness(owner: owner, in: nil)
         } else {
             DispatchQueue.main.async {
                 host.keepAwake.release(owner: owner)
                 host.releaseOrientation(owner: owner, in: nil)
                 host.releaseStatusBar(owner: owner, from: nil, in: nil)
+                host.releaseBrightness(owner: owner, in: nil)
             }
         }
         announcementToastHideWork?.cancel()
@@ -2095,6 +2135,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.keepAwake.release(owner: keepAwakeOwner)
         host.releaseOrientation(owner: keepAwakeOwner, in: viewIfLoaded?.window)
         host.releaseStatusBar(owner: keepAwakeOwner, from: self, in: viewIfLoaded?.window)
+        host.releaseBrightness(owner: keepAwakeOwner, in: viewIfLoaded?.window)
         remaskSecureFields()
         if isBeingRemovedFromHierarchy {
             clearSecureFields()
@@ -3799,6 +3840,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.keepAwake.release(owner: keepAwakeOwner)
         host.releaseOrientation(owner: keepAwakeOwner, in: viewIfLoaded?.window)
         host.releaseStatusBar(owner: keepAwakeOwner, from: self, in: viewIfLoaded?.window)
+        host.releaseBrightness(owner: keepAwakeOwner, in: viewIfLoaded?.window)
         host.foreground.cancelFileStream(ownedBy: self)
         clearSecureFields()
         mediaRefreshGeneration.cancel()
@@ -3828,6 +3870,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.keepAwake.release(owner: keepAwakeOwner)
         host.releaseOrientation(owner: keepAwakeOwner, in: viewIfLoaded?.window)
         host.releaseStatusBar(owner: keepAwakeOwner, from: self, in: viewIfLoaded?.window)
+        host.releaseBrightness(owner: keepAwakeOwner, in: viewIfLoaded?.window)
         discardQueuedViewActions()
         clearSecureFields()
         host.foreground.cancel(ownedBy: self)
@@ -6346,6 +6389,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.host.keepAwake.release(owner: self.keepAwakeOwner)
                         self.host.releaseOrientation(owner: self.keepAwakeOwner, in: self.viewIfLoaded?.window)
                         self.host.releaseStatusBar(owner: self.keepAwakeOwner, from: self, in: self.viewIfLoaded?.window)
+                        self.host.releaseBrightness(owner: self.keepAwakeOwner, in: self.viewIfLoaded?.window)
                         let sheet = MobileNavigationController(rootViewController: controller)
                         sheet.sheetPresentationController?.detents = [.medium(), .large()]
                         sheet.sheetPresentationController?.prefersGrabberVisible = true
@@ -6399,6 +6443,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 host.keepAwake.release(owner: keepAwakeOwner)
                 host.releaseOrientation(owner: keepAwakeOwner, in: viewIfLoaded?.window)
                 host.releaseStatusBar(owner: keepAwakeOwner, from: self, in: viewIfLoaded?.window)
+                host.releaseBrightness(owner: keepAwakeOwner, in: viewIfLoaded?.window)
                 let sheet = MobileNavigationController(rootViewController: destination)
                 sheet.sheetPresentationController?.detents = [.medium(), .large()]
                 sheet.sheetPresentationController?.prefersGrabberVisible = true

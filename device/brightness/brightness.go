@@ -1,4 +1,11 @@
-// Package brightness defines temporary app-window brightness requests.
+// Package brightness defines temporary foreground brightness override requests.
+//
+// On Android, overrides apply to the focused app window only. On iOS (UIKit),
+// UIKit exposes display-level brightness (UIWindowScene.screen.brightness), so
+// the renderer adjusts the active display only while the requesting screen is
+// active in a full-screen scene, restores the saved user brightness on reset,
+// screen departure, deactivation, or stop, and yields without overwriting if
+// the user adjusts brightness manually.
 package brightness
 
 import "errors"
@@ -10,7 +17,7 @@ const (
 	Reset Operation = "reset"
 )
 
-// Request sets a window override or restores the window's previous brightness.
+// Request sets a temporary brightness override or restores the previous brightness.
 type Request struct {
 	Operation Operation `json:"operation"`
 	Percent   *int      `json:"percent,omitempty"` // Required for Set, in [0, 100].

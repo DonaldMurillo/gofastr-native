@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- UIKit supports [display brightness](../../render/ios/docs/services.md#display-brightness)
+  through `window-brightness/v1` (`set`, `reset`) using
+  `UIWindowScene.screen.brightness` with full-screen scene gating (returning
+  `unsupported` on Mac Catalyst and non-fullscreen iPad multitasking scenes),
+  original baseline preservation across repeated writes, user-change detection
+  via `UIScreen.brightnessDidChangeNotification` so manual adjustments are never
+  overwritten, and restoration on navigation, sheet presentation, backgrounding,
+  termination, or stop. Unlike Android’s window-scoped brightness, iOS adjusts
+  the active display; the contract and gallery screen state this difference
+  explicitly. The iOS WebView bridge remains isolated. Go tests, CLI inspection
+  profile checks, and macOS Swift contract/compile checks cover the
+  implementation; physical-device display backlight verification is NOT RUN
+  (`real-device-required`).
 - UIKit supports [status-bar appearance](../../render/ios/docs/services.md#status-bar-appearance)
   through `status-bar/v1` (`light-icons`, `dark-icons`, `reset`) using
   `childForStatusBarStyle` forwarding across `MobileNavigationController` and
