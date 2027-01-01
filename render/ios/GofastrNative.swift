@@ -704,6 +704,12 @@ final class MobileHost {
         self.backend = backend
         self.foreground = foreground
         self.bookmarkStore = bookmarkStore
+        self.foreground.onModalPresentation = { [weak self] source in
+            guard let self, let screen = source as? NativeScreenController else { return }
+            self.keepAwake.release(owner: screen.keepAwakeOwner)
+            self.releaseOrientation(owner: screen.keepAwakeOwner, in: screen.viewIfLoaded?.window)
+            self.releaseStatusBar(owner: screen.keepAwakeOwner, from: screen, in: screen.viewIfLoaded?.window)
+        }
     }
 
     static func failure(_ error: NSError?) -> Error {

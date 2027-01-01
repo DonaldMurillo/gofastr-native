@@ -74,18 +74,23 @@ struct MobileOrientationMask: OptionSet, Equatable {
 
 /// Manages foreground screen-orientation preference overrides on the main thread.
 final class MobileScreenOrientationController {
-    private var owner: AnyHashable?
-    private var activeOverride: MobileOrientationMask?
+    private struct OverrideEntry {
+        let generation: UInt64
+        let owner: AnyHashable
+        let mask: MobileOrientationMask
+    }
+
+    private var entries: [OverrideEntry] = []
     private var generation: UInt64 = 0
 
-    var hasOverride: Bool { activeOverride != nil }
+    var hasOverride: Bool { !entries.isEmpty }
 
     func effectiveMask(declared: MobileOrientationMask) -> MobileOrientationMask {
-        activeOverride ?? declared
+        entries.last?.mask ?? declared
     }
 
     func isOwned(by owner: AnyHashable) -> Bool {
-        self.owner == owner && activeOverride != nil
+        entries.last?.owner == owner
     }
 
     func perform(_ request: MobileScreenOrientationRequest,
@@ -111,21 +116,21 @@ final class MobileScreenOrientationController {
             guard !target.isEmpty else {
                 return MobileServiceResult(status: "unsupported", message: "This app does not declare the requested orientation.")
             }
-            let previousOwner = self.owner
-            let previousOverride = self.activeOverride
             generation &+= 1
             let appliedGeneration = generation
-            self.owner = owner
-            self.activeOverride = target
+            entries.append(OverrideEntry(generation: appliedGeneration, owner: owner, mask: target))
+            if entries.count > 16 {
+                entries.removeFirst(entries.count - 16)
+            }
             var rejectedSynchronously = false
             var insideApply = true
             applyMask(target) { [weak self] in
-                guard let self, self.generation == appliedGeneration else { return }
-                self.owner = previousOwner
-                self.activeOverride = previousOverride
+                guard let self, let index = self.entries.firstIndex(where: { $0.generation == appliedGeneration }) else { return }
+                let wasTop = index == self.entries.count - 1
+                self.entries.remove(at: index)
                 if insideApply {
                     rejectedSynchronously = true
-                } else {
+                } else if wasTop {
                     refreshAfterRollback()
                 }
             }
@@ -137,9 +142,8 @@ final class MobileScreenOrientationController {
             return MobileServiceResult(status: "completed", message: "App orientation request accepted.")
         case "reset":
             generation &+= 1
-            let hadOverride = activeOverride != nil
-            self.owner = nil
-            self.activeOverride = nil
+            let hadOverride = !entries.isEmpty
+            entries.removeAll()
             if hadOverride {
                 applyMask(declared) {}
             }
@@ -152,19 +156,18 @@ final class MobileScreenOrientationController {
     func release(owner: AnyHashable,
                  declared: MobileOrientationMask,
                  applyMask: (MobileOrientationMask, @escaping () -> Void) -> Void) {
-        guard self.owner == owner else { return }
-        releaseAll(declared: declared, applyMask: applyMask)
+        let wasTop = entries.last?.owner == owner
+        entries.removeAll { $0.owner == owner }
+        guard wasTop else { return }
+        generation &+= 1
+        applyMask(effectiveMask(declared: declared)) {}
     }
 
     func releaseAll(declared: MobileOrientationMask,
                     applyMask: (MobileOrientationMask, @escaping () -> Void) -> Void) {
         generation &+= 1
-        guard activeOverride != nil else {
-            self.owner = nil
-            return
-        }
-        self.owner = nil
-        self.activeOverride = nil
+        guard !entries.isEmpty else { return }
+        entries.removeAll()
         applyMask(declared) {}
     }
 }
