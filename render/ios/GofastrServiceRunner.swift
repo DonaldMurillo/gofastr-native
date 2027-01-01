@@ -325,7 +325,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 finish(token, MobileServiceResult(status: "unsupported", message: "In-app purchases require iOS 15 or later."))
                 return
             }
-            if iap.operation == "purchase" || iap.operation == "sync" {
+            if iap.operation == .purchase || iap.operation == .sync {
                 releasePresentingScreenOverrides()
             }
             durableServiceActive = true
