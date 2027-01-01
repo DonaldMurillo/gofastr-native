@@ -831,9 +831,37 @@ func TestUIKitBrightnessRouteCopyAndDispatch(t *testing.T) {
 	if !strings.Contains(opened.Screen.Text, "entire display") {
 		t.Fatalf("expected UIKit brightness screen to state display-wide scope, got %q", opened.Screen.Text)
 	}
-	res := uikit.send(nativeui.Command{Kind: "action", Instance: opened.Instance, RequestID: "uikit-brightness-set", Action: "set-brightness"})
-	mustErrIf(t, res.Error != nil || res.Response == nil || res.Response.Service == nil || res.Response.Service.Brightness == nil, "uikit set-brightness: %+v", res)
-	if res.Response.Service.Brightness.Operation != "set" || res.Response.Service.Brightness.Percent == nil || *res.Response.Service.Brightness.Percent != 40 {
-		t.Fatalf("unexpected brightness request: %+v", res.Response.Service.Brightness)
+	for _, step := range []struct {
+		action, reqID, resID, op string
+		percent                  int
+		msg, wantAnnounce        string
+	}{
+		{"set-brightness", "uikit-brightness-set", "uikit-brightness-set-res", "set", 40, "Display brightness set to 40% while this screen stays active.", "Display brightness set to 40%"},
+		{"reset-brightness", "uikit-brightness-reset", "uikit-brightness-reset-res", "reset", -1, "Display brightness restored.", "Display brightness restored."},
+	} {
+		cmd := nativeui.Command{Kind: "action", Instance: opened.Instance, RequestID: step.reqID, Action: step.action}
+		res := uikit.send(cmd)
+		if res.Error == nil && res.ServiceID == "" {
+			cmd.Kind = "complete"
+			res = uikit.send(cmd)
+		}
+		mustErrIf(t, res.Error != nil || res.ServiceID == "" || res.Response == nil || res.Response.Service == nil || res.Response.Service.Brightness == nil, "%s: %+v", step.action, res)
+		b := res.Response.Service.Brightness
+		if string(b.Operation) != step.op || (step.percent >= 0 && (b.Percent == nil || *b.Percent != step.percent)) || (step.percent < 0 && b.Percent != nil) {
+			t.Fatalf("%s unexpected brightness request: %+v", step.action, b)
+		}
+		settleCmd := nativeui.Command{
+			Kind:          "service-result",
+			Instance:      opened.Instance,
+			RequestID:     step.resID,
+			ServiceID:     res.ServiceID,
+			ServiceResult: &nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: step.msg},
+		}
+		settled := uikit.send(settleCmd)
+		mustErrIf(t, settled.Error != nil || settled.Response == nil || !strings.Contains(settled.Response.Announcement, step.wantAnnounce), "%s settle: %+v", step.action, settled)
+		settleCmd.Kind = "complete"
+		if done := uikit.send(settleCmd); done.Error != nil {
+			t.Fatalf("%s complete: %+v", step.action, done)
+		}
 	}
 }

@@ -110,7 +110,7 @@ The root has four tabs.
 | `/device/document-scan` | Multi-page camera scan to one PDF; reports byte count and discards it | `files/v1` with `scan-document` for the action (native Android with `--android-document-scan`) |
 | `/device/ocr` | Read a bundled sample image using the local Windows recognizer | `ocr/v1` with `recognize` for the action |
 | `/device/clipboard`, `/device/share-text` | Clipboard and system share through device services | clipboard, sharing |
-| `/device/brightness` | Set the activity window to 40% brightness and restore the previous value | window-brightness (native Android) |
+| `/device/brightness` | Set brightness to 40% and restore the previous value (window-scoped on Android; display-wide in full-screen scenes on UIKit with user-change preservation) | window-brightness (native Android and UIKit) |
 | `/device/protected` | A protected screen with a lock route | privacy |
 
 In **Device → Capability matrix**, choose a count to filter by status or search
