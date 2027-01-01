@@ -647,6 +647,12 @@ func (app *App) validateTabs(screen Screen) error {
 		if !behavior.SafeToken(tab.ID) || seen[tab.ID] || strings.TrimSpace(tab.Label) == "" || tab.Icon != "" && !behavior.SafeToken(string(tab.Icon)) {
 			return errors.New("nativeui: invalid or duplicate tab")
 		}
+		if tab.Badge != "" && !uitext.Plain(tab.Badge, 16) {
+			return errors.New("nativeui: invalid tab badge")
+		}
+		if tab.BadgeColor != "" && !validHexColor(tab.BadgeColor) {
+			return fmt.Errorf("nativeui: invalid tab badgeColor %q", tab.BadgeColor)
+		}
 		root, err := app.Resolve(tab.Route)
 		if err != nil {
 			return fmt.Errorf("nativeui: invalid tab destination: %w", err)

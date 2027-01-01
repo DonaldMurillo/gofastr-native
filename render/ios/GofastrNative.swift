@@ -414,7 +414,7 @@ struct MobileScreen: Decodable {
     var attachments: [MobileAttachment]?
     var composer: MobileComposer?
     var components: [MobileComponent]?
-    let tabs: [MobileTab]?
+    var tabs: [MobileTab]?
     let activeTab: String?
     let requires: [MobileRequirement]?
     let live: MobileLive?
@@ -593,7 +593,13 @@ final class MobileHost {
     var resetTabs: (() -> Bool)?
     var openServiceRoute: ((String) -> Bool)?
     var mutationRevision = 0
+    private var tabMetadataCounter = 0
     private(set) var filePresentationGeneration = 0
+
+    func nextTabMetadataGeneration() -> Int {
+        tabMetadataCounter += 1
+        return tabMetadataCounter
+    }
     var active = true {
         didSet {
             if !active { filePresentationGeneration += 1 }
@@ -1542,6 +1548,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
     private var listHasMovableRows: Bool
     private let host: MobileHost
+    private(set) var tabMetadataGeneration = 0
     private var table: UITableView?
     private var collectionGrid: MobileCollectionGridView?
     private var sortableTable: MobileSortableTableView?
@@ -1761,6 +1768,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         self.screen = screen
         listHasMovableRows = screen.list?.hasMovableRows == true
         self.host = host
+        tabMetadataGeneration = (screen.tabs?.isEmpty == false) ? host.nextTabMetadataGeneration() : 0
         protectionReturnRoute = screen.protection?.lockRoute
         instance = reply?.instance
         viewRevision = reply?.viewRevision ?? 0
@@ -1815,6 +1823,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewWillAppear(animated)
         applyTheme(allowSharedChrome: true)
         applyBackButtonTitle()
+        syncTabBadges()
         liveReadRecovery.reset()
         progressView?.update(screen.progress, animated: false)
         if host.active {
@@ -2073,8 +2082,31 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
+    private func replaceScreen(_ model: MobileScreen) {
+        screen = model
+        if model.tabs?.isEmpty == false {
+            tabMetadataGeneration = host.nextTabMetadataGeneration()
+        }
+    }
+
+    private func adoptFreshTabs(from model: MobileScreen) {
+        guard let tabs = model.tabs, !tabs.isEmpty else { return }
+        screen.tabs = tabs
+        tabMetadataGeneration = host.nextTabMetadataGeneration()
+        syncTabBadges()
+    }
+
+    private func syncTabBadges() {
+        guard let tabs = screen.tabs, !tabs.isEmpty, tabMetadataGeneration > 0,
+              let tabController = tabBarController as? MobileTabController,
+              tabController.selectedViewController === navigationController,
+              navigationController?.topViewController === self else { return }
+        tabController.syncTabs(tabs, generation: tabMetadataGeneration)
+    }
+
     private func applyChrome() {
         syncLiveActivity()
+        syncTabBadges()
         if title != screen.title { title = screen.title }
         if navigationItem.prompt != screen.prompt { navigationItem.prompt = screen.prompt }
         applyBackButtonTitle()
@@ -2400,7 +2432,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
             self.send("close") { _ in }
             self.instance = reply.instance
-            self.screen = model
+            self.replaceScreen(model)
             self.tableNeedsRefresh = false
             self.renderedMutationRevision = self.host.mutationRevision
             self.tableState.reconcile(with: freshTable)
@@ -2422,7 +2454,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 guard self.acceptsComposer(model.composer) else { return }
                 let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
-                self.screen = model
+                self.replaceScreen(model)
                 self.tableNeedsRefresh = false
                 self.renderedMutationRevision = self.host.mutationRevision
                 self.tableState.reconcile(with: freshTable)
@@ -2763,7 +2795,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.viewRevision = reply.viewRevision ?? 0
                         self.viewLoading = false
                         self.liveVersion = reply.dataVersion ?? model.live?.version
-                        self.screen = model
+                        self.replaceScreen(model)
                         self.renderedMutationRevision = self.host.mutationRevision
                         self.applyTheme(allowSharedChrome: self.liveVisible && self.view.window != nil)
                         self.applyChrome()
@@ -2813,7 +2845,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.instance = replacement
             self.viewRevision = reply.viewRevision ?? 0
             self.liveVersion = reply.dataVersion ?? model.live?.version
-            self.screen = model
+            self.replaceScreen(model)
             self.renderedMutationRevision = self.host.mutationRevision
             self.applyTheme(allowSharedChrome: self.liveVisible && self.view.window != nil)
             self.applyChrome()
@@ -2831,7 +2863,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 guard self.acceptsComposer(model.composer) else { return }
                 let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 self.viewRevision = 0
-                self.screen = model
+                self.replaceScreen(model)
                 self.renderedMutationRevision = self.host.mutationRevision
                 self.applyTheme(allowSharedChrome: self.liveVisible && self.view.window != nil)
                 self.applyChrome()
@@ -2866,7 +2898,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
             self.send("close") { _ in }
             self.instance = reply.instance
-            self.screen = model
+            self.replaceScreen(model)
             self.renderedMutationRevision = self.host.mutationRevision
             self.applyChrome()
             self.syncComposer(model.composer)
@@ -2878,7 +2910,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             if case .success(let response) = result, let model = response.screen, let spans = model.richText {
                 guard self.acceptsComposer(model.composer) else { return }
                 let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
-                self.screen = model
+                self.replaceScreen(model)
                 self.renderedMutationRevision = self.host.mutationRevision
                 self.applyChrome()
                 self.syncComposer(model.composer)
@@ -3121,7 +3153,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let localizationChanged = screen.localization != model.localization
         let footerChanged = loadingFooterRevision != nil || (screen.live != nil) != (model.live != nil) || readMessage != message || localizationChanged
         readMessage = message
-        screen = model
+        replaceScreen(model)
         listNeedsRefresh = false
         renderedMutationRevision = host.mutationRevision
         listQuery = list.refreshedValues(values, authoritative: model.values)
@@ -4301,7 +4333,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.readFailed = false
                 self.send("close") { _ in }
                 self.instance = replacement
-                self.screen = model
+                self.replaceScreen(model)
                 self.liveVersion = reply.dataVersion ?? model.live?.version
                 self.renderedMutationRevision = self.host.mutationRevision
                 self.progressView?.update(model.progress, animated: true)
@@ -4335,6 +4367,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.componentViews?.reconcile(model.components ?? [])
             self.screen.liveActivity = model.liveActivity
             self.syncLiveActivity()
+            self.adoptFreshTabs(from: model)
             self.syncComposer(model.composer)
             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
         }
@@ -5068,6 +5101,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.screen.components = model.components
             self.componentViews?.reconcile(model.components ?? [])
             self.screen.liveActivity = model.liveActivity
+            self.adoptFreshTabs(from: model)
             self.applyChrome()
             if shouldAutoScroll {
                 self.scrollContentToBottom(animated: true)
@@ -5140,6 +5174,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.updateFilePreview(model.filePreview)
             self.screen.liveActivity = model.liveActivity
             self.syncLiveActivity()
+            self.adoptFreshTabs(from: model)
             self.pdfPreview?.resume()
             self.sizeListHeader()
         }
