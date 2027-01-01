@@ -71,7 +71,7 @@ final class MobileStatusBarController {
             applyAppearance()
             return MobileServiceResult(status: "completed")
         case "reset":
-            let hadOverride = overrideStyle != nil || owner != nil
+            let hadOverride = overrideStyle != nil || self.owner != nil
             self.owner = nil
             self.overrideStyle = nil
             if hadOverride {
