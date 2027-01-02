@@ -44,8 +44,10 @@ type Buffer struct {
 	dirtyRows     []bool
 	dirtyMinX     []int
 	dirtyMaxX     []int
-	anyDirty      bool
-	gen           uint64
+	// drawnBy cleared the dirty cells last; any other renderer compares all.
+	drawnBy  *Renderer
+	anyDirty bool
+	gen      uint64
 }
 
 // NewBuffer returns a width by height buffer of blank cells.

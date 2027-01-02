@@ -140,7 +140,7 @@ func (r *Renderer) Render(back *Buffer, c Cursor) []byte {
 		r.out = append(r.out, "\x1b[?2026h"...)
 	}
 	start := len(r.out)
-	incremental := !r.full && r.lastBack == back && r.lastBackGen == back.gen
+	incremental := !r.full && r.lastBack == back && back.drawnBy == r && r.lastBackGen == back.gen
 	if r.full {
 		r.imageFull = true
 		r.repaintStart()
@@ -165,6 +165,7 @@ func (r *Renderer) Render(back *Buffer, c Cursor) []byte {
 	r.renderImages(back)
 	r.placeCursor(c, back.width, back.height)
 	back.clearDirty()
+	back.drawnBy = r
 	r.lastBack = back
 	r.lastBackGen = back.gen
 	if len(r.out) == start {

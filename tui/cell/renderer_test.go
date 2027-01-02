@@ -686,3 +686,18 @@ func TestImageRasterClampsFractionalBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestTwoRenderersShareABuffer(t *testing.T) {
+	b := cell.NewBuffer(4, 1)
+	first, second := cell.NewRenderer(4, 1, cell.Options{}), cell.NewRenderer(4, 1, cell.Options{})
+	first.Render(b, cell.Cursor{})
+	second.Render(b, cell.Cursor{})
+	for _, text := range []string{"X", "Y"} {
+		b.Set(0, 0, text, 1, cell.Style{})
+		for i, r := range []*cell.Renderer{first, second} {
+			if out := r.Render(b, cell.Cursor{}); !bytes.Contains(out, []byte(text)) {
+				t.Errorf("renderer %d missed %q: %q", i+1, text, out)
+			}
+		}
+	}
+}
