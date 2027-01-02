@@ -373,7 +373,7 @@ enum MobileNFCCodec {
             guard record.text == nil, record.language == nil, record.mimeType == nil, record.external == nil, record.payload == nil else {
                 throw MobileNFCValidationError.invalid("NDEF URI record carries unexpected fields.")
             }
-            guard let uri = record.uri, !uri.isEmpty, !hasControlChar(uri), !uri.contains(" ") else {
+            guard let uri = record.uri, !uri.isEmpty, !hasControlChar(uri), !uri.utf8.contains(0x20) else {
                 throw MobileNFCValidationError.invalid("Invalid NDEF URI record.")
             }
             let uriBytes = Data(uri.utf8)
@@ -569,8 +569,8 @@ enum MobileNFCCodec {
         guard !type.isEmpty, type.count <= MobileNFCConstants.maxTypeBytes else {
             throw MobileNFCValidationError.invalid("Invalid NDEF MIME type.")
         }
-        let mimeType = try decodeStrictASCII(type, errorMessage: "Invalid NDEF MIME type.")
-        guard !hasControlChar(mimeType), isValidMIMEType(mimeType) else {
+        let mimeType = try decodeStrictUTF8(type, errorMessage: "Invalid NDEF MIME type.")
+        guard !hasControlChar(mimeType), isReadableMIMEType(mimeType) else {
             throw MobileNFCValidationError.invalid("Malformed NDEF MIME type.")
         }
         return try decodeBinaryRecord(kind: "mime", mimeType: mimeType, external: nil, payload: payload, maxRecordBytes: maxRecordBytes)
@@ -752,81 +752,72 @@ enum MobileNFCCodec {
         b > 0x20 && b < 0x7F && !isTSpecial(b)
     }
 
-    private static func isMIMESpace(_ b: UInt8) -> Bool {
-        b == 0x20 || b == 0x09
+    private static func isMIMESpace(_ c: Unicode.Scalar) -> Bool { c.properties.isWhitespace }
+
+    private static func isMIMETokenScalar(_ c: Unicode.Scalar) -> Bool {
+        c.isASCII && isRFC2045TokenChar(UInt8(c.value))
     }
 
-    private static func consumeMIMEToken(_ bytes: ArraySlice<UInt8>) -> (String, ArraySlice<UInt8>) {
-        var idx = bytes.startIndex
-        while idx < bytes.endIndex && isRFC2045TokenChar(bytes[idx]) {
-            idx += 1
+    private static func consumeMIMEValue(_ rest: inout ArraySlice<Unicode.Scalar>) -> [Unicode.Scalar]? {
+        guard rest.first == "\"" else {
+            let token = rest.prefix(while: isMIMETokenScalar)
+            rest = rest.dropFirst(token.count)
+            return token.isEmpty ? nil : Array(token)
         }
-        guard idx > bytes.startIndex, let token = String(bytes: bytes[bytes.startIndex..<idx], encoding: .ascii) else {
-            return ("", bytes)
-        }
-        return (token, bytes[idx...])
-    }
-
-    private static func consumeMIMEValue(_ bytes: ArraySlice<UInt8>) -> (String, ArraySlice<UInt8>)? {
-        guard let first = bytes.first else { return nil }
-        if first != 0x22 {
-            let (token, rest) = consumeMIMEToken(bytes)
-            return token.isEmpty ? nil : (token, rest)
-        }
-        var out: [UInt8] = []
-        var idx = bytes.startIndex + 1
-        while idx < bytes.endIndex {
-            let b = bytes[idx]
-            if b == 0x22 {
-                guard let decoded = String(bytes: out, encoding: .ascii) else { return nil }
-                return (decoded, bytes[(idx + 1)...])
+        var out: [Unicode.Scalar] = []
+        var idx = rest.startIndex + 1
+        while idx < rest.endIndex {
+            let c = rest[idx]
+            if c == "\"" {
+                rest = rest[(idx + 1)...]
+                return out
             }
-            if b == 0x5C && idx + 1 < bytes.endIndex && isTSpecial(bytes[idx + 1]) {
-                out.append(bytes[idx + 1])
+            if c == "\\", idx + 1 < rest.endIndex, rest[idx + 1].isASCII, isTSpecial(UInt8(rest[idx + 1].value)) {
+                out.append(rest[idx + 1])
                 idx += 2
                 continue
             }
-            if b == 0x0D || b == 0x0A { return nil }
-            out.append(b)
+            if c == "\r" || c == "\n" { return nil }
+            out.append(c)
             idx += 1
         }
         return nil
     }
 
-    /// Matches Go's device/nfc mimeTypePattern AND mime.ParseMediaType parameter rules.
-    static func isValidMIMEType(_ s: String) -> Bool {
-        let allBytes = Array(s.utf8)
-        guard !allBytes.isEmpty else { return false }
-        let semiIndex = allBytes.firstIndex(of: 0x3B) ?? allBytes.endIndex
-        let baseSlice = allBytes[..<semiIndex]
-        let slashIndices = baseSlice.indices.filter { baseSlice[$0] == 0x2F }
-        guard slashIndices.count == 1 else { return false }
-        let slash = slashIndices[0]
-        let typePart = baseSlice[..<slash]
-        let subtypePart = baseSlice[(slash + 1)...]
-        guard !typePart.isEmpty, !subtypePart.isEmpty,
-              typePart.allSatisfy(isMIMETypeChar),
-              subtypePart.allSatisfy(isMIMETypeChar) else { return false }
-        var rest = allBytes[semiIndex...]
-        var seen: [String: String] = [:]
-        while !rest.isEmpty {
+    /// Go's mime.ParseMediaType with a required slash: what a tag may carry.
+    /// Works on scalars, because String equality and Character would treat
+    /// canonically equivalent values as the same and hide combining marks.
+    static func isReadableMIMEType(_ s: String) -> Bool {
+        let all = Array(s.unicodeScalars)
+        let semicolon = all.firstIndex(of: ";") ?? all.endIndex
+        var base = all[..<semicolon].drop(while: isMIMESpace)
+        while let last = base.last, isMIMESpace(last) { base.removeLast() }
+        let parts = base.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(isMIMETokenScalar) }) else { return false }
+        var rest = all[semicolon...]
+        var seen: [String: [Unicode.Scalar]] = [:]
+        while true {
             rest = rest.drop(while: isMIMESpace)
-            if rest.isEmpty { break }
-            guard rest.first == 0x3B else { return false }
-            let afterSemi = rest.dropFirst().drop(while: isMIMESpace)
-            if afterSemi.isEmpty { break }
-            let (rawKey, afterKey) = consumeMIMEToken(afterSemi)
-            guard !rawKey.isEmpty else { return false }
-            let key = rawKey.lowercased()
-            let afterKeySpace = afterKey.drop(while: isMIMESpace)
-            guard afterKeySpace.first == 0x3D else { return false }
-            let afterEq = afterKeySpace.dropFirst().drop(while: isMIMESpace)
-            guard let (value, nextRest) = consumeMIMEValue(afterEq) else { return false }
+            guard let separator = rest.popFirst() else { return true }
+            guard separator == ";" else { return false }
+            rest = rest.drop(while: isMIMESpace)
+            if rest.isEmpty { return true }
+            let name = rest.prefix(while: isMIMETokenScalar)
+            guard !name.isEmpty else { return false }
+            rest = rest.dropFirst(name.count).drop(while: isMIMESpace)
+            guard rest.popFirst() == "=" else { return false }
+            rest = rest.drop(while: isMIMESpace)
+            guard let value = consumeMIMEValue(&rest) else { return false }
+            let key = String(String.UnicodeScalarView(name)).lowercased()
             if let existing = seen[key], existing != value { return false }
             seen[key] = value
-            rest = nextRest
         }
-        return true
+    }
+
+    /// The stricter write rule: Go's mimeTypePattern, which limits the type and
+    /// subtype characters, as well as mime.ParseMediaType.
+    static func isValidMIMEType(_ s: String) -> Bool {
+        s.utf8.prefix { $0 != 0x3B }.allSatisfy { isMIMETypeChar($0) || $0 == 0x2F } && isReadableMIMEType(s)
     }
 }
 
