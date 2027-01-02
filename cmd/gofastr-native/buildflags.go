@@ -128,7 +128,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		shot:                      fs.String("screenshot", "", "screenshot path"),
 		existingApp:               fs.String("app", "", "existing signed iOS device app (doctor only)"),
 		icon:                      fs.String("icon", "", "app icon: a square PNG (512 to 4096px for Android, at least 512px for macOS, 1024px opaque for iOS)"),
-		notifyIcon:                fs.Bool("notification-area-icon", false, "show a notification-area icon on Windows with the native or gpu renderer"),
+		notifyIcon:                fs.Bool("notification-area-icon", false, "show a notification-area icon on Windows (native or gpu) or Linux (native)"),
 		require:                   fs.String("require", "", "required iOS device features (doctor only)"),
 		devices:                   fs.Bool("devices", false, "list attached devices (doctor only; starts the adb server)"),
 		wait:                      fs.Duration("wait", 8*time.Second, "wait before the screenshot"),
@@ -152,6 +152,14 @@ var doctorRejectedBuildRunDevFlags = []string{
 	"ios-passkeys-rp-id", "android-background-jobs", "android-geofences", "android-background-location", "android-steps",
 }
 
+func notificationAreaAllowed(sub, platform, renderer string) bool {
+	if sub != "build" && sub != "run" {
+		return false
+	}
+	return (platform == "windows" && (renderer == "native" || renderer == "gpu")) ||
+		(platform == "linux" && renderer == "native")
+}
+
 // validate runs the checks that need no go tool or file system beyond
 // --host-template. It returns 0 when the flags are usable, else the exit
 // code after printing the reason. sub is doctor, build, run, or dev. It
@@ -170,8 +178,8 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 	if *f.devices && sub != "doctor" {
 		return fail("--devices is only supported by doctor")
 	}
-	if f.given("notification-area-icon") && ((sub != "build" && sub != "run") || p != "windows" || (r != "native" && r != "gpu")) {
-		return fail("--notification-area-icon requires build or run with --platform windows and --renderer native or gpu")
+	if f.given("notification-area-icon") && !notificationAreaAllowed(sub, p, r) {
+		return fail("--notification-area-icon requires build or run with --platform windows (--renderer native or gpu) or --platform linux (--renderer native)")
 	}
 	if (sub != "build" && sub != "run") && (f.given("ios-privacy-manifest") || f.given("ios-non-exempt-encryption")) {
 		return fail("--ios-privacy-manifest and --ios-non-exempt-encryption apply only to build and run")

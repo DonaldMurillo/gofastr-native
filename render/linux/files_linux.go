@@ -17,6 +17,7 @@ type gtkFileDialogPending struct {
 	cancellable uintptr
 	parent      uintptr
 	done        func(path string, status nativeui.EffectStatus)
+	doneMulti   func(paths []string, status nativeui.EffectStatus)
 }
 
 func (p *gtkFileDialogPending) Cancel() {
@@ -37,7 +38,9 @@ type gtkNativeDialogPending struct {
 	native    uintptr
 	handlerID uint64
 	parent    uintptr
+	multiple  bool
 	done      func(path string, status nativeui.EffectStatus)
+	doneMulti func(paths []string, status nativeui.EffectStatus)
 	cancelled bool
 }
 
@@ -100,11 +103,12 @@ func (p *gtkFileProgress) Close() {
 
 func (w *window) newGTKFileHost() fileHost {
 	return fileHost{
-		dir:          w.dir,
-		activeOwner:  w.activeFileOwner,
-		openDialog:   w.openFileDialog,
-		showProgress: w.showFileProgress,
-		post:         post,
+		dir:             w.dir,
+		activeOwner:     w.activeFileOwner,
+		openDialog:      w.openFileDialog,
+		openMultiDialog: w.openFileDialogMultiple,
+		showProgress:    w.showFileProgress,
+		post:            post,
 	}
 }
 
@@ -146,17 +150,43 @@ func (w *window) openFileDialog(owner fileOwner, spec fileDialogSpec, done func(
 		post(func() { done("", nativeui.EffectCancelled) })
 		return nil
 	}
+	if spec.Kind == fileDialogSelectFolder {
+		if gtkFileDialogFolderAvailable {
+			return w.openGTKFileDialog(parent, spec, done)
+		}
+		if gtkFileChooserAvailable {
+			return w.openGTKFileChooserNative(parent, spec, done, nil)
+		}
+		post(func() { done("", nativeui.EffectUnsupported) })
+		return nil
+	}
 	if gtkFileDialogAvailable {
 		return w.openGTKFileDialog(parent, spec, done)
 	}
 	if gtkFileChooserAvailable {
-		return w.openGTKFileChooserNative(parent, spec, done)
+		return w.openGTKFileChooserNative(parent, spec, done, nil)
 	}
 	post(func() { done("", nativeui.EffectUnsupported) })
 	return nil
 }
 
-func (w *window) openGTKFileDialog(parent uintptr, spec fileDialogSpec, done func(path string, status nativeui.EffectStatus)) fileDialogHandle {
+func (w *window) openFileDialogMultiple(owner fileOwner, spec fileDialogSpec, done func(paths []string, status nativeui.EffectStatus)) fileDialogHandle {
+	parent := w.ownerWindow(owner)
+	if parent == 0 {
+		post(func() { done(nil, nativeui.EffectCancelled) })
+		return nil
+	}
+	if gtkFileDialogMultiAvailable {
+		return w.openGTKFileDialogMultiple(parent, spec, done)
+	}
+	if gtkFileChooserAvailable && gtkFileChooserGetFiles != nil {
+		return w.openGTKFileChooserNative(parent, spec, nil, done)
+	}
+	post(func() { done(nil, nativeui.EffectUnsupported) })
+	return nil
+}
+
+func configureGTKFileDialog(spec fileDialogSpec) uintptr {
 	dialog := gtkFileDialogNew()
 	gtkFileDialogSetModal(dialog, true)
 	if spec.Title != "" {
@@ -165,7 +195,7 @@ func (w *window) openGTKFileDialog(parent uintptr, spec fileDialogSpec, done fun
 	if spec.Kind == fileDialogSave && spec.SuggestedName != "" {
 		gtkFileDialogSetInitialName(dialog, spec.SuggestedName)
 	}
-	if spec.Filter != nil {
+	if spec.Filter != nil && spec.Kind != fileDialogSelectFolder {
 		store := gListStoreNew(gtkFileFilterGetType())
 		filter := makeGTKFileFilter(spec.Filter)
 		gListStoreAppend(store, filter)
@@ -179,7 +209,11 @@ func (w *window) openGTKFileDialog(parent uintptr, spec fileDialogSpec, done fun
 		gObjectUnref(filter)
 		gObjectUnref(store)
 	}
+	return dialog
+}
 
+func (w *window) openGTKFileDialog(parent uintptr, spec fileDialogSpec, done func(path string, status nativeui.EffectStatus)) fileDialogHandle {
+	dialog := configureGTKFileDialog(spec)
 	cancellable := gCancellableNew()
 	id := nextFileDialog.Add(1)
 	pending := &gtkFileDialogPending{
@@ -190,14 +224,78 @@ func (w *window) openGTKFileDialog(parent uintptr, spec fileDialogSpec, done fun
 		done:        done,
 	}
 	w.fileDialogs[id] = pending
-	if spec.Kind == fileDialogSave {
+	switch spec.Kind {
+	case fileDialogSave:
 		gtkFileDialogSave(dialog, parent, cancellable, onFileSaved, id)
-	} else {
+	case fileDialogSelectFolder:
+		gtkFileDialogSelectFolder(dialog, parent, cancellable, onFolderSelected, id)
+	default:
 		gtkFileDialogOpen(dialog, parent, cancellable, onFileOpened, id)
 	}
 	// GTK's GTask holds its own references to the dialog and cancellable.
 	gObjectUnref(dialog)
 	return pending
+}
+
+func (w *window) openGTKFileDialogMultiple(parent uintptr, spec fileDialogSpec, done func(paths []string, status nativeui.EffectStatus)) fileDialogHandle {
+	dialog := configureGTKFileDialog(spec)
+	cancellable := gCancellableNew()
+	id := nextFileDialog.Add(1)
+	pending := &gtkFileDialogPending{
+		owner:       w,
+		id:          id,
+		cancellable: cancellable,
+		parent:      parent,
+		doneMulti:   done,
+	}
+	w.fileDialogs[id] = pending
+	gtkFileDialogOpenMultiple(dialog, parent, cancellable, onFilesOpened, id)
+	gObjectUnref(dialog)
+	return pending
+}
+
+func fileDialogErrorStatus(failure uintptr) nativeui.EffectStatus {
+	if failure == 0 {
+		return nativeui.EffectCancelled
+	}
+	defer gErrorFree(failure)
+	ioDomain := gIOErrorQuark()
+	if gErrorMatches(failure, ioDomain, gIOErrorCancelled) {
+		return nativeui.EffectCancelled
+	}
+	if gtkDialogErrorQuark != nil {
+		dialogDomain := gtkDialogErrorQuark()
+		if gErrorMatches(failure, dialogDomain, gtkDialogErrorDismissed) ||
+			gErrorMatches(failure, dialogDomain, gtkDialogErrorCancelled) {
+			return nativeui.EffectCancelled
+		}
+	}
+	return nativeui.EffectFailed
+}
+
+func extractGFilePaths(list uintptr) ([]string, nativeui.EffectStatus) {
+	if list == 0 {
+		return nil, nativeui.EffectFailed
+	}
+	defer gObjectUnref(list)
+	n := gListModelGetNItems(list)
+	if n == 0 || n > 1024 {
+		return nil, nativeui.EffectFailed
+	}
+	paths := make([]string, 0, n)
+	for i := range n {
+		gFile := gListModelGetItem(list, i)
+		if gFile == 0 {
+			return nil, nativeui.EffectFailed
+		}
+		p := takeString(gFileGetPath(gFile))
+		gObjectUnref(gFile)
+		if p == "" {
+			return nil, nativeui.EffectFailed
+		}
+		paths = append(paths, p)
+	}
+	return paths, nativeui.EffectCompleted
 }
 
 func finishGTKFileDialog(dialog, result, id uintptr, finish func(dialog, result, err uintptr) uintptr) {
@@ -215,16 +313,7 @@ func finishGTKFileDialog(dialog, result, id uintptr, finish func(dialog, result,
 			status = nativeui.EffectFailed
 		}
 	} else if failure != 0 {
-		dialogDomain := gtkDialogErrorQuark()
-		ioDomain := gIOErrorQuark()
-		if gErrorMatches(failure, dialogDomain, gtkDialogErrorDismissed) ||
-			gErrorMatches(failure, dialogDomain, gtkDialogErrorCancelled) ||
-			gErrorMatches(failure, ioDomain, gIOErrorCancelled) {
-			status = nativeui.EffectCancelled
-		} else {
-			status = nativeui.EffectFailed
-		}
-		gErrorFree(failure)
+		status = fileDialogErrorStatus(failure)
 	}
 	w := findWindow(func(w *window) bool { return w.fileDialogs[id] != nil })
 	if w == nil {
@@ -245,19 +334,62 @@ func finishGTKFileDialog(dialog, result, id uintptr, finish func(dialog, result,
 	}
 }
 
-func (w *window) openGTKFileChooserNative(parent uintptr, spec fileDialogSpec, done func(path string, status nativeui.EffectStatus)) fileDialogHandle {
+func finishGTKFileDialogMultiple(dialog, result, id uintptr) {
+	var failure uintptr
+	list := gtkFileDialogOpenMultipleFinish(dialog, result, uintptr(unsafe.Pointer(&failure)))
+
+	var paths []string
+	status := nativeui.EffectCancelled
+	if list != 0 {
+		paths, status = extractGFilePaths(list)
+	} else if failure != 0 {
+		status = fileDialogErrorStatus(failure)
+	}
+	w := findWindow(func(w *window) bool { return w.fileDialogs[id] != nil })
+	if w == nil {
+		return
+	}
+	pending := w.fileDialogs[id]
+	if pending == nil {
+		return
+	}
+	delete(w.fileDialogs, id)
+	gObjectUnref(pending.cancellable)
+	pending.cancellable = 0
+	if !w.closing && pending.parent != 0 && w.top() == pending.parent {
+		gtkWindowPresent(pending.parent)
+	}
+	if pending.doneMulti != nil {
+		pending.doneMulti(paths, status)
+	}
+}
+
+func (w *window) openGTKFileChooserNative(
+	parent uintptr,
+	spec fileDialogSpec,
+	done func(path string, status nativeui.EffectStatus),
+	doneMulti func(paths []string, status nativeui.EffectStatus),
+) fileDialogHandle {
 	action := int32(gtkFileChooserOpen)
-	if spec.Kind == fileDialogSave {
+	switch spec.Kind {
+	case fileDialogSave:
 		action = gtkFileChooserSave
+	case fileDialogSelectFolder:
+		action = gtkFileChooserSelectFolder
 	}
 	native := gtkFileChooserNativeNew(spec.Title, parent, action, nil, nil)
 	gtkNativeDialogSetModal(native, true)
-	if spec.Kind == fileDialogOpen {
+	switch spec.Kind {
+	case fileDialogOpen:
 		gtkFileChooserSetMultiple(native, false)
-	} else if spec.SuggestedName != "" {
-		gtkFileChooserSetCurrentName(native, spec.SuggestedName)
+	case fileDialogOpenMultiple:
+		gtkFileChooserSetMultiple(native, true)
+	case fileDialogSave:
+		if spec.SuggestedName != "" {
+			gtkFileChooserSetCurrentName(native, spec.SuggestedName)
+		}
 	}
-	if spec.Filter != nil {
+	if spec.Filter != nil && spec.Kind != fileDialogSelectFolder {
 		filter := makeGTKFileFilter(spec.Filter)
 		gtkFileChooserAddFilter(native, filter)
 		gtkFileChooserSetFilter(native, filter)
@@ -271,11 +403,13 @@ func (w *window) openGTKFileChooserNative(parent uintptr, spec fileDialogSpec, d
 
 	id := nextFileDialog.Add(1)
 	pending := &gtkNativeDialogPending{
-		owner:  w,
-		id:     id,
-		native: native,
-		parent: parent,
-		done:   done,
+		owner:     w,
+		id:        id,
+		native:    native,
+		parent:    parent,
+		multiple:  spec.Kind == fileDialogOpenMultiple,
+		done:      done,
+		doneMulti: doneMulti,
 	}
 	w.nativeDialogs[id] = pending
 	pending.handlerID = w.connect(native, "response", onFileResponse, id)
@@ -291,9 +425,16 @@ func (w *window) finishGTKFileChooserNative(native uintptr, response int32, data
 	delete(w.nativeDialogs, data)
 
 	var path string
+	var paths []string
 	status := nativeui.EffectCancelled
 	if response == gtkResponseAccept {
-		if gFile := gtkFileChooserGetFile(native); gFile != 0 {
+		if pending.multiple {
+			if gtkFileChooserGetFiles != nil {
+				paths, status = extractGFilePaths(gtkFileChooserGetFiles(native))
+			} else {
+				status = nativeui.EffectUnsupported
+			}
+		} else if gFile := gtkFileChooserGetFile(native); gFile != 0 {
 			path = takeString(gFileGetPath(gFile))
 			gObjectUnref(gFile)
 			if path != "" {
@@ -310,8 +451,12 @@ func (w *window) finishGTKFileChooserNative(native uintptr, response int32, data
 	if !w.closing && pending.parent != 0 && w.top() == pending.parent {
 		gtkWindowPresent(pending.parent)
 	}
-	if !pending.cancelled && pending.done != nil {
-		pending.done(path, status)
+	if !pending.cancelled {
+		if pending.multiple && pending.doneMulti != nil {
+			pending.doneMulti(paths, status)
+		} else if !pending.multiple && pending.done != nil {
+			pending.done(path, status)
+		}
 	}
 }
 

@@ -3149,3 +3149,364 @@ enum MotionChecks {
     }
 }
 `
+
+func TestRepeatingNotificationsWiring(t *testing.T) {
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"repeating-notifications/v1": "available"`,
+			`!(notification.repeat ?? "").isEmpty`,
+		},
+		"GofastrServices.swift": {
+			`func repeatInterval() throws -> MobileNotificationRepeat?`,
+			`_ = try repeatInterval()`,
+		},
+		"GofastrNotifications.swift": {
+			`enum MobileNotificationRepeat: String, Equatable`,
+			`static let minimumTimeInterval: TimeInterval = 60`,
+			`static func trigger(for request: MobileNotificationRequest`,
+			`UNCalendarNotificationTrigger(dateMatching: components, repeats: true)`,
+			`var activeRepeating: [String] = []`,
+		},
+		"GofastrComponents.swift": {`"repeating-notifications/v1"`},
+	}, "%s is missing repeating-notifications wiring")
+	runner := readSource(t, Sources, "GofastrServiceRunner.swift")
+	_, sharedCaps, ok := strings.Cut(runner, "public static func capabilities()")
+	sharedCaps, _, _ = strings.Cut(sharedCaps, "public func perform(")
+	if !ok || strings.Contains(sharedCaps, `"repeating-notifications/v1"`) {
+		t.Fatal("shared WebView capabilities() must not advertise repeating-notifications/v1")
+	}
+}
+
+func TestRepeatingNotificationsSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	actions := []notifications.Action{
+		{ID: "open", Label: "Open", Route: "/notes/1"},
+		{ID: "reply", Label: "Reply", Route: "/notes/1", Reply: &notifications.ReplyInput{Placeholder: "Write a reply", MaxBytes: 64}},
+	}
+	bundle := map[string]nativeui.ServiceRequest{
+		"daily": {ID: "rem-daily", Notification: &notifications.Request{
+			Operation: notifications.Schedule, Identifier: "notes:repeat-1", Title: "Daily review", Body: "Check notes",
+			Route: "/notes/1", Date: "2030-05-13", Time: "09:00", Repeat: notifications.RepeatEvery24Hours, Actions: actions,
+		}},
+		"weekly": {ID: "rem-weekly", Notification: &notifications.Request{
+			Operation: notifications.Schedule, Identifier: "notes:repeat-1", Title: "Weekly review", Body: "Check weekly notes",
+			Route: "/notes/1", Date: "2030-05-15", Time: "09:00", Repeat: notifications.RepeatEvery7Days, Actions: actions,
+		}},
+		"oneshot": {ID: "rem-once", Notification: &notifications.Request{
+			Operation: notifications.Schedule, Identifier: "notes:repeat-1", Title: "One-shot review", Body: "Final check",
+			Route: "/notes/1", Date: "2030-05-20", Time: "09:00", Actions: actions,
+		}},
+		"cancel": {ID: "rem-cancel", Notification: &notifications.Request{Operation: notifications.Cancel, Identifier: "notes:repeat-1"}},
+		"status": {ID: "rem-status", Notification: &notifications.Request{Operation: notifications.Status, Identifier: "notes:repeat-1"}},
+	}
+	runFoundationChecks(t, "repeating-notifications-checks", "import UserNotifications\n", repeatingNotificationsSwiftChecks,
+		"repeating-notifications checks do not compile", "repeating-notifications contract regression", nil,
+		writeJSON(t, dir, "bundle.json", bundle))
+}
+
+const repeatingNotificationsSwiftChecks = `
+final class RepeatingFakeCenter: MobileNotificationCenter {
+    private let lock = NSLock()
+    var authCalls = 0
+    var categories: Set<UNNotificationCategory> = []
+    var pending: [String: UNNotificationRequest] = [:]
+    var removedDelivered: [[String]] = []
+    var removedPending: [[String]] = []
+    var addError: Error?
+    func requestAuthorization(includeBadge: Bool, completion: @escaping (Bool, Error?) -> Void) {
+        lock.lock(); authCalls += 1; lock.unlock()
+        completion(true, nil)
+    }
+    func getNotificationSettings(completion: @escaping (MobileNotificationSettings) -> Void) {
+        completion(MobileNotificationSettings(authorizationStatus: .authorized, badgeSetting: .enabled))
+    }
+    func getPendingNotificationRequestIdentifiers(completion: @escaping ([String]) -> Void) {
+        lock.lock(); let ids = Array(pending.keys); lock.unlock()
+        completion(ids)
+    }
+    func getNotificationCategories(completion: @escaping (Set<UNNotificationCategory>) -> Void) {
+        lock.lock(); let snap = categories; lock.unlock()
+        completion(snap)
+    }
+    func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {
+        lock.lock(); self.categories = categories; lock.unlock()
+    }
+    func add(_ request: UNNotificationRequest, completion: @escaping (Error?) -> Void) {
+        lock.lock()
+        let err = addError
+        if err == nil { pending[request.identifier] = request }
+        lock.unlock()
+        completion(err)
+    }
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        lock.lock()
+        removedPending.append(identifiers)
+        for id in identifiers { pending.removeValue(forKey: id) }
+        lock.unlock()
+    }
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        lock.lock(); removedDelivered.append(identifiers); lock.unlock()
+    }
+}
+
+@main
+enum RepeatingNotificationsChecks {
+    static func awaitMain<T>(_ work: (@escaping (T) -> Void) -> Void) -> T {
+        var output: T?
+        work { output = $0 }
+        let deadline = Date().addingTimeInterval(5)
+        while output == nil && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        precondition(output != nil, "timed out waiting for main callback")
+        return output!
+    }
+
+    static func utcDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ s: Int = 0) -> Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        return cal.date(from: DateComponents(timeZone: cal.timeZone, year: y, month: m, day: d, hour: h, minute: min, second: s))!
+    }
+
+    static func main() throws {
+        let bundle = try JSONDecoder().decode([String: MobileServiceRequest].self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let daily = bundle["daily"]!.notification!
+        let weekly = bundle["weekly"]!.notification!
+        let oneshot = bundle["oneshot"]!.notification!
+        let cancelReq = bundle["cancel"]!.notification!
+        let statusReq = bundle["status"]!.notification!
+        try daily.validate()
+        try weekly.validate()
+        try oneshot.validate()
+        try cancelReq.validate()
+        try statusReq.validate()
+
+        precondition(MobileNotificationRepeat.minimumTimeInterval == 60)
+        precondition(MobileNotificationRepeat.every24Hours.intervalSeconds == 86_400 && MobileNotificationRepeat.every24Hours.isValidTimeInterval)
+        precondition(MobileNotificationRepeat.every7Days.intervalSeconds == 604_800 && MobileNotificationRepeat.every7Days.isValidTimeInterval)
+
+        for bad in ["every-minute", "every-30-seconds", "daily", " "] {
+            var req = daily; req.repeat = bad
+            do {
+                try req.validate()
+                preconditionFailure("accepted unsupported repeat \(bad)")
+            } catch let failure as MobileServiceFailure {
+                precondition(failure == .unsupported, "expected unsupported for \(bad)")
+            }
+        }
+        for op in ["cancel", "status"] {
+            let bad = MobileNotificationRequest(operation: op, identifier: "notes:1", title: nil, body: nil, route: nil, date: nil, time: nil, repeat: "every-24-hours")
+            precondition((try? bad.validate()) == nil, "\(op) must reject repeat")
+        }
+
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let mon08 = utcDate(2030, 5, 13, 8, 0)
+        let mon10 = utcDate(2030, 5, 13, 10, 0)
+
+        let tDailySameDay = try MobileNotificationBuilder.trigger(for: daily, now: mon08, timeZone: utc)
+        precondition(tDailySameDay.repeats)
+        precondition(tDailySameDay.dateComponents.year == nil && tDailySameDay.dateComponents.month == nil && tDailySameDay.dateComponents.day == nil && tDailySameDay.dateComponents.weekday == nil)
+        precondition(tDailySameDay.dateComponents.hour == 9 && tDailySameDay.dateComponents.minute == 0 && tDailySameDay.dateComponents.second == 0)
+
+        let dailyNextDay = MobileNotificationRequest(operation: "schedule", identifier: daily.identifier, title: daily.title, body: daily.body, route: daily.route, date: "2030-05-14", time: "09:00", repeat: "every-24-hours")
+        let tDailyNext = try MobileNotificationBuilder.trigger(for: dailyNextDay, now: mon10, timeZone: utc)
+        precondition(tDailyNext.repeats && tDailyNext.dateComponents.hour == 9 && tDailyNext.dateComponents.minute == 0 && tDailyNext.dateComponents.second == 0)
+
+        let dailyExact24 = MobileNotificationRequest(operation: "schedule", identifier: daily.identifier, title: daily.title, body: daily.body, route: daily.route, date: "2030-05-14", time: "08:00", repeat: "every-24-hours")
+        let tDailyExact24 = try MobileNotificationBuilder.trigger(for: dailyExact24, now: mon08, timeZone: utc)
+        precondition(tDailyExact24.repeats && tDailyExact24.dateComponents.hour == 8 && tDailyExact24.dateComponents.minute == 0)
+
+        do {
+            _ = try MobileNotificationBuilder.trigger(for: dailyNextDay, now: mon08, timeZone: utc)
+            preconditionFailure("delayed daily start must fail")
+        } catch let err as MobileNotificationTriggerError {
+            precondition(err == .delayedRepeatingStart)
+        }
+
+        let tWeeklyWed = try MobileNotificationBuilder.trigger(for: weekly, now: mon08, timeZone: utc)
+        precondition(tWeeklyWed.repeats)
+        precondition(tWeeklyWed.dateComponents.year == nil && tWeeklyWed.dateComponents.month == nil && tWeeklyWed.dateComponents.day == nil)
+        precondition(tWeeklyWed.dateComponents.weekday == 4 && tWeeklyWed.dateComponents.hour == 9 && tWeeklyWed.dateComponents.minute == 0 && tWeeklyWed.dateComponents.second == 0)
+
+        let weeklyNextMon = MobileNotificationRequest(operation: "schedule", identifier: weekly.identifier, title: weekly.title, body: weekly.body, route: weekly.route, date: "2030-05-20", time: "09:00", repeat: "every-7-days")
+        let tWeeklyWrap = try MobileNotificationBuilder.trigger(for: weeklyNextMon, now: mon10, timeZone: utc)
+        precondition(tWeeklyWrap.repeats && tWeeklyWrap.dateComponents.weekday == 2 && tWeeklyWrap.dateComponents.hour == 9)
+
+        do {
+            _ = try MobileNotificationBuilder.trigger(for: weeklyNextMon, now: mon08, timeZone: utc)
+            preconditionFailure("delayed weekly start must fail")
+        } catch let err as MobileNotificationTriggerError {
+            precondition(err == .delayedRepeatingStart)
+        }
+
+        let tOneShot = try MobileNotificationBuilder.trigger(for: oneshot, now: mon08, timeZone: utc)
+        precondition(!tOneShot.repeats && tOneShot.dateComponents.year == 2030 && tOneShot.dateComponents.month == 5 && tOneShot.dateComponents.day == 20)
+
+        let ny = TimeZone(identifier: "America/New_York")!
+        var nyCal = Calendar(identifier: .gregorian); nyCal.timeZone = ny
+        let springNow = nyCal.date(from: DateComponents(timeZone: ny, year: 2030, month: 3, day: 9, hour: 23, minute: 0))!
+        let springGap = MobileNotificationRequest(operation: "schedule", identifier: "dst:gap", title: "DST", body: nil, route: "/notes/1", date: "2030-03-10", time: "02:30", repeat: "every-24-hours")
+        do {
+            _ = try MobileNotificationBuilder.trigger(for: springGap, now: springNow, timeZone: ny)
+            preconditionFailure("nonexistent spring-forward time must fail")
+        } catch let err as MobileNotificationTriggerError {
+            precondition(err == .invalidSchedule)
+        }
+        let fallNow = nyCal.date(from: DateComponents(timeZone: ny, year: 2030, month: 11, day: 3, hour: 0, minute: 30))!
+        let fallReq = MobileNotificationRequest(operation: "schedule", identifier: "dst:fall", title: "DST Fall", body: nil, route: "/notes/1", date: "2030-11-03", time: "01:30", repeat: "every-24-hours")
+        let tFall = try MobileNotificationBuilder.trigger(for: fallReq, now: fallNow, timeZone: ny)
+        precondition(tFall.repeats && tFall.dateComponents.hour == 1 && tFall.dateComponents.minute == 30 && tFall.dateComponents.second == 0)
+
+        let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("gofastr-repeat-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        let storeDir = workDir.appendingPathComponent("store", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDir, withIntermediateDirectories: true)
+        let legacyClaims = Data(#"{"activeOrder":["legacy:1"],"activeTokens":{"legacy:1":"legacy-tok"},"claimed":[]}"#.utf8)
+        try legacyClaims.write(to: storeDir.appendingPathComponent("claims.json"))
+
+        let store = MobileNotificationReplyStore(directory: storeDir)
+        let legacyKey = MobileNotificationReplyStore.claimKey(requestIdentifier: "gofastr.notification.legacy:1", deliveryDate: mon08, token: "legacy-tok", actionID: "open")
+        precondition(store.claimDelivery(identifier: "legacy:1", token: "legacy-tok", claimKey: legacyKey) == .claimed)
+        let legacyKey2 = MobileNotificationReplyStore.claimKey(requestIdentifier: "gofastr.notification.legacy:1", deliveryDate: mon10, token: "legacy-tok", actionID: "open")
+        precondition(store.claimDelivery(identifier: "legacy:1", token: "legacy-tok", claimKey: legacyKey2) == .staleOrDuplicate)
+
+        let center = RepeatingFakeCenter()
+        let hostCat = UNNotificationCategory(identifier: "host.keep", actions: [], intentIdentifiers: [], options: [])
+        center.categories = [hostCat]
+        var tokenSeq = 0
+        let coordinator = MobileNotificationCoordinator(center: center, store: store, tokenFactory: {
+            tokenSeq += 1
+            return "rep-tok-\(tokenSeq)"
+        })
+
+        let rDelayed: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(dailyNextDay, now: { mon08 }, timeZone: utc, completion: done)
+        }
+        precondition(rDelayed.status == "unsupported" && center.authCalls == 0 && center.pending.isEmpty)
+
+        let rDaily: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(daily, now: { mon08 }, timeZone: utc, completion: done)
+        }
+        precondition(rDaily.status == "completed" && rDaily.identifier == daily.identifier && center.authCalls == 1)
+        let reqDaily = center.pending["gofastr.notification.notes:repeat-1"]!
+        let trigDaily = reqDaily.trigger as! UNCalendarNotificationTrigger
+        precondition(trigDaily.repeats && trigDaily.dateComponents.hour == 9 && trigDaily.dateComponents.weekday == nil)
+
+        let authBeforeStatus = center.authCalls
+        let statusAfterDaily: (UNAuthorizationStatus, Bool) = awaitMain { done in
+            coordinator.status(daily.identifier) { done(($0, $1)) }
+        }
+        precondition(statusAfterDaily.0 == .authorized && statusAfterDaily.1 && center.authCalls == authBeforeStatus)
+
+        let occ1 = utcDate(2030, 5, 13, 9, 0)
+        let occ2 = utcDate(2030, 5, 14, 9, 0)
+        let occ3 = utcDate(2030, 5, 15, 9, 0)
+        let out1: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqDaily.identifier, deliveryDate: occ1,
+                actionIdentifier: "gofastr.notification.action.reply", userText: "Day 1", userInfo: reqDaily.content.userInfo, completion: done)
+        }
+        precondition(out1 == .handledReply(MobileNotificationReply(identifier: daily.identifier, actionId: "reply", route: "/notes/1", text: "Day 1")))
+        let dup1: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqDaily.identifier, deliveryDate: occ1,
+                actionIdentifier: "gofastr.notification.action.reply", userText: "Day 1 dup", userInfo: reqDaily.content.userInfo, completion: done)
+        }
+        precondition(dup1 == .staleOrDuplicate)
+        let otherActionSameOcc: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqDaily.identifier, deliveryDate: occ1,
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqDaily.content.userInfo, completion: done)
+        }
+        precondition(otherActionSameOcc == .staleOrDuplicate)
+        precondition(center.pending["gofastr.notification.notes:repeat-1"] != nil)
+
+        let out2: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqDaily.identifier, deliveryDate: occ2,
+                actionIdentifier: "gofastr.notification.action.reply", userText: "Day 2", userInfo: reqDaily.content.userInfo, completion: done)
+        }
+        precondition(out2 == .handledReply(MobileNotificationReply(identifier: daily.identifier, actionId: "reply", route: "/notes/1", text: "Day 2")))
+        let out3: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqDaily.identifier, deliveryDate: occ3,
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqDaily.content.userInfo, completion: done)
+        }
+        precondition(out3 == .handledAction(route: "/notes/1"))
+
+        let rWeekly: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(weekly, now: { mon08 }, timeZone: utc, completion: done)
+        }
+        precondition(rWeekly.status == "completed")
+        let reqWeekly = center.pending["gofastr.notification.notes:repeat-1"]!
+        let trigWeekly = reqWeekly.trigger as! UNCalendarNotificationTrigger
+        precondition(trigWeekly.repeats && trigWeekly.dateComponents.weekday == 4)
+
+        let staleOldDaily: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqDaily.identifier, deliveryDate: utcDate(2030, 5, 16, 9, 0),
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqDaily.content.userInfo, completion: done)
+        }
+        precondition(staleOldDaily == .staleOrDuplicate)
+
+        center.addError = NSError(domain: "test", code: 7)
+        let rFailedReplace: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(oneshot, now: { mon08 }, timeZone: utc, completion: done)
+        }
+        center.addError = nil
+        precondition(rFailedReplace.status == "failed")
+        let stillWeekly = center.pending["gofastr.notification.notes:repeat-1"]!
+        precondition((stillWeekly.trigger as! UNCalendarNotificationTrigger).repeats)
+        let outWeeklyAfterFailedReplace: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqWeekly.identifier, deliveryDate: utcDate(2030, 5, 15, 9, 0),
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqWeekly.content.userInfo, completion: done)
+        }
+        precondition(outWeeklyAfterFailedReplace == .handledAction(route: "/notes/1"))
+
+        let rOneShot: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(oneshot, now: { mon08 }, timeZone: utc, completion: done)
+        }
+        precondition(rOneShot.status == "completed")
+        let reqOneShot = center.pending["gofastr.notification.notes:repeat-1"]!
+        precondition(!(reqOneShot.trigger as! UNCalendarNotificationTrigger).repeats)
+        let oneShot1: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqOneShot.identifier, deliveryDate: utcDate(2030, 5, 20, 9, 0),
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqOneShot.content.userInfo, completion: done)
+        }
+        precondition(oneShot1 == .handledAction(route: "/notes/1"))
+        let oneShot2: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqOneShot.identifier, deliveryDate: utcDate(2030, 5, 21, 9, 0),
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqOneShot.content.userInfo, completion: done)
+        }
+        precondition(oneShot2 == .staleOrDuplicate)
+
+        let rRescheduleWeekly: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(weekly, now: { mon08 }, timeZone: utc, completion: done)
+        }
+        precondition(rRescheduleWeekly.status == "completed")
+        let reqBeforeCancel = center.pending["gofastr.notification.notes:repeat-1"]!
+        let _: Void = awaitMain { done in coordinator.cancel(weekly.identifier) { done(()) } }
+        precondition(center.pending["gofastr.notification.notes:repeat-1"] == nil)
+        precondition(center.categories.contains(where: { $0.identifier == "host.keep" }))
+        precondition(!center.categories.contains(where: { $0.identifier == "gofastr.notification.category.notes:repeat-1" }))
+        let statusAfterCancel: (UNAuthorizationStatus, Bool) = awaitMain { done in
+            coordinator.status(weekly.identifier) { done(($0, $1)) }
+        }
+        precondition(!statusAfterCancel.1)
+        let afterCancel: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqBeforeCancel.identifier, deliveryDate: utcDate(2030, 5, 22, 9, 0),
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqBeforeCancel.content.userInfo, completion: done)
+        }
+        precondition(afterCancel == .staleOrDuplicate)
+
+        var oldGo = MobileHelloNegotiation(
+            capabilities: ["notifications/v1": "available", "repeating-notifications/v1": "available", "notification-actions/v1": "available"],
+            operations: ["notifications/v1": ["status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"]]
+        )
+        precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "repeating-notifications/v1""#))
+        precondition(oldGo.capabilities["repeating-notifications/v1"] == nil)
+        precondition(oldGo.capabilities["notifications/v1"] == "available" && oldGo.capabilities["notification-actions/v1"] == "available")
+        var legacy = MobileHelloNegotiation(
+            capabilities: ["notifications/v1": "available", "repeating-notifications/v1": "available"],
+            operations: ["notifications/v1": ["status", "schedule", "cancel"]]
+        )
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["repeating-notifications/v1"] == nil && legacy.capabilities["notifications/v1"] == "available")
+    }
+}
+`

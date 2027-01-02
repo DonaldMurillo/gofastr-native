@@ -50,14 +50,23 @@ func TestPlayPurchaseTransactionValidation(t *testing.T) {
 	}
 	mustErrf(t, request.Accept(result(valid)), "valid Play purchase rejected")
 	sub := Transaction{ID: id, OriginalID: id, ProductID: "demo.monthly", Type: AutoRenewable, PurchasedAt: 1}
+	consumable := Transaction{ID: "play_" + strings.Repeat("c", 64), OriginalID: "play_" + strings.Repeat("c", 64), ProductID: "demo.coins", Type: Consumable, PurchasedAt: 3}
 	mustErrf(t, (Request{Operation: Purchase, ProductID: sub.ProductID}).Accept(result(sub)), "valid Play subscription purchase rejected")
+	mustErrf(t, (Request{Operation: Purchase, ProductID: consumable.ProductID}).Accept(result(consumable)), "valid Play consumable purchase rejected")
 	mustErrf(t, (Request{Operation: Entitlements}).Accept(Result{Transactions: []Transaction{valid, {ID: "play_" + strings.Repeat("b", 64), OriginalID: "play_" + strings.Repeat("b", 64), ProductID: sub.ProductID, Type: AutoRenewable, PurchasedAt: 2}}}), "valid Play mixed entitlements rejected")
+	if err := (Request{Operation: Entitlements}).Accept(Result{Transactions: []Transaction{consumable}}); err == nil {
+		t.Fatal("accepted consumable Play transaction in entitlements")
+	}
+	mustErrf(t, (Request{Operation: Updates}).Accept(Result{Transactions: []Transaction{valid, consumable, {ID: "play_" + strings.Repeat("b", 64), OriginalID: "play_" + strings.Repeat("b", 64), ProductID: sub.ProductID, Type: AutoRenewable, PurchasedAt: 2}}}), "valid Play mixed updates rejected")
 	subStatus := Request{Operation: SubscriptionStatus, ProductID: sub.ProductID}
 	mustErrf(t, subStatus.Accept(Result{Subscriptions: []Subscription{{State: Subscribed, AutoRenews: true, Transaction: sub}}}), "valid Play subscriptionStatus (autoRenews=true) rejected")
 	mustErrf(t, subStatus.Accept(Result{Subscriptions: []Subscription{{State: Subscribed, AutoRenews: false, Transaction: sub}}}), "valid Play subscriptionStatus (autoRenews=false) rejected")
 	mustErrf(t, subStatus.Accept(Result{}), "empty Play subscriptionStatus rejected")
 	if err := subStatus.Accept(Result{Subscriptions: []Subscription{{State: Subscribed, AutoRenews: true, Transaction: valid}}}); err == nil {
 		t.Fatal("accepted non-consumable Play transaction in subscriptionStatus")
+	}
+	if err := subStatus.Accept(Result{Subscriptions: []Subscription{{State: Subscribed, AutoRenews: true, Transaction: consumable}}}); err == nil {
+		t.Fatal("accepted consumable Play transaction in subscriptionStatus")
 	}
 	setID := func(id string) func(*Transaction) {
 		return func(tx *Transaction) { tx.ID, tx.OriginalID = id, id }
@@ -67,8 +76,8 @@ func TestPlayPurchaseTransactionValidation(t *testing.T) {
 		change func(*Transaction)
 	}{
 		{"original ID mismatch", func(tx *Transaction) { tx.OriginalID = "play_" + strings.Repeat("b", 64) }},
-		{"consumable", func(tx *Transaction) { tx.Type = Consumable }},
 		{"non-renewing", func(tx *Transaction) { tx.Type = NonRenewing }},
+		{"unknown type", func(tx *Transaction) { tx.Type = UnknownProductType }},
 		{"expiresAt set", func(tx *Transaction) { tx.Type = AutoRenewable; tx.ExpiresAt = 2 }},
 		{"revokedAt set", func(tx *Transaction) { tx.Type = AutoRenewable; tx.RevokedAt = 2 }},
 		{"upgraded", func(tx *Transaction) { tx.Type = AutoRenewable; tx.IsUpgraded = true }},

@@ -29,6 +29,7 @@ func (w *window) menuState() menuState {
 // ownership state. It hides the bar when Screen.AppMenu is empty and
 // avoids rebuilding the GMenu model when only sensitivity changes.
 func (w *window) syncAppMenu() {
+	w.syncTray()
 	if w.menuBar == 0 || w.menuAction == 0 {
 		return
 	}

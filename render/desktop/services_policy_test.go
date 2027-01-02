@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
@@ -1022,6 +1023,7 @@ func TestMacServiceScreensIntegrationAndNegotiation(t *testing.T) {
 	fg.Store(true)
 	winCtx, cancelWin := context.WithCancel(context.Background())
 	defer cancelWin()
+	var shared []macShareRequest
 	h.w.services = (macServiceHost{
 		windowCtx: winCtx, post: h.w.post, workers: &h.w.serviceWorkers, isForeground: fg.Load,
 		readText:  func(context.Context) ([]byte, error) { mu.Lock(); defer mu.Unlock(); return []byte(clipboard), nil },
@@ -1030,6 +1032,13 @@ func TestMacServiceScreensIntegrationAndNegotiation(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			opened = append(opened, strings.Join(args, " "))
+			return nil
+		},
+		presentShare: func(req macShareRequest, settle func(nativeui.EffectStatus)) func() {
+			mu.Lock()
+			shared = append(shared, req)
+			mu.Unlock()
+			settle(nativeui.EffectCompleted)
 			return nil
 		},
 	}).services()
@@ -1047,7 +1056,8 @@ func TestMacServiceScreensIntegrationAndNegotiation(t *testing.T) {
 	mustErrIf(t, hello == nil || hello.Renderer != ScreensRenderer || hello.Capabilities[nativeui.CapabilityClipboard] != nativeui.SupportAvailable ||
 		!slices.Equal(hello.Operations[nativeui.CapabilityClipboard], []string{sharing.ClipboardRead, sharing.ClipboardWrite}) ||
 		hello.Capabilities[nativeui.CapabilityOpenURL] != nativeui.SupportAvailable || !slices.Equal(hello.Operations[nativeui.CapabilityOpenURL], []string{links.OpenOperation}) ||
-		hello.Capabilities[nativeui.CapabilitySharing] == nativeui.SupportAvailable || hello.Capabilities[nativeui.CapabilityPrint] == nativeui.SupportAvailable ||
+		hello.Capabilities[nativeui.CapabilitySharing] != nativeui.SupportAvailable || !slices.Equal(hello.Operations[nativeui.CapabilitySharing], []string{sharing.ShareText, sharing.ShareFiles}) ||
+		hello.Capabilities[nativeui.CapabilityPrint] == nativeui.SupportAvailable ||
 		hello.Capabilities[nativeui.CapabilityOCR] == nativeui.SupportAvailable,
 		"unexpected macOS GPU hello: %+v", hello)
 	initial, _ := h.w.controller.State(0)
@@ -1070,11 +1080,16 @@ func TestMacServiceScreensIntegrationAndNegotiation(t *testing.T) {
 	if f.Calls[2].Outcome.Status != nativeui.EffectCompleted || h.status() != "Link handed to the system." || !slices.Equal(opened, []string{"-- " + url}) {
 		t.Fatalf("open-url failed: opened=%q status=%q outcome=%+v", opened, h.status(), f.Calls[2].Outcome)
 	}
+	h.press("pane0-do-share")
+	drainAsync(4)
+	if f.Calls[3].Outcome.Status != nativeui.EffectCompleted || len(shared) != 1 || shared[0].text != "macOS GPU draft" {
+		t.Fatalf("share failed: shared=%+v outcome=%+v", shared, f.Calls[3].Outcome)
+	}
 	fg.Store(false)
 	h.press("pane0-do-read")
-	drainAsync(4)
-	if f.Calls[3].Outcome.Status != nativeui.EffectDenied || f.Calls[3].Outcome.Clipboard != nil {
-		t.Fatalf("background read was not denied: %+v", f.Calls[3].Outcome)
+	drainAsync(5)
+	if f.Calls[4].Outcome.Status != nativeui.EffectDenied || f.Calls[4].Outcome.Clipboard != nil {
+		t.Fatalf("background read was not denied: %+v", f.Calls[4].Outcome)
 	}
 	if state, _ := h.w.controller.State(0); !state.Dirty || state.Instance != initial.Instance || state.Values["body"] != "macOS GPU draft" || state.Values["url"] != url {
 		t.Fatalf("draft did not survive macOS GPU services: %+v", state)
@@ -1209,7 +1224,7 @@ func TestScreenServiceActions(t *testing.T) {
 		(services.OpenURLAsync != nil) != darwin {
 		t.Fatalf("unexpected platform services on %s", runtime.GOOS)
 	}
-	if !windows && (services.ShareText != nil || services.ShareFiles != nil || services.PrintPDF != nil || services.RecognizeText != nil) {
+	if !windows && ((services.ShareText != nil) != darwin || (services.ShareFiles != nil) != darwin || services.PrintPDF != nil || services.RecognizeText != nil) {
 		t.Fatalf("unexpected non-Windows platform services on %s", runtime.GOOS)
 	}
 	f := framefixture.NewServices(t)
@@ -1597,4 +1612,191 @@ func TestTrayChooseRechecksClose(t *testing.T) {
 			mustErrIf(t, (m.pending != nil) != test.queued, "pending = %v, want queued %t", m.pending, test.queued)
 		})
 	}
+}
+
+func TestMacSharePolicyAndStaging(t *testing.T) {
+	mustErrIf(t, interpretDarwinShareError("NSCocoaErrorDomain", 3072) != nativeui.EffectCancelled, "NSUserCancelledError did not map to cancelled")
+	mustErrIf(t, interpretDarwinShareError("NSCocoaErrorDomain", 1) != nativeui.EffectFailed, "other cocoa error did not map to failed")
+
+	root := filepath.Join(t.TempDir(), "share-stage")
+	var fg atomic.Bool
+	fg.Store(true)
+	var workers sync.WaitGroup
+	awaitStatus := func(start func(func(nativeui.EffectStatus))) nativeui.EffectStatus {
+		ch := make(chan nativeui.EffectStatus, 1)
+		start(func(s nativeui.EffectStatus) { ch <- s })
+		return awaitPortalChan(t, ch, 2*time.Second, "timed out waiting for macOS share outcome")
+	}
+
+	unwired := (macServiceHost{isForeground: fg.Load}).services()
+	mustErrIf(t, awaitStatus(func(a func(nativeui.EffectStatus)) { unwired.ShareText("T", "hello", a) }) != nativeui.EffectUnsupported, "nil presenter did not report unsupported")
+
+	var stagedPaths []string
+	var activeSettle func(nativeui.EffectStatus)
+	closedPicker := atomic.Int32{}
+	presented := make(chan macShareRequest, 2)
+	winCtx, cancelWin := context.WithCancel(context.Background())
+	defer cancelWin()
+	host := (macServiceHost{
+		windowCtx:        winCtx,
+		workers:          &workers,
+		isForeground:     fg.Load,
+		shareStagingRoot: root,
+		shareTimeout:     100 * time.Millisecond,
+		presentShare: func(req macShareRequest, settle func(nativeui.EffectStatus)) func() {
+			stagedPaths = slices.Clone(req.filePaths)
+			activeSettle = settle
+			presented <- req
+			return func() { closedPicker.Add(1) }
+		},
+	}).services()
+
+	fg.Store(false)
+	mustErrIf(t, awaitStatus(func(a func(nativeui.EffectStatus)) { host.ShareText("T", "hello", a) }) != nativeui.EffectDenied, "background share was not denied")
+	fg.Store(true)
+	mustErrIf(t, awaitStatus(func(a func(nativeui.EffectStatus)) { host.ShareText("", "", a) }) != nativeui.EffectFailed, "empty share did not fail")
+
+	docs := []files.Document{
+		{Name: "dup.txt", MediaType: "text/plain", Data: []byte("first")},
+		{Name: "dup.txt", MediaType: "text/plain", Data: []byte("second")},
+	}
+	resCh := make(chan nativeui.EffectStatus, 1)
+	host.ShareFiles(sharing.Request{Title: "Bundle", Text: "Two files", Files: docs}, func(s nativeui.EffectStatus) { resCh <- s })
+	req := awaitPortalChan(t, presented, 2*time.Second, "file share did not present")
+	mustErrIf(t, req.title != "Bundle" || req.text != "Two files" || len(req.filePaths) != 2, "unexpected share req: %+v", req)
+	mustErrIf(t, filepath.Base(req.filePaths[0]) != "dup.txt" || filepath.Base(req.filePaths[1]) != "dup.txt" || req.filePaths[0] == req.filePaths[1],
+		"duplicate share filenames did not get isolated slots: %v", req.filePaths)
+	data0, err := os.ReadFile(req.filePaths[0])
+	mustErr(t, err)
+	data1, err := os.ReadFile(req.filePaths[1])
+	mustErr(t, err)
+	mustErrIf(t, string(data0) != "first" || string(data1) != "second", "staged bytes mismatch: %q %q", data0, data1)
+
+	mustErrIf(t, awaitStatus(func(a func(nativeui.EffectStatus)) { host.ShareText("T", "overlap", a) }) != nativeui.EffectFailed, "overlapping share was not rejected")
+
+	activeSettle(nativeui.EffectCompleted)
+	activeSettle(nativeui.EffectFailed)
+	mustErrIf(t, awaitPortalChan(t, resCh, 2*time.Second, "share did not settle") != nativeui.EffectCompleted, "file share did not complete")
+	for _, p := range stagedPaths {
+		_, statErr := os.Stat(p)
+		mustErrIf(t, !os.IsNotExist(statErr), "staged file %q leaked after settlement", p)
+	}
+
+	timeoutRes := make(chan nativeui.EffectStatus, 1)
+	host.ShareText("Slow", "body", func(s nativeui.EffectStatus) { timeoutRes <- s })
+	awaitPortalChan(t, presented, 2*time.Second, "timeout share did not present")
+	mustErrIf(t, awaitPortalChan(t, timeoutRes, 2*time.Second, "share did not time out") != nativeui.EffectFailed, "timeout did not settle failed")
+	mustErrIf(t, closedPicker.Load() < 1, "timeout did not close picker")
+
+	cancelRes := make(chan nativeui.EffectStatus, 1)
+	host.ShareText("Closing", "body", func(s nativeui.EffectStatus) { cancelRes <- s })
+	awaitPortalChan(t, presented, 2*time.Second, "cancel share did not present")
+	cancelWin()
+	mustErrIf(t, awaitPortalChan(t, cancelRes, 2*time.Second, "window cancel did not settle share") != nativeui.EffectCancelled, "window cancel did not settle cancelled")
+	workers.Wait()
+
+	_, _, err = stageMacShareFiles(root, []files.Document{{Name: "../escape.txt", MediaType: "text/plain", Data: []byte("x")}})
+	mustErrIf(t, err == nil, "traversal filename was accepted by stageMacShareFiles")
+	if runtime.GOOS != "windows" {
+		targetDir := t.TempDir()
+		linkRoot := filepath.Join(t.TempDir(), "link-root")
+		mustErr(t, os.Symlink(targetDir, linkRoot))
+		_, _, err = stageMacShareFiles(linkRoot, []files.Document{{Name: "ok.txt", MediaType: "text/plain", Data: []byte("x")}})
+		mustErrIf(t, err == nil, "symlink staging root was accepted by stageMacShareFiles")
+	}
+
+	for _, rejectPost := range []bool{true, false} {
+		shutdownRoot := filepath.Join(t.TempDir(), "shutdown-stage")
+		var sw sync.WaitGroup
+		var queued screensWork
+		postedCh := make(chan struct{}, 1)
+		shutdownSvc := (macServiceHost{
+			workers:          &sw,
+			isForeground:     func() bool { return true },
+			shareStagingRoot: shutdownRoot,
+			postWork: func(work screensWork) bool {
+				if rejectPost {
+					return false
+				}
+				queued = work
+				postedCh <- struct{}{}
+				return true
+			},
+			presentShare: func(macShareRequest, func(nativeui.EffectStatus)) func() {
+				t.Error("shutdown share must not present")
+				return nil
+			},
+		}).services()
+		gotCh := make(chan nativeui.EffectStatus, 1)
+		shutdownSvc.ShareFiles(sharing.Request{Files: []files.Document{{Name: "bye.txt", MediaType: "text/plain", Data: []byte("bye")}}}, func(s nativeui.EffectStatus) {
+			gotCh <- s
+		})
+		if !rejectPost {
+			awaitPortalChan(t, postedCh, 2*time.Second, "staged share work did not queue")
+			mustErrIf(t, queued.cancel == nil, "staged share queued without shutdown cancel handler")
+			queued.cancel()
+		}
+		mustErrIf(t, awaitPortalChan(t, gotCh, 2*time.Second, "shutdown share did not settle") != nativeui.EffectCancelled, "shutdown share did not settle cancelled")
+		sw.Wait()
+		entries, readErr := os.ReadDir(shutdownRoot)
+		mustErr(t, readErr)
+		mustErrIf(t, len(entries) != 0, "shutdown share leaked staged dir entries: %v", entries)
+	}
+
+	teardownRoot := filepath.Join(t.TempDir(), "teardown-stage")
+	var tdWorkers sync.WaitGroup
+	var tdClosed atomic.Int32
+	tdPresented := make(chan macShareRequest, 1)
+	tdSvc := (macServiceHost{
+		workers:          &tdWorkers,
+		isForeground:     func() bool { return true },
+		shareStagingRoot: teardownRoot,
+		presentShare: func(req macShareRequest, _ func(nativeui.EffectStatus)) func() {
+			tdPresented <- req
+			return func() { tdClosed.Add(1) }
+		},
+	}).services()
+	tdStatus := make(chan nativeui.EffectStatus, 1)
+	tdSvc.ShareFiles(sharing.Request{Files: []files.Document{{Name: "live.txt", MediaType: "text/plain", Data: []byte("live")}}}, func(s nativeui.EffectStatus) {
+		tdStatus <- s
+	})
+	tdReq := awaitPortalChan(t, tdPresented, 2*time.Second, "teardown share did not present")
+	mustErrIf(t, len(tdReq.filePaths) != 1, "expected 1 staged path, got %v", tdReq.filePaths)
+	tdSvc.CancelPending()
+	mustErrIf(t, tdClosed.Load() != 1, "CancelPending did not close picker synchronously")
+	_, statErr := os.Stat(tdReq.filePaths[0])
+	mustErrIf(t, !os.IsNotExist(statErr), "CancelPending returned before removing staged share file")
+	mustErrIf(t, awaitPortalChan(t, tdStatus, 2*time.Second, "CancelPending did not settle share") != nativeui.EffectCancelled, "CancelPending did not settle cancelled")
+	tdWorkers.Wait()
+
+	queuedRoot := filepath.Join(t.TempDir(), "queued-cancel-stage")
+	var qWorkers sync.WaitGroup
+	var qWork screensWork
+	qPosted := make(chan struct{}, 1)
+	qSvc := (macServiceHost{
+		workers:          &qWorkers,
+		isForeground:     func() bool { return true },
+		shareStagingRoot: queuedRoot,
+		postWork: func(work screensWork) bool {
+			qWork = work
+			qPosted <- struct{}{}
+			return true
+		},
+		presentShare: func(macShareRequest, func(nativeui.EffectStatus)) func() {
+			t.Error("cancelled queued share must not present")
+			return nil
+		},
+	}).services()
+	qStatus := make(chan nativeui.EffectStatus, 1)
+	qSvc.ShareFiles(sharing.Request{Files: []files.Document{{Name: "queued.txt", MediaType: "text/plain", Data: []byte("q")}}}, func(s nativeui.EffectStatus) {
+		qStatus <- s
+	})
+	awaitPortalChan(t, qPosted, 2*time.Second, "queued share did not post")
+	qSvc.CancelPending()
+	qWork.done()
+	mustErrIf(t, awaitPortalChan(t, qStatus, 2*time.Second, "cancelled queued share did not settle") != nativeui.EffectCancelled, "cancelled queued share did not settle cancelled")
+	qWorkers.Wait()
+	qEntries, qErr := os.ReadDir(queuedRoot)
+	mustErr(t, qErr)
+	mustErrIf(t, len(qEntries) != 0, "cancelled queued share leaked staged files: %v", qEntries)
 }

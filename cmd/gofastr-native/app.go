@@ -131,7 +131,7 @@ type app struct {
 	BackgroundRefresh     bool
 	AndroidBackgroundJobs []androidcfg.AndroidJobDeclaration
 	Extensions            []compiledExtension
-	// NotificationAreaIcon enables the Windows host's shell icon.
+	// NotificationAreaIcon enables the Windows or Linux GTK host's tray icon.
 	NotificationAreaIcon bool
 	// WebViewFeatures are the browser features ("camera", "geolocation")
 	// that WebView adapters in the app declare. Android WebView builds only.

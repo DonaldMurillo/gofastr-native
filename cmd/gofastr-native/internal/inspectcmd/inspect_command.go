@@ -112,7 +112,7 @@ func InspectProfiles() []InspectProfile {
 	notifOps := []string{"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"}
 
 	uikit := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
-		"photos", "browser", "open-url", "app-settings", "keep-awake", "screen-orientation", "status-bar", "window-brightness", "motion", "contacts", "notifications", "notification-actions", "quick-actions", "spotlight", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review"}, controls, viewCaps)...)
+		"photos", "browser", "open-url", "app-settings", "keep-awake", "screen-orientation", "status-bar", "window-brightness", "motion", "contacts", "notifications", "repeating-notifications", "notification-actions", "quick-actions", "spotlight", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review"}, controls, viewCaps)...)
 	setSupport(uikit, "unavailable", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "system-handoff", "widgets", "widget-actions")
 
 	android := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live",
@@ -219,10 +219,12 @@ func InspectProfiles() []InspectProfile {
 		case renderer == "tui":
 			delete(caps, string(nativeui.CapabilityGrid))
 		case name == "macos-gpu":
-			setSupport(caps, "available", "clipboard", "open-url")
+			setSupport(caps, "available", "files", "clipboard", "open-url", "sharing")
 			profile.Operations = map[string][]string{
+				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
+				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
 			}
 		case renderer == "appkit":
 			setSupport(caps, "available", "files", "pdf-preview", "clipboard", "open-url", "sharing", "print", "secondary-windows")
@@ -234,11 +236,12 @@ func InspectProfiles() []InspectProfile {
 				string(nativeui.CapabilityPrint):     {nativeui.PrintPDFOperation},
 			}
 		case renderer == "gtk":
-			setSupport(caps, "available", "clipboard", "open-url", "files", "secondary-windows")
+			setSupport(caps, "available", "clipboard", "open-url", "files", "sharing", "secondary-windows")
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
-				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation},
+				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
+				string(nativeui.CapabilitySharing):   {sharing.ShareFiles},
 			}
 		case renderer == "win32" || name == "windows-gpu":
 			setSupport(caps, "available", "files", "secondary-windows", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "print", "text-to-speech", "network", "media-controls", "ocr")
@@ -258,7 +261,7 @@ func InspectProfiles() []InspectProfile {
 		case name == "linux-gpu-portal":
 			setSupport(caps, "available", "files")
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
+				string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
 			}
 		}
 		profiles = append(profiles, profile)

@@ -33,6 +33,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Network status | `ServiceRequest.Network`, `AppEvents.SubscribeNetwork` | ConnectivityManager snapshots and foreground changes with `--network-status` | One-shot snapshot (`network/v1`) |
 | Calendar events | `ServiceRequest.Calendar` | System editor with an unknown save outcome | EventKitUI editor and EventKit store operations (`--calendar`), see [calendar events](calendar-events.md) |
 | Remote push | `ServiceRequest.Push` | Firebase Cloud Messaging and a private inbox (`--push-config`, `--push-libraries`) | APNs registration and tap routing (`--push`); no inbox |
+| Repeating local reminders | `ServiceRequest.Notification` (`Repeat`) | [Inexact fixed-interval alarms](android.md#local-reminders) (`repeating-notifications/v1`) | Repeating [`UNCalendarNotificationTrigger`](../render/ios/docs/services.md#reminders-actions-inline-replies-and-badge-counts) (`repeating-notifications/v1`, UIKit only, next matching local occurrence) |
 | [Speech and offline limits](speech.md#processing-policy) | `ServiceRequest.Speech` | TextToSpeech and one-utterance SpeechRecognizer; [local voices and language packs](speech.md#android) | AVSpeechSynthesizer and one-utterance SFSpeechRecognizer; [purpose strings and local assets](speech.md#uikit) |
 | Background refresh | `ServiceRequest.Refresh` | Periodic JobScheduler job; see [background refresh](background-refresh.md) | BGAppRefreshTask |
 
