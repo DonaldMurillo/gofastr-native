@@ -570,10 +570,8 @@ final class MobileVideoPlaybackController {
         if wasPlaying {
             state = .paused
         }
+        backend.pause()
         if prepared {
-            if wasPlaying {
-                backend.pause()
-            }
             positionMillis = MobileVideoValidation.clampPosition(
                 backend.currentPositionMillis(),
                 durationMillis: durationMillis

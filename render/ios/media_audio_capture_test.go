@@ -2875,6 +2875,10 @@ func TestVideoPlayerWiring(t *testing.T) {
 			"var video: MobileVideoPlayer?",
 			"private var videoPlayerView: MobileVideoPlayerView?",
 			"screen.suspendVideoForModal()",
+			"suspendVideoForScene()",
+			"disposeVideoForScene()",
+			"resumeVideoForActiveScene()",
+			"UIScene.didActivateNotification",
 			"videoPlayerView?.shouldPreservePlayback(forPresenting:",
 			"videoPlayerView?.pause()",
 			"videoPlayerView?.resume()",
@@ -3064,9 +3068,12 @@ enum VideoFoundationChecks {
         precondition(controller.accessibilityLabel == "Opening frame")
         let token1 = backend.loads[0].token
 
-        // Prepare while offscreen must not start autoPlay or take audio session.
+        // Prepare while offscreen must not start autoPlay or take audio session; pause while .ready still cancels buffered playback.
         controller.handlePrepared(token: token1, durationMillis: 10_000)
         precondition(controller.state == .ready && controller.positionMillis == 1500 && backend.seeks == [1500] && backend.playCount == 0 && audio.activateCount == 0)
+        let readyPauseBefore = backend.pauseCount
+        controller.pause()
+        precondition(controller.state == .ready && backend.pauseCount == readyPauseBefore + 1)
 
         // Becoming visible triggers one-shot autoPlay.
         controller.resume()

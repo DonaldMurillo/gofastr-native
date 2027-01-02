@@ -1326,14 +1326,22 @@ public final class GofastrNativeRenderer {
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)
+            self.retainedScreens.forEach { $0.suspendVideoForScene() }
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)
+            self.retainedScreens.forEach { $0.suspendVideoForScene() }
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)
+            self.retainedScreens.forEach { $0.disposeVideoForScene() }
+        })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, !self.stopped, !self.privacyLockPending, self.host.active, !self.host.privacyShielded,
+                  let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
+            self.retainedScreens.forEach { $0.resumeVideoForActiveScene() }
         })
         return window
     }
@@ -1987,6 +1995,26 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if videoPlayerView?.isPresentingFullScreen != true {
             videoPlayerView?.pause()
         }
+    }
+
+    func suspendVideoForScene() {
+        videoPlayerView?.suspend()
+    }
+
+    func disposeVideoForScene() {
+        videoPlayerView?.dispose()
+        videoPlayerView = nil
+        videoContainer = nil
+    }
+
+    func resumeVideoForActiveScene() {
+        guard !privacyRevoked, isViewLoaded, host.active else { return }
+        if videoPlayerView?.isPresentingFullScreen == true {
+            videoPlayerView?.resume()
+            return
+        }
+        guard liveVisible, view.window != nil, navigationController == nil || navigationController?.topViewController === self else { return }
+        videoPlayerView?.resume()
     }
 
     override func present(_ viewControllerToPresent: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
@@ -5377,6 +5405,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         playerView.setForegroundPlayCheck { [weak self, weak playerView] in
             guard let self, let playerView else { return false }
             guard self.host.active else { return false }
+            if let scene = self.viewIfLoaded?.window?.windowScene, scene.activationState == .background {
+                return false
+            }
             if playerView.isPresentingFullScreen {
                 return playerView.playerViewController.viewIfLoaded?.window != nil || self.viewIfLoaded?.window != nil
             }
@@ -5384,6 +5415,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         playerView.setVisibilityCheck { [weak self] in
             guard let self else { return false }
+            if let scene = self.viewIfLoaded?.window?.windowScene, scene.activationState == .background {
+                return false
+            }
             return self.host.active && self.liveVisible && self.viewIfLoaded?.window != nil &&
                 (self.navigationController == nil || self.navigationController?.topViewController === self)
         }
