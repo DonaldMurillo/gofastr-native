@@ -3992,7 +3992,7 @@ const saveOf = async host => {
 }
 // 10. ChromeOnFocus keeps the main toolbar and table actions hidden until focused.
 {
-  const { host, editor } = mountDoc({
+  const { host, editor, update } = mountDoc({
     id: 'doc-focus',
     markdown: 'Body\n\n| A | B |\n|---|---|\n| 1 | 2 |',
     chromeOnFocus: true,
@@ -4012,6 +4012,11 @@ const saveOf = async host => {
   await settle();
   assert.equal(toolbar.hidden, true, 'main toolbar should hide again after blur');
   assert.equal(tableBar.hidden, true, 'table actions bar should hide again after blur');
+  // Switching from a populated doc to an empty doc (and back) recomputes idle chrome.
+  update({ id: 'doc-empty-switch', markdown: '', chromeOnFocus: true });
+  assert.equal(toolbar.hidden, false, 'empty doc should show toolbar even when unfocused');
+  update({ id: 'doc-filled-switch', markdown: 'Filled again', chromeOnFocus: true });
+  assert.equal(toolbar.hidden, true, 'switching back to populated doc should hide idle toolbar');
   editor.dispose();
 }
 console.log('WebView pictures and tables OK');

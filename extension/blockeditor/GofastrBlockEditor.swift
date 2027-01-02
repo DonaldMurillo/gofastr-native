@@ -4099,6 +4099,11 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
         rebuild()
     }
 
+    func setChromeOnFocus(_ next: Bool) {
+        chromeOnFocus = next
+        updateBarVisibility()
+    }
+
     func updateBarVisibility() {
         bar.isHidden = !editable || (chromeOnFocus && !isEditingCell)
     }
@@ -5579,7 +5584,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         rebuildInlineCustomActions(customActions)
         updateFocusChrome()
         for view in tableViews.values {
-            view.updateBarVisibility()
+            view.setChromeOnFocus(document.showsChromeOnlyOnFocus)
         }
         if document.isReadOnly {
             dismissTriggerUI(rememberDismissed: false)

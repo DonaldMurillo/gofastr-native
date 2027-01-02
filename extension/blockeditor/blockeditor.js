@@ -3160,6 +3160,7 @@
       if (focusOptions && typeof focusOptions.index === 'number') {
         focusBlockInput(focusOptions.index, focusOptions.cursor);
       }
+      updateFocusChrome();
     };
 
     titleInput.addEventListener('keydown', e => {
@@ -3652,6 +3653,7 @@
         if (sameDoc && !modeChanged && (picturesChanged || fewer)) renderBlocks();
 
         showText(!sameDoc || modeChanged);
+        updateFocusChrome();
       },
       needsFlush() {
         return !disposed && canSave() && (saving || isDirty());

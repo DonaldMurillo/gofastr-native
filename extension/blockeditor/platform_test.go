@@ -2843,6 +2843,12 @@ func runChecks(_ e: EditorDriver) {
     e.settle(0.05)
     check(isEffectivelyHidden(addBtn), "Add block must hide again after blur")
 
+    // Toggling chromeOnFocus on the same unchanged document updates existing table bars immediately.
+    e.open("doc-focus", md, extra: ["autoSave": true, "hideSaveButton": true, "chromeOnFocus": false])
+    check(!isEffectivelyHidden(e.identified("gofastr.blockeditor.table.add_row").first), "Disabling chromeOnFocus must reveal existing table action bar")
+    e.open("doc-focus", md, extra: opts)
+    check(isEffectivelyHidden(e.identified("gofastr.blockeditor.table.add_row").first), "Re-enabling chromeOnFocus must hide existing table action bar")
+
     // An empty document keeps Add block visible so users can start writing.
     e.open("doc-empty", "", extra: opts)
     let emptyAdd = e.identified("gofastr.blockeditor.add_block").first
