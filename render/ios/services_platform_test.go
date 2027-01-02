@@ -2808,8 +2808,8 @@ enum BluetoothLEChecks {
         precondition(scanReq.bluetoothLE?.operation == "scan")
         precondition(scanReq.bluetoothLE?.serviceUUIDs == [heartRate, battery])
 
-        var commitReq = scanReq
-        commitReq.commit = true
+        let commitJSON = Data(#"{"id":"ble","commit":true,"bluetoothLE":{"operation":"scan","serviceUUIDs":["0000180d-0000-1000-8000-00805f9b34fb"],"durationMillis":1000,"maxResults":1}}"#.utf8)
+        let commitReq = try JSONDecoder().decode(MobileServiceRequest.self, from: commitJSON)
         precondition((try? commitReq.validate()) == nil)
 
         var badUUID = MobileBluetoothLERequest(operation: "scan", serviceUUIDs: ["180D"], durationMillis: 1000, maxResults: 1)
