@@ -3410,7 +3410,7 @@ enum VideoCatalystChecks {
         // 3. Mixed-content layouts: grid, sortable table, and view tree must all mount and attach AVPlayerViewController.
         let mixedScreens: [(String, String)] = [
             ("grid", #"{"route":"/grid","title":"Grid","list":{"grid":{"columns":2},"rows":[{"id":"r1","title":"One","destination":"/one"}]},"video":{"localPath":"clips/demo.mp4","title":"Grid clip"}}"#),
-            ("table", #"{"route":"/table","title":"Table","table":{"columns":[{"id":"name","label":"Name"}],"rows":[{"id":"r1","cells":{"name":"Alpha"}}]},"video":{"localPath":"clips/demo.mp4","title":"Table clip"}}"#),
+            ("table", #"{"route":"/table","title":"Table","table":{"columns":[{"id":"name","label":"Name"}],"rows":[{"id":"r1","cells":["Alpha"]}]},"video":{"localPath":"clips/demo.mp4","title":"Table clip"}}"#),
             ("view", #"{"route":"/view","title":"View","view":{"kind":"text","text":"Hello"},"video":{"localPath":"clips/demo.mp4","title":"View clip"}}"#),
         ]
         for (name, json) in mixedScreens {
@@ -3457,6 +3457,7 @@ enum VideoCatalystChecks {
         while (listVC.videoPlayer === firstPlayer || listVC.videoPlayer == nil) && Date() < switchDeadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
+        window.layoutIfNeeded()
         guard let replacement = listVC.videoPlayer, replacement !== firstPlayer else {
             preconditionFailure("expected replacement video player after list -> grid layout change")
         }
@@ -3468,14 +3469,16 @@ enum VideoCatalystChecks {
         replacement.playbackController.handlePrepared(token: rTok, durationMillis: 4000)
         replacement.playbackController.play()
         precondition(replacement.playbackController.state == .playing)
-        if let parentStack = replacement.superview as? UIStackView {
-            replacement.removeFromSuperview()
-            precondition(!replacement.playbackController.visible && replacement.playbackController.state == .paused)
-            parentStack.addArrangedSubview(replacement)
-            precondition(replacement.playbackController.visible && replacement.playbackController.state == .paused, "reattached header video must restore visibility while staying paused")
-            replacement.playbackController.handleExternalPlayStateChange(token: rTok, playing: true, positionMillis: 500)
-            precondition(replacement.playbackController.state == .playing, "user play after grid header reattach must succeed")
+        guard let parentStack = replacement.superview as? UIStackView else {
+            preconditionFailure("expected grid video view inside header UIStackView")
         }
+        precondition(replacement.window != nil, "expected grid header video attached to window after layout")
+        replacement.removeFromSuperview()
+        precondition(!replacement.playbackController.visible && replacement.playbackController.state == .paused)
+        parentStack.addArrangedSubview(replacement)
+        precondition(replacement.playbackController.visible && replacement.playbackController.state == .paused, "reattached header video must restore visibility while staying paused")
+        replacement.playbackController.handleExternalPlayStateChange(token: rTok, playing: true, positionMillis: 500)
+        precondition(replacement.playbackController.state == .playing, "user play after grid header reattach must succeed")
         listVC.closeSession()
 
         // 5. Protected screen retirement also clears and disposes video.
