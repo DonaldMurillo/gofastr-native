@@ -168,7 +168,7 @@ final class BlockEditorCore {
             if (latest == null || doc.draft != null || !past.contains(doc.revision)) return doc;
             if (!opening && System.nanoTime() - savedAt > LATE_MILLIS * 1000000L) return doc;
             return new DocumentData(doc.id, latest.title, doc.subtitle, doc.badge, latest.markdown, doc.readOnly, doc.placeholder,
-                doc.saveSession, latest.revision, doc.autoSave, doc.hideSaveButton, null, doc.tokens, doc.triggers, doc.toolbarActions, doc.pictureSession);
+                doc.saveSession, latest.revision, doc.autoSave, doc.hideSaveButton, doc.chromeOnFocus, null, doc.tokens, doc.triggers, doc.toolbarActions, doc.pictureSession);
         }
 
         synchronized void leave(Leaving text) {
@@ -760,6 +760,7 @@ final class BlockEditorCore {
         final String revision;
         final boolean autoSave;
         final boolean hideSaveButton;
+        final boolean chromeOnFocus;
         final Draft draft;
         final List<Token> tokens;
         final List<Trigger> triggers;
@@ -837,6 +838,28 @@ final class BlockEditorCore {
             List<ToolbarAction> toolbarActions,
             String pictureSession
         ) {
+            this(id, title, subtitle, badge, markdown, readOnly, placeholder, saveSession, revision, autoSave, hideSaveButton, false, draft, tokens, triggers, toolbarActions, pictureSession);
+        }
+
+        DocumentData(
+            String id,
+            String title,
+            String subtitle,
+            String badge,
+            String markdown,
+            boolean readOnly,
+            String placeholder,
+            String saveSession,
+            String revision,
+            boolean autoSave,
+            boolean hideSaveButton,
+            boolean chromeOnFocus,
+            Draft draft,
+            List<Token> tokens,
+            List<Trigger> triggers,
+            List<ToolbarAction> toolbarActions,
+            String pictureSession
+        ) {
             if (!isSafeToken(id)) {
                 throw new IllegalArgumentException("Invalid blockeditor document id");
             }
@@ -865,6 +888,7 @@ final class BlockEditorCore {
             this.revision = rev;
             this.autoSave = autoSave;
             this.hideSaveButton = hideSaveButton;
+            this.chromeOnFocus = chromeOnFocus;
             this.draft = draft;
             this.tokens = tokens == null ? Collections.emptyList() : tokens;
             this.triggers = safeTriggers;
