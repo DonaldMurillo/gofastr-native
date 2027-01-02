@@ -1199,8 +1199,8 @@ func TestIOSNFCFlagsEntitlementsAndProvisioning(t *testing.T) {
 		t.Fatalf("duplicate NFCReaderUsageDescription in plist:\n%s", plist)
 	}
 	ent := mustVal(provision.ParseEntitlements(renderAndroidTemplate(t, "templates/ios/DeviceFeatures.entitlements.tmpl", enabled)))(t)
-	if got, _ := ent[provision.EntNFCReaderSessionFormats].([]string); !slices.Equal(got, []string{"NDEF"}) {
-		t.Fatalf("nfc entitlement = %v, want [NDEF]", got)
+	if got, _ := ent[provision.EntNFCReaderSessionFormats].([]string); !slices.Equal(got, []string{"TAG"}) {
+		t.Fatalf("nfc entitlement = %v, want [TAG]: App Store Connect rejects NDEF", got)
 	}
 	if !slices.Contains(newReleaseReport(enabled, "ios-sim").Features, "ios-nfc") {
 		t.Fatal("release report omitted ios-nfc feature")
@@ -1217,9 +1217,9 @@ func TestIOSNFCFlagsEntitlementsAndProvisioning(t *testing.T) {
 		wantOK   bool
 		wantText string
 	}{
-		{"missing", nil, false, provision.EntNFCReaderSessionFormats + " NDEF not granted"},
-		{"tag only", []string{"TAG"}, false, provision.EntNFCReaderSessionFormats + " NDEF not granted"},
-		{"ndef", []string{"NDEF"}, true, ""},
+		{"missing", nil, false, provision.EntNFCReaderSessionFormats + " TAG not granted"},
+		{"ndef only", []string{"NDEF"}, false, provision.EntNFCReaderSessionFormats + " TAG not granted"},
+		{"tag", []string{"TAG"}, true, ""},
 		{"ndef and tag", []string{"NDEF", "TAG"}, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1229,7 +1229,7 @@ func TestIOSNFCFlagsEntitlementsAndProvisioning(t *testing.T) {
 			}
 		})
 	}
-	prof.nfcFormats, prof.appID = []string{"NDEF"}, testTeam+".*"
+	prof.nfcFormats, prof.appID = []string{"TAG"}, testTeam+".*"
 	if code, _, stderr := runCLI(t, deviceArgs...); code == 0 || !strings.Contains(stderr, "use an explicit App ID") {
 		t.Fatalf("wildcard profile accepted for ios-nfc: %d %s", code, stderr)
 	}

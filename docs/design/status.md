@@ -5,7 +5,7 @@
 - UIKit supports [NFC NDEF tag reading and writing](../../render/ios/docs/services.md#nfc-ndef-tag-reading-and-writing)
   through `nfc/v1` (`read-ndef`, `write-ndef`) via opt-in `--ios-nfc` and
   `--ios-nfc-usage` (`GofastrNFC`, `NFCReaderUsageDescription`, weak-linked
-  `CoreNFC`, and `com.apple.developer.nfc.readersession.formats` = `["NDEF"]`
+  `CoreNFC`, and `com.apple.developer.nfc.readersession.formats` = `["TAG"]`
   requiring an explicit App ID on `ios-device` builds). `GofastrNFC.swift` gates
   `CoreNFC` under `#if canImport(CoreNFC) && os(iOS) && !targetEnvironment(macCatalyst)`
   and `NFCNDEFReaderSession.readingAvailable`, returning `unsupported` on Mac

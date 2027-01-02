@@ -834,7 +834,7 @@ enum MobileNFCEnvironment {
     static let infoOptInKey = "GofastrNFC"
     static let usageDescriptionKey = "NFCReaderUsageDescription"
     static let entitlementFormatsKey = "com.apple.developer.nfc.readersession.formats"
-    static let requiredFormat = "NDEF"
+    static let requiredFormat = "TAG"
 
     /// Checks embedded.mobileprovision when present. App Store builds omit the
     /// provisioning profile at install time, so a nil profile returns true and

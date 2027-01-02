@@ -65,7 +65,7 @@ func (s *deviceSigner) sign(r *runner, label, bundleID, bundle string) error {
 
 func (a app) applyIOSNFCEntitlement(bundleID string, entitlements provision.EntitlementSet) {
 	if bundleID == a.ID && a.IOSNFC {
-		entitlements[provision.EntNFCReaderSessionFormats] = []string{"NDEF"}
+		entitlements[provision.EntNFCReaderSessionFormats] = []string{"TAG"} // App Store Connect rejects "NDEF"
 	}
 }
 

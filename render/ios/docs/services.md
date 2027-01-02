@@ -812,12 +812,12 @@ UI, physical Bluetooth/headset route switching, and VoiceOver checks are
 Opt-in native iOS builds (`--ios-nfc` with a plain, nonempty `--ios-nfc-usage`
 string of at most 512 UTF-8 bytes) write `GofastrNFC` (`true`) and
 `NFCReaderUsageDescription` into `Info.plist`, weak-link `CoreNFC`, and embed
-`com.apple.developer.nfc.readersession.formats` (`["NDEF"]`) into entitlements
+`com.apple.developer.nfc.readersession.formats` (`["TAG"]`) into entitlements
 (requiring an explicit App ID and matching provisioning profile grant on
 `--platform ios-device`). UIKit advertises [NFC](../../../docs/nfc.md)
 (`nfc/v1`, operations `read-ndef` and `write-ndef`) in
 `GofastrServiceRunner.nativeCapabilities()` and `MobileHost.connect` only when
-the opt-in keys are present, any embedded provisioning profile grants `NDEF`,
+the opt-in keys are present, any embedded provisioning profile grants `TAG`,
 and `NFCNDEFReaderSession.readingAvailable` is true. Mac Catalyst, iOS
 Simulator, iPads, iPhones without NFC hardware, builds lacking the opt-in or
 entitlement, and iOS WKWebView hosts (`nativeServices: false`) omit or mark

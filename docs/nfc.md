@@ -32,8 +32,9 @@ gofastr-native build --platform ios-device --renderer native \
 The iOS opt-in writes `GofastrNFC` (`true`) and `NFCReaderUsageDescription` into
 `Info.plist`, weak-links `CoreNFC`, and adds the Near Field Communication Tag
 Reading entitlement (`com.apple.developer.nfc.readersession.formats` =
-`["NDEF"]`). Physical device builds (`--platform ios-device`) require an
-explicit App ID whose provisioning profile grants `NDEF` under
+`["TAG"]`, which covers NDEF reads and writes; App Store Connect rejects the older
+`NDEF` value). Physical device builds (`--platform ios-device`) require an
+explicit App ID whose provisioning profile grants `TAG` under
 `com.apple.developer.nfc.readersession.formats`. Custom hosts embedding the
 UIKit renderer directly must configure the same `Info.plist` keys and
 entitlement.
@@ -47,7 +48,7 @@ NFC hardware (`PackageManager.FEATURE_NFC` and
 `NfcAdapter.getDefaultAdapter(activity) != null`). UIKit advertises `nfc/v1`
 (`available`) with `read-ndef` and `write-ndef` only when the build opts in with
 nonempty `NFCReaderUsageDescription`, any embedded provisioning profile grants
-`NDEF`, and `NFCNDEFReaderSession.readingAvailable` is true; Mac Catalyst, iOS
+`TAG`, and `NFCNDEFReaderSession.readingAvailable` is true; Mac Catalyst, iOS
 Simulator, iPad, iPhones without NFC hardware, iOS WKWebView hosts, and builds
 without the opt-in or entitlement report `nfc/v1` as `unavailable` and refuse
 requests as `unsupported`. If an older Go runtime rejects `write-ndef`, both

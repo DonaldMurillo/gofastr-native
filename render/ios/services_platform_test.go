@@ -2758,6 +2758,7 @@ func TestNFCWiring(t *testing.T) {
 			"NFCNDEFReaderSession(delegate: self, queue: nil, invalidateAfterFirstRead: false)",
 			"ndefReaderSessionErrorZeroLengthMessage",
 			"com.apple.developer.nfc.readersession.formats",
+			`static let requiredFormat = "TAG"`,
 			"NFCReaderUsageDescription",
 			"GofastrNFC",
 		},
@@ -2939,11 +2940,11 @@ enum NFCChecks {
         let id2 = MobileNFCOpaqueTagID.derive(from: Data([0x04, 0xA1, 0xB2, 0xC3]))!
         precondition(id1 == id2 && id1.hasPrefix("nfc-") && id1.count == 36 && !id1.contains("04a1b2c3"))
 
-        let profileWithNDEF = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>com.apple.developer.nfc.readersession.formats</key><array><string>NDEF</string></array></dict></dict></plist>"#.utf8)
-        let profileTagOnly = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>com.apple.developer.nfc.readersession.formats</key><array><string>TAG</string></array></dict></dict></plist>"#.utf8)
+        let profileNDEFOnly = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>com.apple.developer.nfc.readersession.formats</key><array><string>NDEF</string></array></dict></dict></plist>"#.utf8)
+        let profileWithTag = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>com.apple.developer.nfc.readersession.formats</key><array><string>TAG</string></array></dict></dict></plist>"#.utf8)
         precondition(MobileNFCEnvironment.isEntitlementAllowed(profileData: nil))
-        precondition(MobileNFCEnvironment.isEntitlementAllowed(profileData: profileWithNDEF))
-        precondition(!MobileNFCEnvironment.isEntitlementAllowed(profileData: profileTagOnly))
+        precondition(!MobileNFCEnvironment.isEntitlementAllowed(profileData: profileNDEFOnly))
+        precondition(MobileNFCEnvironment.isEntitlementAllowed(profileData: profileWithTag))
         precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "Scan", hardwareAvailable: true, entitlementAllowed: true) == ["read-ndef", "write-ndef"])
         precondition(MobileNFCEnvironment.advertisedOperations(optIn: false, usageDescription: "Scan", hardwareAvailable: true, entitlementAllowed: true).isEmpty)
         precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "   ", hardwareAvailable: true, entitlementAllowed: true).isEmpty)
