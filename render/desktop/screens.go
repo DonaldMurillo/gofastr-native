@@ -186,6 +186,7 @@ type screens struct {
 	customRun      bool
 	fileDialogs    fileDialogs
 	fileDrops      bool
+	inlineAppMenu  *bool
 	fileTransfer   string
 	fileCtx        context.Context
 	cancelFiles    context.CancelFunc

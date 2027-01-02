@@ -741,11 +741,19 @@ host services. Only Windows GPU offers secondary windows.
   insets through `Viewport.Titlebar`, offsets `View.SafeArea()` and full-bleed
   pane headers/tabs, and handles window drag and double-click zoom on empty
   title-bar space. On macOS, the GPU
-  window also advertises `clipboard/v1` (`read`, `write`) and `open-url/v1`
-  (`open`) for explicit screen actions in the foreground. A worker reads and
-  writes the pasteboard's UTF-8 plain-text representation and runs URL handoffs
-  via `/usr/bin/open -- <url>` with a timeout. Closing the window cancels
-  pending work before the draft check.
+  window also advertises `files/v1` (bounded Open and Save, `stream`, `drop`,
+  `multi-import`, and `folder-import` via `NSOpenPanel` and `NSSavePanel` with
+  alias resolution disabled and root-pinned folder import), `clipboard/v1`
+  (`read`, `write`), `open-url/v1` (`open`), and `sharing/v1` (`text`, `files`
+  via `NSSharingServicePicker` with private per-request file staging and
+  cleanup). It also synchronizes `Screen.AppMenu` into the native macOS
+  `NSApplication.mainMenu` bar while disabling entries under busy commands,
+  sheets, and prompts. On Linux, the GPU window supports single-file drops
+  (`drop`) whenever XDG Desktop Portal file dialogs are available, and renders
+  `Screen.AppMenu` as an accessible in-window top menu bar whose entries disable
+  under busy commands, sheets, and prompts. Closing the window cancels pending
+  work before the draft check. Only Windows GPU currently advertises
+  `secondary-windows/v1`.
 
 ## CLI
 

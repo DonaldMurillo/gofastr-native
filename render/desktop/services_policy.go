@@ -37,15 +37,24 @@ type macServiceHost struct {
 	readText         func(context.Context) ([]byte, error)
 	writeText        func(context.Context, string) error
 	runOpen          func(context.Context, ...string) error
+	presentShare     macSharePresentFunc
+	shareState       *macShareController
+	shareStagingRoot string
 	clipboardTimeout time.Duration
 	openURLTimeout   time.Duration
+	shareTimeout     time.Duration
 }
 
 func (h macServiceHost) services() nativeframe.DesktopServices {
+	if h.shareState == nil {
+		h.shareState = newMacShareController()
+	}
 	return nativeframe.DesktopServices{
 		ReadClipboardAsync:  h.readClipboard,
 		WriteClipboardAsync: h.writeClipboard,
 		OpenURLAsync:        h.openURL,
+		ShareText:           h.shareText,
+		ShareFiles:          h.shareFiles,
 	}
 }
 

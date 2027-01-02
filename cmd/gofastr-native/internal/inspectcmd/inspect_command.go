@@ -217,10 +217,12 @@ func InspectProfiles() []InspectProfile {
 		case renderer == "tui":
 			delete(caps, string(nativeui.CapabilityGrid))
 		case name == "macos-gpu":
-			setSupport(caps, "available", "clipboard", "open-url")
+			setSupport(caps, "available", "files", "clipboard", "open-url", "sharing")
 			profile.Operations = map[string][]string{
+				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
+				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
 			}
 		case renderer == "appkit":
 			setSupport(caps, "available", "files", "pdf-preview", "clipboard", "open-url", "sharing", "print", "secondary-windows")
@@ -256,7 +258,7 @@ func InspectProfiles() []InspectProfile {
 		case name == "linux-gpu-portal":
 			setSupport(caps, "available", "files")
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
+				string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
 			}
 		}
 		profiles = append(profiles, profile)

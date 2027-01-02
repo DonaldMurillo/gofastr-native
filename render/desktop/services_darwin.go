@@ -35,6 +35,8 @@ func platformServicesContext(ctx context.Context, post func(func()), workers *sy
 		readText:     board.readText,
 		writeText:    board.writeText,
 		runOpen:      execMacOpen,
+		presentShare: presentDarwinShare,
+		shareState:   newMacShareController(),
 	}).services()
 }
 

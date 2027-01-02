@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Desktop GPU (`render/desktop`) expands macOS and Linux shared file and desktop
+  APIs: macOS GPU adds pure-Go AppKit file dialogs (`NSOpenPanel`/`NSSavePanel`)
+  for bounded Open/Save, `stream`, `multi-import`, and root-pinned
+  `folder-import`, native `NSSharingServicePicker` sharing (`sharing/v1` `text`
+  and `files` with private per-request staging, timeout, and cleanup), and
+  native `NSApplication.mainMenu` synchronization for `Screen.AppMenu`. Both
+  macOS and Linux GPU support single-file drag-and-drop (`files/v1` `drop`) via
+  Ebitengine's desktop drop surface with pane and top-dialog hit-testing, and
+  Linux GPU renders `Screen.AppMenu` as an accessible in-window top menu bar.
+  Inspection profiles `macos-gpu` and `linux-gpu-portal` reflect the new
+  capabilities. `secondary-windows/v1` remains Windows GPU only. Verified by
+  Go unit and race tests, `internal/repocheck`, `make quality`, inspect profile
+  parity checks, and cross-compilation for Linux, macOS (`arm64`/`amd64`), and
+  Windows; live macOS and Linux desktop GUI runs remain NOT RUN.
 - UIKit supports [display brightness](../../render/ios/docs/services.md#display-brightness)
   through `window-brightness/v1` (`set`, `reset`) using
   `UIWindowScene.screen.brightness` with full-screen scene gating (returning

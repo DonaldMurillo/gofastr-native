@@ -726,14 +726,14 @@ func TestInspectFolderImportProfiles(t *testing.T) {
 	}
 	for _, p := range inspectcmd.InspectProfiles() {
 		ops := p.Operations["files/v1"]
-		if has, want := slices.Contains(ops, "folder-import"), slices.Contains([]string{"uikit", "appkit", "android", "win32", "windows-gpu", "linux-gpu-portal"}, p.Name); has != want || (has && !slices.Contains(ops, "stream")) {
+		if has, want := slices.Contains(ops, "folder-import"), slices.Contains([]string{"uikit", "appkit", "android", "win32", "windows-gpu", "macos-gpu", "linux-gpu-portal"}, p.Name); has != want || (has && !slices.Contains(ops, "stream")) {
 			t.Errorf("%s files ops=%v", p.Name, ops)
 		}
 	}
 }
 
 func TestInspectLinuxPortalProfile(t *testing.T) {
-	if p := findInspectProfile(t, "linux-gpu-portal"); p.Renderer != "gpu" || p.Caps["files/v1"] != "available" || !slices.Equal(p.Operations["files/v1"], []string{nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation}) {
+	if p := findInspectProfile(t, "linux-gpu-portal"); p.Renderer != "gpu" || p.Caps["files/v1"] != "available" || !slices.Equal(p.Operations["files/v1"], []string{nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation}) {
 		t.Fatalf("linux-gpu-portal: %+v", p)
 	}
 }
@@ -968,6 +968,19 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		recGTK(m[1])
 	}
 	macOps := map[string][]string{}
+	if strings.Contains(read("render/desktop/files_darwin.go"), "newMacFileChooser") {
+		macFileOps := []string{nativeui.FileStreamOperation}
+		if strings.Contains(read("render/desktop/files_darwin.go"), "func platformFileDropsAvailable() bool { return true }") {
+			macFileOps = append(macFileOps, nativeui.FileDropOperation)
+		}
+		if strings.Contains(read("render/desktop/files_darwin_policy.go"), "chooseMultiple:") {
+			macFileOps = append(macFileOps, nativeui.FileMultiImportOperation)
+		}
+		if strings.Contains(read("render/desktop/files_darwin_policy.go"), "transferFolder:") {
+			macFileOps = append(macFileOps, nativeui.FileFolderImportOperation)
+		}
+		macOps[string(nativeui.CapabilityFiles)] = macFileOps
+	}
 	macSvc := block(read("render/desktop/services_policy.go"), "func (h macServiceHost) services()", "\n}")
 	for _, m := range regexp.MustCompile(`\b(\w+):`).FindAllStringSubmatch(macSvc, -1) {
 		op, ok := desktopServiceOps[m[1]]
