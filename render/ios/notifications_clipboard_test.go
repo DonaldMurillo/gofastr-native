@@ -428,7 +428,7 @@ func TestClipboardFilesSwiftExecutableFixtures(t *testing.T) {
 		outPath("write-out.json"), outPath("batch-read-out.json"), outPath("extra-read-out.json"), outPath("quoted-read-out.json"),
 		outPath("custom-read-out.json"), outPath("rtf-read-out.json"), outPath("synthesized-read-out.json"), outPath("sanitized-read-out.json")
 	runFoundationChecks(t, "clipboard-files-checks", "", clipboardFilesChecks,
-		"clipboard files Foundation checks do not compile", "UIKit clipboard files regression", []string{"-O"},
+		"clipboard files Foundation checks do not compile", "UIKit clipboard files regression", nil,
 		fixturePath, writeOut, batchOut, extraOut, quotedOut, customOut, rtfOut, synthOut, sanitizedOut)
 
 	writeRaw := mustVal(os.ReadFile(writeOut))(t)
@@ -538,7 +538,7 @@ func TestClipboardImageSwiftExecutableFixtures(t *testing.T) {
 	readResultPath, writeResultPath := filepath.Join(dir, "swift-read-result.json"), filepath.Join(dir, "swift-write-result.json")
 	runFoundationChecks(t, "clipboard-checks", "", clipboardChecks,
 		"clipboard Foundation checks do not compile", "UIKit clipboard image or hello downgrade regression",
-		[]string{"-O"}, fixturePath, readResultPath, writeResultPath)
+		nil, fixturePath, readResultPath, writeResultPath)
 
 	readRaw := mustVal(os.ReadFile(readResultPath))(t)
 	var readResult nativeui.ServiceResult

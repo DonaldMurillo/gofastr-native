@@ -74,14 +74,14 @@ func TestUIKitComposerImagePasteService(t *testing.T) {
 
 func TestComponentsWireRoutesAndState(t *testing.T) {
 	runFoundationChecks(t, "component-checks", "", componentChecks,
-		"component checks do not compile", "wire, selection, date, route, or metadata regression", []string{"-O"})
+		"component checks do not compile", "wire, selection, date, route, or metadata regression", nil)
 }
 
 func TestComponentsUIKitOptimizedCompiles(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
 	arguments := append(uikitSimulatorArguments(t, directory,
-		"-O", "-j", strconv.Itoa(swiftcheck.Jobs()), "-parse-as-library", "-emit-library", "-module-name", "GofastrComponentsChecks",
+		"-O", "-whole-module-optimization", "-num-threads", strconv.Itoa(swiftcheck.Jobs()), "-parse-as-library", "-emit-library", "-module-name", "GofastrComponentsChecks",
 		"-emit-module", "-emit-module-path", filepath.Join(directory, "GofastrComponentsChecks.swiftmodule")),
 		swiftDirectorySources(t, directory, Sources)...)
 	arguments = append(arguments, "-o", filepath.Join(directory, "libGofastrComponentsChecks.dylib"))
@@ -131,7 +131,7 @@ func TestComponentsUIKitContracts(t *testing.T) {
 func TestRenderingComponentsSwiftLifecycleAndEvents(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
-	args := append(append([]string{"-O"}, swiftSources(t, dir, Sources, rendererSourceFiles...)...), copyExtSwift(t, dir, "../../extension/media/GofastrMedia.swift"))
+	args := append(swiftSources(t, dir, Sources, rendererSourceFiles...), copyExtSwift(t, dir, "../../extension/media/GofastrMedia.swift"))
 	compileRunChecks(t, dir, "rendering-checks", "import Foundation\n"+draftDTOs(t)+renderingComponentChecks,
 		"rendering component executable does not compile", "component bounds, keyed retention, event allowlist, or disposal regression", args, nil)
 }
@@ -193,7 +193,7 @@ func TestPDFPreviewAndPrintSwiftContract(t *testing.T) {
 		},
 		"printRequest": nativeui.ServiceRequest{ID: "print", Print: &nativeui.PrintRequest{PDF: doc}},
 	})
-	sources := append(append([]string{"-O"}, swiftSources(t, dir, Sources, rendererSourceFiles...)...), copyExtSwift(t, dir, "../../extension/media/GofastrMedia.swift"))
+	sources := append(swiftSources(t, dir, Sources, rendererSourceFiles...), copyExtSwift(t, dir, "../../extension/media/GofastrMedia.swift"))
 	compileRunChecks(t, dir, "pdf-print-checks", "import Foundation\nimport CoreGraphics\n"+draftDTOs(t)+pdfPrintChecks,
 		"PDF preview and print Foundation checks do not compile",
 		"PDF preview, printing policy, lifecycle, or legacy hello regression", sources, []string{fixturePath})

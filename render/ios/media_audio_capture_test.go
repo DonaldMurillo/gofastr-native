@@ -271,7 +271,7 @@ func TestAudioRouteSelectSwiftContracts(t *testing.T) {
 	resultWithRoutePath, resultNoRoutePath := filepath.Join(dir, "result-with-route.json"), filepath.Join(dir, "result-no-route.json")
 	runFoundationChecks(t, "audio-route-select-checks", "", audioRouteSelectChecks,
 		"audio route selection checks do not compile", "audio route selection validation, hello downgrade, or settlement regression",
-		[]string{"-O"}, fixturePath, resultWithRoutePath, resultNoRoutePath)
+		nil, fixturePath, resultWithRoutePath, resultNoRoutePath)
 	for _, tc := range []struct {
 		name, path string
 		wantRoute  bool
@@ -606,7 +606,7 @@ func TestScannerSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
 	compileRunChecks(t, dir, "scanner-checks", scannerChecks, "scanner wire checks do not compile", "scanner validation regression",
-		append([]string{"-O"}, swiftSources(t, dir, Sources, rendererSourceFiles...)...), nil)
+		swiftSources(t, dir, Sources, rendererSourceFiles...), nil)
 }
 
 func TestScannerImageAcquisitionContract(t *testing.T) {
@@ -924,7 +924,7 @@ func TestARKitUIKitOptimizedCompiles(t *testing.T) {
 func TestARKitFoundationDecode(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
-	args := append(append([]string{"-O"}, swiftSources(t, dir, Sources, rendererSourceFiles...)...), copyExtSwift(t, dir, "../../extension/arkit/GofastrAR.swift"))
+	args := append(swiftSources(t, dir, Sources, rendererSourceFiles...), copyExtSwift(t, dir, "../../extension/arkit/GofastrAR.swift"))
 	compileRunChecks(t, dir, "arkit-checks", "import Foundation\n"+draftDTOs(t)+arkitFoundationChecks,
 		"ARKit wire executable must compile", "ARKit payload regression", args, nil)
 }

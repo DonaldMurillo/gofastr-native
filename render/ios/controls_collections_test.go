@@ -148,7 +148,7 @@ func TestFormAndProgressControlsSwiftContracts(t *testing.T) {
 	})
 	runFoundationChecks(t, "form-controls-checks", "", formControlsChecks,
 		"form and progress control Foundation checks do not compile",
-		"form, secure-text, slider, progress, or hello-downgrade contract regression", []string{"-O"}, fixturePath)
+		"form, secure-text, slider, progress, or hello-downgrade contract regression", nil, fixturePath)
 }
 
 func TestFormAndProgressUIKitControlsCompileAndTypecheck(t *testing.T) {
@@ -651,7 +651,7 @@ func TestSectionedListAndReorderSwiftContracts(t *testing.T) {
 		"reorder": reorderWire, "reordered": reorderedWire, "singleReorder": singleReorderWire,
 	})
 	runFoundationChecks(t, "list-sections-reorder-checks", "", listSectionsReorderChecks,
-		"sectioned list and reorder checks do not compile", "sectioned list, reorder, or hello downgrade regression", []string{"-O"}, fixturePath)
+		"sectioned list and reorder checks do not compile", "sectioned list, reorder, or hello downgrade regression", nil, fixturePath)
 }
 
 func TestSectionedListAndReorderUIKitContracts(t *testing.T) {
@@ -805,7 +805,7 @@ func TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission(t *testing.T) {
 	}
 	runFoundationChecks(t, "table-grid-richtext-checks", "", tableGridRichTextSwiftChecks,
 		"table/grid/rich-text Swift checks do not compile", "table/grid/rich-text Swift contract regression",
-		[]string{"-O"}, tablePath, gridPath, richPath)
+		nil, tablePath, gridPath, richPath)
 }
 
 func TestUIKitTableGridRichTextContracts(t *testing.T) {

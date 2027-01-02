@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -401,6 +402,28 @@ func TestDryRunPlans(t *testing.T) {
 				t.Errorf("dry run wrote %d entries into --out", len(entries))
 			}
 		})
+	}
+}
+
+func TestSwiftCompileFlags(t *testing.T) {
+	t.Setenv("GOFASTR_SWIFT_CACHE", "")
+	dbg := swiftCompileFlags("iphonesimulator", false, true)
+	if !slices.Contains(dbg, "-Onone") || slices.Contains(dbg, "-O") || !slices.Contains(dbg, "-j") {
+		t.Fatalf("unexpected debug flags: %v", dbg)
+	}
+	rel := swiftCompileFlags("iphoneos", true, true)
+	if !slices.Contains(rel, "-O") || slices.Contains(rel, "-Onone") || !slices.Contains(rel, "-j") {
+		t.Fatalf("unexpected release flags: %v", rel)
+	}
+	cacheRoot := t.TempDir()
+	t.Setenv("GOFASTR_SWIFT_CACHE", cacheRoot)
+	cached := swiftCompileFlags("iphonesimulator", false, false)
+	wantMod := filepath.Join(cacheRoot, "module-cache", "iphonesimulator")
+	if !slices.Contains(cached, "-module-cache-path") || !slices.Contains(cached, wantMod) {
+		t.Fatalf("expected module cache %q in %v", wantMod, cached)
+	}
+	if _, err := os.Stat(wantMod); err != nil {
+		t.Fatalf("expected module cache dir to exist: %v", err)
 	}
 }
 

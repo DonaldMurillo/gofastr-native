@@ -75,7 +75,7 @@ func TestPasskeysSwiftContracts(t *testing.T) {
 		out("create-result.json"), out("signin-result.json"), out("signin-nohandle-result.json"),
 		out("create-crossplatform-result.json"), out("signin-crossplatform-result.json"), out("signin-omitted-attachment-result.json")
 	runFoundationChecks(t, "passkeys-checks", "", passkeysSwiftChecks, "passkeys Swift checks do not compile", "passkeys Swift contract regression",
-		[]string{"-O"}, createReqPath, signInReqPath, createOut, signInOut, signInNoHandleOut, createCrossOut, signInCrossOut, signInOmittedOut)
+		nil, createReqPath, signInReqPath, createOut, signInOut, signInNoHandleOut, createCrossOut, signInCrossOut, signInOmittedOut)
 
 	decodeResult := func(path string, req *passkeys.Request) map[string]any {
 		t.Helper()
@@ -195,7 +195,7 @@ func TestServicesSwiftWireBoundsAndOneShotLifecycle(t *testing.T) {
 	resultPath := filepath.Join(dir, "swift-result.json")
 	runFoundationChecks(t, "service-checks", "", serviceChecks,
 		"service Foundation checks do not compile", "service DTO, local calendar, bounds, cancellation, or stale read regression",
-		[]string{"-O"}, fixturePath, resultPath)
+		nil, fixturePath, resultPath)
 	encoded := mustVal(os.ReadFile(resultPath))(t)
 	var result nativeui.ServiceResult
 	must(t, json.Unmarshal(encoded, &result))
@@ -290,7 +290,7 @@ func TestStoreReviewSwiftContracts(t *testing.T) {
 	resultPath := filepath.Join(dir, "result.json")
 	runFoundationChecks(t, "store-review-checks", "", storeReviewChecks,
 		"store review checks do not compile", "store review handoff, hello downgrade, or gating regression",
-		[]string{"-O"}, requestPath, resultPath)
+		nil, requestPath, resultPath)
 	encoded := mustVal(os.ReadFile(resultPath))(t)
 	var result nativeui.ServiceResult
 	if err := json.Unmarshal(encoded, &result); err != nil || result.Status != nativeui.EffectCompleted || result.StoreReview == nil || !result.StoreReview.HandedOff {
@@ -579,7 +579,7 @@ func TestMapsUIKitOptimizedCompiles(t *testing.T) {
 func TestMapsFoundationDecode(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
-	args := append(append([]string{"-O"}, swiftSources(t, dir, Sources, rendererSourceFiles...)...), copyExtSwift(t, dir, "../../extension/maps/GofastrMaps.swift"))
+	args := append(swiftSources(t, dir, Sources, rendererSourceFiles...), copyExtSwift(t, dir, "../../extension/maps/GofastrMaps.swift"))
 	compileRunChecks(t, dir, "maps-checks", "import Foundation\n"+draftDTOs(t)+mapsFoundationChecks, "maps wire executable must compile", "maps payload regression", args, nil)
 }
 
