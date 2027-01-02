@@ -116,6 +116,19 @@ func (f Flex) collectItems(n *view.Node) ([]layout.Sizing, []layout.Align) {
 	return items, aligns
 }
 
+// isLeaf reports whether n lays out no children of its own. Only a leaf can
+// keep the layout it was measured with: a container shares out and aligns
+// within the larger space it was measured in.
+func isLeaf(n *view.Node) bool {
+	for n.Len() == 1 {
+		if _, ok := n.Widget().(Item); !ok {
+			return false
+		}
+		n = n.Child(0)
+	}
+	return n.Len() == 0
+}
+
 func (f Flex) resolveCrossSizes(
 	n *view.Node,
 	sizes []int,
@@ -132,7 +145,7 @@ func (f Flex) resolveCrossSizes(
 		if fixedCross && aligns[i] == layout.Stretch {
 			cMin = crossMax
 		}
-		if pass1Measured[i] && pass1Main[i] == s {
+		if pass1Measured[i] && pass1Main[i] == s && isLeaf(n.Child(i)) {
 			childCross[i] = pass1Cross[i]
 		} else {
 			_, childCross[i] = f.axis(n.LayoutChild(i, f.constraints(s, s, cMin, crossMax)))

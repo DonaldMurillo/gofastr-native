@@ -435,7 +435,6 @@ final class ViewTree {
             swipeEntries.clear();
             mountedById.clear();
             motionNodes.clear();
-            sequenceNodes.clear();
             seenOneShotAnimIds.clear();
             mountedOverlays.clear();
             sizedNodes.clear();
@@ -535,6 +534,12 @@ final class ViewTree {
         return true;
     }
 
+    private void collectSequences(MountedNode m) {
+        if (m == null) return;
+        if (hasSequence(m.node)) sequenceNodes.add(m);
+        for (MountedNode child : m.children) collectSequences(child);
+    }
+
     private List<JSONObject> sequenceAnims(List<MountedNode> nodes) {
         List<JSONObject> anims = new ArrayList<>(nodes.size());
         for (MountedNode m : nodes) anims.add(m.node.optJSONObject("animation"));
@@ -543,6 +548,9 @@ final class ViewTree {
 
     /** Starts sequences that appeared, changed or whose trigger moved, and shows each pose. */
     private void syncSequences() {
+        // Nodes register children first; completions run in tree order.
+        sequenceNodes.clear();
+        collectSequences(rootMounted);
         seqRunner.sync(sequenceAnims(sequenceNodes), sequenceClock.getAsDouble(), isReducedMotion());
         double now = sequenceClock.getAsDouble();
         for (MountedNode m : sequenceNodes) applySeqPose(m, now);
@@ -804,9 +812,6 @@ final class ViewTree {
             }
         } else if ("scroll".equals(m.kind)) {
             scrollViewsById.put("__scroll_" + scrollViewsById.size(), m.contentView());
-        }
-        if (hasSequence(node)) {
-            sequenceNodes.add(m);
         }
         if (m.overlay != null) {
             mountedOverlays.add(m.overlay);

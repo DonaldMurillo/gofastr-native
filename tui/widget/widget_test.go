@@ -552,6 +552,21 @@ func TestOnKeyCatchesUnusedKeys(t *testing.T) {
 	mustErrIf(t, f.value != "q" || !slices.Equal(got, []string{"f1"}), "value %q, handler saw %v", f.value, got)
 }
 
+func TestNestedFlexSharesItsFinalSize(t *testing.T) {
+	// Auto measures the inner column in all ten rows, then gives it five.
+	hs := newHarness(t, 4, 10, func() view.Element {
+		inner := view.E(Flex{Dir: Vertical}, Percent(50, view.E(Box{Style: cell.Style{Bg: cell.RGB(1, 2, 3)}}, Label("a"))))
+		return view.E(Flex{Dir: Vertical}, inner, Label("b"))
+	})
+	filled := 0
+	for y := range 10 {
+		if hs.buf.At(0, y).Style.Bg == cell.RGB(1, 2, 3) {
+			filled++
+		}
+	}
+	mustErrLogIf(t, filled != 2, "half of a 5 row column filled %d rows, want 2", filled)
+}
+
 func TestNestedFlexTakesItsContentSize(t *testing.T) {
 	h := newHarness(t, 12, 5, func() view.Element {
 		return Column(Label("top"), Row(NewButton("Add", nil)), view.E(Input{Placeholder: "type"}))

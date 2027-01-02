@@ -5881,9 +5881,15 @@
     return Array.isArray(node.children) && node.children.some(viewHasUnkeyedNode);
   };
 
+  // Controls show what the person did before Go answers. Only a full reconcile
+  // puts back one that Go's tree leaves as it was.
+  const viewHasValueControl = (node) => !!node && (['switch', 'slider', 'picker', 'text-input'].includes(node.kind) ||
+    (Array.isArray(node.children) && node.children.some(viewHasValueControl)));
+
   const tryApplyDirectViewPatch = (curChild, prevModel, nextModel, patch, compsById, adopted) => {
     if (!curChild || !patch || patch.replaceRoot || !Array.isArray(patch.ops) || patch.ops.length === 0) return false;
     if (viewUsesLocal(prevModel) || viewUsesLocal(nextModel)) return false;
+    if (viewHasValueControl(prevModel)) return false;
     if (!adopted && viewHasUnkeyedNode(prevModel)) return false;
     const targets = new Map();
     for (const op of patch.ops) {

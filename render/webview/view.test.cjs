@@ -1103,7 +1103,6 @@ test('view/v1 text inputs, sliders, pickers, images and overlays build, dispatch
         accessibilityLabel: 'Details', style: { background: { solidHex: '#FFFFFF' } },
         children: [{ kind: 'button', id: 'ok', label: 'OK', action: 'close' }] },
       { kind: 'grid', id: 'tiles', columns: 2, spacing: 6, children: [{ kind: 'text', id: 't1', text: 'A' }] },
-      { kind: 'image', id: 'badge', imageSource: 'asset:old.png', tintHex: '#FF0000', contentMode: 'contain' },
     ],
   };
   const actions = [];
@@ -1257,15 +1256,12 @@ test('view/v1 text inputs, sliders, pickers, images and overlays build, dispatch
   assert.equal(pic.getAttribute('data-gfw-image-fit'), 'fill');
   assert.equal(pic.children[0].getAttribute('src'), 'assets/avatar.png');
 
-  // Direct set-image patch on a tinted image hydrates the host's own mask-image.
-  const badge = byId('badge');
-  assert.equal(badge.children[0].style['mask-image'], 'url("assets/old.png")');
-  patches.push({ op: 'set-image', path: [7], imageSource: 'asset:new.png', contentMode: 'contain' });
+  // Go's tree is the authority: a pick it refused goes back, even when only another node changed.
+  patches.push({ op: 'set-text', path: [6, 0], text: 'Not allowed' });
   segments[1].click();
   await settle();
-  assert.strictEqual(byId('badge'), badge);
-  assert.equal(badge.getAttribute('data-gfw-image-mask'), 'assets/new.png');
-  assert.equal(badge.children[0].style['mask-image'], 'url("assets/new.png")');
+  assert.equal(byId('t1').textContent, 'Not allowed');
+  assert.deepEqual(group.children.map((b) => b.getAttribute('aria-checked')), ['true', 'false', 'false']);
 
   // set-open closes the overlay in place and returns focus to what opened it.
   const ok = byId('ok');
@@ -1282,6 +1278,38 @@ test('view/v1 text inputs, sliders, pickers, images and overlays build, dispatch
   doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: doc.activeElement });
   await settle();
   assert.equal(actions.length, sent, 'Escape does nothing once the overlay is closed');
+  fixture.depart();
+});
+
+test('a direct set-image patch on a tinted image hydrates its own mask', async () => {
+  const button = { kind: 'button', id: 'go', label: 'Go', action: 'go' };
+  const badgeNode = { kind: 'image', id: 'badge', imageSource: 'asset:old.png', tintHex: '#FF0000', contentMode: 'contain' };
+  const patches = [{ op: 'replace', path: [], node: { kind: 'vstack', id: 'root', children: [button, badgeNode] } },
+    { op: 'set-image', path: [1], imageSource: 'asset:new.png', contentMode: 'contain' }];
+  let revision = 1;
+  const fixture = await connected(async (cmd, fx) => {
+    if (cmd.kind !== 'refresh-view') return actionResponder([])(cmd, fx);
+    revision++;
+    return { changed: true, viewRevision: revision, viewPatch: { baseRevision: revision - 1, ops: [patches.shift()] } };
+  }, {
+    config: { route: '/form', routes: [{ path: '/form', actions: ['go'] }] },
+    openScreen: { view: { kind: 'vstack', id: 'root', children: [button] } },
+    openReply: { viewRevision: 1 },
+  });
+  const doc = fixture.document;
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  const stack = el(doc, 'div', { 'data-gfw-vkind': 'vstack', 'data-gfw-vid': 'root' });
+  stack.append(el(doc, 'button', { type: 'button', 'data-gfw-vkind': 'button', 'data-gfw-vid': 'go', 'data-gfw-view-action': 'go' }, 'Go'));
+  viewRoot.append(stack);
+  fixture.root.append(viewRoot);
+  const press = async () => { viewRoot.querySelector('[data-gfw-vid="go"]').click(); for (let i = 0; i < 4; i++) await flush(); };
+  await press();
+  const badge = viewRoot.querySelector('[data-gfw-vid="badge"]');
+  assert.equal(badge.children[0].style['mask-image'], 'url("assets/old.png")');
+  await press();
+  assert.strictEqual(viewRoot.querySelector('[data-gfw-vid="badge"]'), badge);
+  assert.equal(badge.getAttribute('data-gfw-image-mask'), 'assets/new.png');
+  assert.equal(badge.children[0].style['mask-image'], 'url("assets/new.png")');
   fixture.depart();
 });
 
