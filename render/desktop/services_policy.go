@@ -32,20 +32,31 @@ var errMacClipboardTooLarge = errors.New("clipboard text exceeds 64 KiB")
 type macServiceHost struct {
 	windowCtx        context.Context
 	post             func(func())
+	postWork         func(screensWork) bool
 	workers          *sync.WaitGroup
 	isForeground     func() bool
 	readText         func(context.Context) ([]byte, error)
 	writeText        func(context.Context, string) error
 	runOpen          func(context.Context, ...string) error
+	presentShare     macSharePresentFunc
+	shareState       *macShareController
+	shareStagingRoot string
 	clipboardTimeout time.Duration
 	openURLTimeout   time.Duration
+	shareTimeout     time.Duration
 }
 
 func (h macServiceHost) services() nativeframe.DesktopServices {
+	if h.shareState == nil {
+		h.shareState = newMacShareController()
+	}
 	return nativeframe.DesktopServices{
 		ReadClipboardAsync:  h.readClipboard,
 		WriteClipboardAsync: h.writeClipboard,
 		OpenURLAsync:        h.openURL,
+		CancelPending:       h.cancelActiveShare,
+		ShareText:           h.shareText,
+		ShareFiles:          h.shareFiles,
 	}
 }
 
@@ -229,6 +240,20 @@ func (h macServiceHost) launch(work func()) {
 }
 
 func (h macServiceHost) deliver(done func()) {
+	if h.post != nil {
+		h.post(done)
+		return
+	}
+	done()
+}
+
+func (h macServiceHost) deliverWithCancel(done, cancel func()) {
+	if h.postWork != nil {
+		if !h.postWork(screensWork{done: done, cancel: cancel}) && cancel != nil {
+			cancel()
+		}
+		return
+	}
 	if h.post != nil {
 		h.post(done)
 		return

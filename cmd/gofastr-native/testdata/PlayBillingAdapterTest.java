@@ -12,11 +12,14 @@ import java.util.*;
 public final class PlayBillingAdapterTest {
     private static final String PACKAGE = "dev.test.billing";
     private static final String UNLOCK = "demo.unlock";
+    private static final String COINS = "demo.coins";
     private static final String MONTHLY = "demo.monthly";
     private static final String BROKEN_SUB = "demo.broken";
     private static final String UNOWNED_SUB = "demo.annual";
     private static final String UNKNOWN = "demo.unlisted";
     private static final String INAPP_TOKEN = "secret-inapp-token-value";
+    private static final String COINS_TOKEN = "secret-coins-token-value";
+    private static final String COINS_TOKEN_2 = "secret-coins-token-value-2";
     private static final String SUB_TOKEN = "secret-sub-token-value";
     private static final String BASE_OFFER_TOKEN = "offer-token-monthly-base";
     private static final String ALT_OFFER_TOKEN = "offer-token-zz-base";
@@ -32,7 +35,7 @@ public final class PlayBillingAdapterTest {
     private static ProductDetails inappDetails(String id, String name, String price) {
         ProductDetails.OneTimePurchaseOfferDetails offer =
                 new ProductDetails.OneTimePurchaseOfferDetails(price, "inapp-offer", null, null, null);
-        return new ProductDetails(PACKAGE, BillingClient.ProductType.INAPP, id, name, "Permanent unlock",
+        return new ProductDetails(PACKAGE, BillingClient.ProductType.INAPP, id, name, "One-time product",
                 Collections.singletonList(offer), null);
     }
 
@@ -128,6 +131,83 @@ public final class PlayBillingAdapterTest {
         iap.close();
     }
 
+    private static void consumablesOnlyCatalog(GofastrActivity host, String publicKey, KeyPair keys) throws Exception {
+        IAP iap = PlayBilling.create(host, publicKey, Collections.emptyList(), Collections.emptyList(), Collections.singletonList(COINS));
+        check(iap != null, "consumables-only catalog provider unavailable");
+        check(PlayBilling.create(host, publicKey, Collections.singletonList(COINS), Collections.emptyList(), Collections.singletonList(COINS)) == null,
+                "overlapping catalog accepted");
+        check(PlayBilling.create(host, publicKey, Collections.emptyList(), Collections.emptyList(), Collections.emptyList()) == null,
+                "empty catalog accepted");
+
+        ProductDetails coinsProduct = inappDetails(COINS, "100 Coins", "$0.99");
+        Purchase coinsOwned = signedPurchase(keys, PACKAGE, COINS, COINS_TOKEN,
+                Purchase.PurchaseState.PURCHASED, 1700000002000L, false, false);
+        Purchase coinsOwned2 = signedPurchase(keys, PACKAGE, COINS, COINS_TOKEN_2,
+                Purchase.PurchaseState.PURCHASED, 1700000003000L, false, false);
+
+        BillingClient.Stub.reset();
+        BillingClient.Stub.inappProducts = Collections.singletonList(coinsProduct);
+        BillingClient.Stub.subsDetailsCode = BillingClient.BillingResponseCode.FEATURE_NOT_SUPPORTED;
+        BillingClient.Stub.subsQueryCode = BillingClient.BillingResponseCode.FEATURE_NOT_SUPPORTED;
+
+        // Entitlements returns empty without connecting for consumables-only catalog
+        JSONObject emptyEnt = call(iap, JSON.object("operation", "entitlements"));
+        check(BillingClient.Stub.connectCount == 0, "consumables-only entitlements connected to Play");
+        emit("consumables_only_entitlements", emptyEnt);
+
+        // Purchase consumable
+        BillingClient.Stub.onLaunch = (client, params) -> {
+            BillingClient.Stub.inappPurchases = Collections.singletonList(coinsOwned);
+            client.listener.onPurchasesUpdated(new BillingResult(BillingClient.BillingResponseCode.OK),
+                    Collections.singletonList(coinsOwned));
+            return new BillingResult(BillingClient.BillingResponseCode.OK);
+        };
+        JSONObject bought = call(iap, JSON.object("operation", "purchase", "productId", COINS));
+        check(BillingClient.Stub.autoReconnectCount >= 1, "enableAutoServiceReconnection not enabled");
+        emit("consumable_purchase", bought);
+
+        // Unconsumed consumable appears in updates
+        JSONObject updatesBefore = call(iap, JSON.object("operation", "updates"));
+        emit("consumable_updates_before", updatesBefore);
+
+        // Finish consumes token (does not acknowledge)
+        String coinsTxId = PlayPurchaseVerifier.id(PACKAGE, COINS_TOKEN);
+        JSONObject finishCons = call(iap, JSON.object("operation", "finish", "transactionId", coinsTxId));
+        check(BillingClient.Stub.consumedTokens.equals(Collections.singletonList(COINS_TOKEN))
+                && BillingClient.Stub.ackTokens.isEmpty(), "consumable finish did not consume: " + BillingClient.Stub.consumedTokens);
+        emit("consumable_finish", finishCons);
+
+        // After Play removes consumed purchase, retry finish is idempotent and updates is empty
+        BillingClient.Stub.inappPurchases = Collections.emptyList();
+        BillingClient.Stub.consumedTokens.clear();
+        JSONObject finishConsRetry = call(iap, JSON.object("operation", "finish", "transactionId", coinsTxId));
+        check(BillingClient.Stub.consumedTokens.isEmpty(), "idempotent consumable finish called consumeAsync again");
+        emit("consumable_finish_idempotent", finishConsRetry);
+
+        JSONObject updatesAfter = call(iap, JSON.object("operation", "updates"));
+        emit("consumable_updates_after", updatesAfter);
+
+        // Repurchase consumable succeeds with a new token and ITEM_NOT_OWNED on consume is idempotent
+        BillingClient.Stub.onLaunch = (client, params) -> {
+            BillingClient.Stub.inappPurchases = Collections.singletonList(coinsOwned2);
+            client.listener.onPurchasesUpdated(new BillingResult(BillingClient.BillingResponseCode.OK),
+                    Collections.singletonList(coinsOwned2));
+            return new BillingResult(BillingClient.BillingResponseCode.OK);
+        };
+        JSONObject rebought = call(iap, JSON.object("operation", "purchase", "productId", COINS));
+        emit("consumable_repurchase", rebought);
+
+        String coinsTxId2 = PlayPurchaseVerifier.id(PACKAGE, COINS_TOKEN_2);
+        BillingClient.Stub.consumeCode = BillingClient.BillingResponseCode.ITEM_NOT_OWNED;
+        JSONObject finishNotOwned = call(iap, JSON.object("operation", "finish", "transactionId", coinsTxId2));
+        emit("consumable_finish_not_owned", finishNotOwned);
+
+        check(!BillingClient.Stub.queriedProductTypes.contains(BillingClient.ProductType.SUBS)
+                        && !BillingClient.Stub.queriedOwnershipTypes.contains(BillingClient.ProductType.SUBS),
+                "consumables-only catalog queried SUBS");
+        iap.close();
+    }
+
     public static void main(String[] args) throws Exception {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
         generator.initialize(2048);
@@ -136,35 +216,30 @@ public final class PlayBillingAdapterTest {
 
         GofastrActivity host = new GofastrActivity(PACKAGE);
         IAP iap = PlayBilling.create(host, pubKey, Collections.singletonList(UNLOCK),
-                Arrays.asList(MONTHLY, BROKEN_SUB, UNOWNED_SUB));
+                Arrays.asList(MONTHLY, BROKEN_SUB, UNOWNED_SUB), Collections.singletonList(COINS));
         check(iap != null, "PlayBilling.create returned null");
         host.services = new Services(host, iap);
-        check(iap.operations().equals(Arrays.asList("products", "purchase", "entitlements", "subscriptionStatus", "finish")),
+        check(iap.operations().equals(Arrays.asList("products", "purchase", "entitlements", "updates", "subscriptionStatus", "finish")),
                 "unexpected operations: " + iap.operations());
 
-        // 1. Products lookup across INAPP + SUBS (with deterministic base-plan offer selection and safe handling of broken/empty offers)
+        // 1. Products lookup across INAPP (nonConsumable + consumable) + SUBS
         ProductDetails unlockProduct = inappDetails(UNLOCK, "Unlock Pro", "$2.99");
+        ProductDetails coinsProduct = inappDetails(COINS, "100 Coins", "$0.99");
         ProductDetails monthlyProduct = new ProductDetails(
                 PACKAGE, BillingClient.ProductType.SUBS, MONTHLY, "Monthly Plan", "Recurring monthly access", null,
                 Arrays.asList(
-                        // Promo offer should be skipped in favor of base plan
                         subOffer("a-monthly", "free-trial", PROMO_OFFER_TOKEN, null,
                                 new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.NON_RECURRING, "$0.00"),
                                 new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.INFINITE_RECURRING, "$4.99")),
-                        // Prepaid plan (NON_RECURRING only) should be skipped
                         subOffer("0-prepaid", null, "prepaid-token", null,
                                 new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.NON_RECURRING, "$4.99")),
-                        // Installment plan should be skipped
                         subOffer("0-installment", null, "installment-token", new ProductDetails.InstallmentPlanDetails(),
                                 new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.INFINITE_RECURRING, "$4.99")),
-                        // Later base plan (lexicographically after b-monthly)
                         subOffer("z-monthly", null, ALT_OFFER_TOKEN, null,
                                 new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.INFINITE_RECURRING, "$9.99")),
-                        // Selected deterministic base plan
                         subOffer("b-monthly", null, BASE_OFFER_TOKEN, null,
                                 new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.INFINITE_RECURRING, "$4.99"))
                 ));
-        // Subscription with missing/empty offer tokens and null offer list should not crash and should be omitted
         ProductDetails brokenSub = new ProductDetails(
                 PACKAGE, BillingClient.ProductType.SUBS, BROKEN_SUB, "Broken Plan", "No valid offer", null,
                 Arrays.asList(
@@ -179,6 +254,24 @@ public final class PlayBillingAdapterTest {
             expiredPurchase(host, () -> { host.pause(); host.resume(); }, monthlyProduct);
             expiredPurchase(host, () -> host.current = new GofastrActivity.Frame(), monthlyProduct);
             expiredPurchase(host, () -> host.current.instance = "reopened", monthlyProduct);
+
+            // hostStopped immediately cancels an unlaunched purchase and ends its BillingClient connection
+            BillingClient.Stub.reset();
+            BillingClient.Stub.subsProducts = Collections.singletonList(monthlyProduct);
+            List<Runnable> pendingDetails = new ArrayList<>();
+            host.replies.clear();
+            BillingClient.Stub.detailsCallback = pendingDetails::add;
+            host.purchase(MONTHLY);
+            check(pendingDetails.size() == 1 && host.replies.isEmpty() && BillingClient.Stub.endCount == 0,
+                    "expected pending unlaunched purchase");
+            host.pause();
+            iap.hostStopped();
+            check(BillingClient.Stub.endCount == 1 && BillingClient.Stub.launchCount == 0
+                    && host.replies.size() == 1 && "cancelled".equals(host.replies.get(0).optString("status")),
+                    "hostStopped did not immediately cancel and tear down unlaunched purchase");
+            while (!pendingDetails.isEmpty()) pendingDetails.remove(0).run();
+            check(host.replies.size() == 1, "cancelled purchase settled twice after late details callback");
+            host.resume();
 
             BillingClient.Stub.reset();
             host.replies.clear();
@@ -196,15 +289,32 @@ public final class PlayBillingAdapterTest {
                     Purchase.PurchaseState.PURCHASED, 1700000000000L, false, false));
             return;
         }
+        if (args.length > 0 && "consumables".equals(args[0])) {
+            consumablesOnlyCatalog(host, pubKey, keys);
+            return;
+        }
 
         BillingClient.Stub.reset();
-        BillingClient.Stub.inappProducts = Collections.singletonList(unlockProduct);
+        BillingClient.Stub.inappProducts = Arrays.asList(unlockProduct, coinsProduct);
         BillingClient.Stub.subsProducts = Arrays.asList(monthlyProduct, brokenSub, emptySub);
         JSONObject productsReply = call(iap, JSON.object("operation", "products",
-                "productIds", new JSONArray(UNLOCK, MONTHLY, BROKEN_SUB, UNOWNED_SUB, UNKNOWN)));
+                "productIds", new JSONArray(UNLOCK, COINS, MONTHLY, BROKEN_SUB, UNOWNED_SUB, UNKNOWN)));
         check(BillingClient.Stub.queriedProductTypes.equals(Arrays.asList(BillingClient.ProductType.INAPP, BillingClient.ProductType.SUBS)),
                 "products did not query both INAPP and SUBS: " + BillingClient.Stub.queriedProductTypes);
         emit("products", productsReply);
+
+        // Reconnect on SERVICE_DISCONNECTED during connect
+        BillingClient.Stub.reset();
+        BillingClient.Stub.inappProducts = Collections.singletonList(unlockProduct);
+        BillingClient.Stub.disconnectOnceOnConnect = true;
+        List<JSONObject> reconnectReplies = new ArrayList<>();
+        iap.perform(JSON.object("operation", "products", "productIds", new JSONArray(UNLOCK)), () -> true, reconnectReplies::add);
+        check(reconnectReplies.isEmpty() && BillingClient.Stub.connectCount == 1 && BillingClient.Stub.endCount == 1,
+                "SERVICE_DISCONNECTED did not close client and schedule reconnect");
+        host.main.drainDelayed();
+        check(reconnectReplies.size() == 1 && BillingClient.Stub.connectCount == 2 && BillingClient.Stub.endCount == 2,
+                "reconnect did not complete products query");
+        emit("products_reconnected", reconnectReplies.get(0));
 
         BillingClient.Stub.reset();
         BillingClient.Stub.inappProducts = Collections.singletonList(unlockProduct);
@@ -231,11 +341,12 @@ public final class PlayBillingAdapterTest {
         host.purchase(MONTHLY);
         check(launched[0] != null && host.replies.isEmpty(), "expected an active subscription checkout");
         host.pause();
+        iap.hostStopped();
         BillingClient.Stub.subsPurchases = Collections.singletonList(subPurchased);
         launched[0].listener.onPurchasesUpdated(new BillingResult(BillingClient.BillingResponseCode.OK),
                 Collections.singletonList(subPurchased));
         host.resume();
-        check(host.replies.size() == 1, "launched checkout did not settle after foreground authorization expired");
+        check(host.replies.size() == 1, "launched checkout did not settle after pause/hostStopped");
         emit("purchase_sub", host.replies.get(0));
 
         // 3. Purchase SUBS -> PENDING outcome
@@ -295,16 +406,22 @@ public final class PlayBillingAdapterTest {
                 "backgrounded subscription checkout reached Play");
         host.resume();
 
-        // 8. Entitlements merges verified INAPP + SUBS and filters unlisted + pending
+        // 8. Entitlements merges verified INAPP (nonConsumable only) + SUBS and filters consumables, unlisted, and pending
         Purchase inappPurchased = signedPurchase(keys, PACKAGE, UNLOCK, INAPP_TOKEN,
                 Purchase.PurchaseState.PURCHASED, 1700000000000L, true, false);
+        Purchase coinsPurchased = signedPurchase(keys, PACKAGE, COINS, COINS_TOKEN,
+                Purchase.PurchaseState.PURCHASED, 1700000002000L, false, false);
         Purchase unlistedPurchase = signedPurchase(keys, PACKAGE, UNKNOWN, "unlisted-token",
                 Purchase.PurchaseState.PURCHASED, 1700000000500L, true, false);
         BillingClient.Stub.reset();
-        BillingClient.Stub.inappPurchases = Arrays.asList(inappPurchased, unlistedPurchase);
+        BillingClient.Stub.inappPurchases = Arrays.asList(inappPurchased, coinsPurchased, unlistedPurchase);
         BillingClient.Stub.subsPurchases = Arrays.asList(subPurchased, subPending);
         JSONObject entitlementsReply = call(iap, JSON.object("operation", "entitlements"));
         emit("entitlements", entitlementsReply);
+
+        // 8b. Updates returns unconsumed consumables + unacknowledged subscriptions/non-consumables, excluding acknowledged and pending
+        JSONObject updatesReply = call(iap, JSON.object("operation", "updates"));
+        emit("updates_mixed", updatesReply);
 
         // 9. Entitlements rejects wrong-package SUBS purchase
         Purchase wrongPkgSub = signedPurchase(keys, "dev.other.pkg", MONTHLY, SUB_TOKEN,
@@ -350,7 +467,7 @@ public final class PlayBillingAdapterTest {
         emit("finish_sub", finishReply);
 
         BillingClient.Stub.reset();
-        BillingClient.Stub.subsPurchases = Collections.singletonList(subNotRenewing); // acknowledged=true
+        BillingClient.Stub.subsPurchases = Collections.singletonList(subNotRenewing);
         JSONObject finishAgainReply = call(iap, JSON.object("operation", "finish", "transactionId", subTxId));
         check(BillingClient.Stub.ackTokens.isEmpty(), "already acknowledged SUBS was re-acknowledged");
         emit("finish_sub_idempotent", finishAgainReply);

@@ -2,6 +2,8 @@ github.com/DonaldMurillo/gofastr v0.103.0 h1:i91/uRFZpPltdCkdGhX5Tfm6d9KvC8F2SF9
 github.com/DonaldMurillo/gofastr v0.103.0/go.mod h1:iAeo6ROEErLpQQn0VDDueZH3iXBSJjwUR78uqnhFj/s=
 github.com/DonaldMurillo/gofastr-native/tui v0.16.0 h1:aKmRzxCxYh53GhGCbnMbxUbvj52cx3CxY8nvi2wljZU=
 github.com/DonaldMurillo/gofastr-native/tui v0.16.0/go.mod h1:wHUV02+FOV6VIFH6/Wkd8VJxVwTsta4FvveOTUAUo0w=
+github.com/godbus/dbus/v5 v5.2.4 h1:F2gUCy++NMIxGmo9J+z5le/+ZC8W1OgeR51P4i9ZB/U=
+github.com/godbus/dbus/v5 v5.2.4/go.mod h1:3AAv2+hPq5rdnr5txxxRwiGjPXamgoIHgz9FPBfOp3c=
 github.com/google/go-cmp v0.6.0 h1:ofyhxvXcZhMsU5ulbFiLKl/XBFqE1GSq7atu8tAmTRI=
 github.com/google/go-cmp v0.6.0/go.mod h1:17dUlkBOakJ0+DkrSSNjCkIjxS6bF9zb3elmeNGIjoY=
 github.com/makiuchi-d/gozxing v0.1.1 h1:xxqijhoedi+/lZlhINteGbywIrewVdVv2wl9r5O9S1I=

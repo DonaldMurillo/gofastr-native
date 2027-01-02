@@ -209,8 +209,8 @@ rich text, sortable tables, grids, sectioned lists and row reordering.
 | `win32` | win32 | Shared Windows desktop capabilities and secondary windows. |
 | `gtk` | gtk | Navigation, editor, drafts, announcements, presentations, sheets, live reads, shared controls, secondary windows, URL handoff, file streaming and single-file drops with a chooser. Assumes Wayland for clipboard text reads and writes; the X11 host offers writes only. |
 | `gpu` | gpu | Navigation, editor, drafts, announcements, presentations, sheets, live reads, shared controls, composable views, incremental patches and viewport reporting. |
-| `macos-gpu` | gpu | The common GPU capabilities plus clipboard text reads and writes and external URL handoff. |
-| `linux-gpu-portal` | gpu | The common GPU capabilities plus bounded Open and Save, `stream`, `multi-import` and `folder-import`, assuming XDG Desktop Portal FileChooser version 3 or later on the Linux session bus. |
+| `macos-gpu` | gpu | The common GPU capabilities plus bounded Open and Save, `stream`, `drop`, `multi-import`, `folder-import`, clipboard text reads and writes, external URL handoff, and text/file sharing. |
+| `linux-gpu-portal` | gpu | The common GPU capabilities plus bounded Open and Save, `stream`, `drop`, `multi-import` and `folder-import`, assuming XDG Desktop Portal FileChooser version 3 or later on the Linux session bus. |
 | `windows-gpu` | gpu | The common GPU capabilities plus shared Windows desktop capabilities. |
 | `tui` | tui | Terminal adapter with navigation, editor, drafts, announcements, presentations, sheets, live reads and shared controls except grids. Assumes no clipboard callbacks. |
 

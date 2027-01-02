@@ -67,16 +67,16 @@ func (p placedNode) menuBox(i int) image.Rectangle {
 	r := p.controlBox()
 	y := r.Max.Y + 2 + i*30
 	menu := p.node.value.(Menu)
+	width := r.Dx()
+	for _, entry := range menu.Items {
+		width = max(width, buttonWidth(entry.Label))
+	}
 	if _, ok := iconShapeFor(menu.Icon); ok {
 		// An icon button is narrower than its entries: the dropdown is
 		// as wide as its longest label and ends at the button's right
 		// edge, unless that would put it left of the window.
-		width := r.Dx()
-		for _, entry := range menu.Items {
-			width = max(width, buttonWidth(entry.Label))
-		}
 		left := max(0, r.Max.X-width)
 		return image.Rect(left, y, left+width, y+30)
 	}
-	return image.Rect(r.Min.X, y, r.Max.X, y+30)
+	return image.Rect(r.Min.X, y, r.Min.X+width, y+30)
 }

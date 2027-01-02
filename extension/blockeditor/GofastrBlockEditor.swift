@@ -659,6 +659,7 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
     var pictureSession: String?
     let autoSave: Bool?
     let hideSaveButton: Bool?
+    let chromeOnFocus: Bool?
     let draft: GofastrBlockEditorDraft?
     let tokens: [GofastrBlockEditorToken]?
     let triggers: [GofastrBlockTrigger]?
@@ -668,6 +669,7 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
     var canSave: Bool { !isReadOnly && !(saveSession ?? "").isEmpty }
     var savesItself: Bool { canSave && autoSave == true }
     var hidesSaveButton: Bool { hideSaveButton == true }
+    var showsChromeOnlyOnFocus: Bool { chromeOnFocus == true }
     /// Whether people may add pictures: the session has an uploader.
     var canAddPictures: Bool { !isReadOnly && (pictureSession ?? "").hasPrefix("blu-") }
 
@@ -3530,9 +3532,11 @@ private final class GofastrBlockActionBar: UIView {
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 34)
+            stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
         ])
+        let minHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: 34)
+        minHeight.priority = .defaultHigh
+        minHeight.isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
@@ -4008,6 +4012,8 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
     var onBlur: (() -> Void)?
 
     private var editable: Bool
+    private var chromeOnFocus: Bool
+    private let stack = UIStackView()
     private let scroll = UIScrollView()
     private let grid = UIStackView()
     private let bar = GofastrBlockActionBar()
@@ -4022,11 +4028,15 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
     private var downButton: UIButton!
     private var deleteButton: UIButton!
 
-    init(table: GofastrBlockTable, editable: Bool) {
+    init(table: GofastrBlockTable, editable: Bool, chromeOnFocus: Bool = false) {
         self.table = table
         self.editable = editable
+        self.chromeOnFocus = chromeOnFocus
         super.init(frame: .zero)
         accessibilityIdentifier = "gofastr.blockeditor.table"
+        stack.axis = .vertical
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.alwaysBounceHorizontal = false
         scroll.layer.cornerRadius = 8
@@ -4035,9 +4045,10 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
         grid.spacing = 0
         grid.translatesAutoresizingMaskIntoConstraints = false
         bar.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(scroll)
+        addSubview(stack)
         scroll.addSubview(grid)
-        addSubview(bar)
+        stack.addArrangedSubview(scroll)
+        stack.addArrangedSubview(bar)
 
         rowAdd = gofastrBlockChip("Add row", label: "Add row", identifier: "gofastr.blockeditor.table.add_row") { [weak self] in self?.addRow() }
         columnAdd = gofastrBlockChip("Add column", label: "Add column", identifier: "gofastr.blockeditor.table.add_column") { [weak self] in self?.addColumn() }
@@ -4053,19 +4064,16 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
         }
 
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
             grid.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
             grid.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             grid.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
             grid.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
             // The table is as high as its rows and scrolls only sideways.
-            scroll.heightAnchor.constraint(equalTo: grid.heightAnchor),
-            bar.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 6),
-            bar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            bar.bottomAnchor.constraint(equalTo: bottomAnchor)
+            scroll.heightAnchor.constraint(equalTo: grid.heightAnchor)
         ])
         rebuild()
     }
@@ -4076,14 +4084,28 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
     var isComposing: Bool { fields.contains { $0.contains { $0.markedTextRange != nil } } }
 
     /// Shows what the document says, unless someone is typing in it.
-    func update(table next: GofastrBlockTable, editable nextEditable: Bool, canMoveUp: Bool, canMoveDown: Bool) {
+    func update(table next: GofastrBlockTable, editable nextEditable: Bool, chromeOnFocus nextChromeOnFocus: Bool = false, canMoveUp: Bool, canMoveDown: Bool) {
         upButton.isEnabled = canMoveUp
         downButton.isEnabled = canMoveDown
+        let chromeChanged = nextChromeOnFocus != chromeOnFocus
+        chromeOnFocus = nextChromeOnFocus
         // The view holds what was typed. Only a table that reads differently replaces it.
-        guard next.markdown != table.markdown || nextEditable != editable else { return }
+        guard next.markdown != table.markdown || nextEditable != editable else {
+            if chromeChanged { updateBarVisibility() }
+            return
+        }
         table = next
         editable = nextEditable
         rebuild()
+    }
+
+    func setChromeOnFocus(_ next: Bool) {
+        chromeOnFocus = next
+        updateBarVisibility()
+    }
+
+    func updateBarVisibility() {
+        bar.isHidden = !editable || (chromeOnFocus && !isEditingCell)
     }
 
     func focusCell(_ row: Int, _ column: Int) {
@@ -4160,7 +4182,7 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
         colorLines()
         accessibilityLabel = nil
         scroll.accessibilityLabel = "Table with \(table.rows.count + 1) rows and \(table.columns) columns"
-        bar.isHidden = !editable
+        updateBarVisibility()
         refreshActions()
     }
 
@@ -4281,12 +4303,16 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
         guard let field = textField as? GofastrTableCellField else { return }
         active = (field.row, field.column)
         refreshActions()
+        bar.isHidden = !editable
         onFocus?()
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
         // A composition that ended with the focus is text now.
         store(textField, final: true)
+        DispatchQueue.main.async { [weak self] in
+            self?.updateBarVisibility()
+        }
         onBlur?()
     }
 
@@ -5552,13 +5578,40 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let showSave = hasSave && !document.hidesSaveButton
         saveButton.isHidden = !showSave
         saveButton.isEnabled = showSave && !saveCoordinator.isSaving
-        addRow.isHidden = document.isReadOnly
 
         let customActions = document.isReadOnly ? [] : (document.toolbarActions ?? [])
         toolbar.setCustomActions(customActions)
         rebuildInlineCustomActions(customActions)
+        updateFocusChrome()
+        for view in tableViews.values {
+            view.setChromeOnFocus(document.showsChromeOnlyOnFocus)
+        }
         if document.isReadOnly {
             dismissTriggerUI(rememberDismissed: false)
+        }
+    }
+
+    private func isEmptyDocument() -> Bool {
+        blocks.isEmpty || (blocks.count == 1 && blocks[0].kind == .paragraph && blocks[0].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    private func shouldShowInlineChrome() -> Bool {
+        if document.isReadOnly { return false }
+        if !document.showsChromeOnlyOnFocus { return true }
+        return isActivelyEditing() || isEmptyDocument()
+    }
+
+    private func updateFocusChrome() {
+        let show = shouldShowInlineChrome()
+        addRow.isHidden = !show
+        let customActions = document.isReadOnly ? [] : (document.toolbarActions ?? [])
+        customActionsScroll.isHidden = !show || customActions.isEmpty
+    }
+
+    private func scheduleFocusChromeUpdate() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.disposed else { return }
+            self.updateFocusChrome()
         }
     }
 
@@ -5597,6 +5650,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     }
 
     private func updateDirtyStatus() {
+        updateFocusChrome()
         scheduleAutoSave()
         if saveCoordinator.isSaving {
             statusPill.isHidden = false
@@ -5786,11 +5840,11 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             let up = (idx ?? 0) > 0
             let down = (idx ?? blocks.count) < blocks.count - 1
             if let view = tableViews[block.id] {
-                view.update(table: table, editable: !document.isReadOnly, canMoveUp: up, canMoveDown: down)
+                view.update(table: table, editable: !document.isReadOnly, chromeOnFocus: document.showsChromeOnlyOnFocus, canMoveUp: up, canMoveDown: down)
                 return view
             }
-            let view = GofastrTableBlockView(table: table, editable: !document.isReadOnly)
-            view.update(table: table, editable: !document.isReadOnly, canMoveUp: up, canMoveDown: down)
+            let view = GofastrTableBlockView(table: table, editable: !document.isReadOnly, chromeOnFocus: document.showsChromeOnlyOnFocus)
+            view.update(table: table, editable: !document.isReadOnly, chromeOnFocus: document.showsChromeOnlyOnFocus, canMoveUp: up, canMoveDown: down)
             let id = block.id
             view.onChange = { [weak self] table in
                 guard let self, !self.disposed, !self.document.isReadOnly,
@@ -5806,13 +5860,17 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                 self.activeBlockID = nil
                 self.toolbar.setBlockControlsEnabled(false)
                 self.dismissTriggerUI(rememberDismissed: false)
+                self.updateFocusChrome()
                 // The cell takes focus and its place after this.
                 DispatchQueue.main.async { [weak self] in
                     self?.watchCaret()
                     self?.scrollCellIntoView()
                 }
             }
-            view.onBlur = { [weak self] in self?.showWaitingText() }
+            view.onBlur = { [weak self] in
+                self?.showWaitingText()
+                self?.scheduleFocusChromeUpdate()
+            }
             tableViews[block.id] = view
             return view
         default:
@@ -5852,7 +5910,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             if block.kind == .picture { showPicture(block.id) }
             if block.kind == .table, let table = GofastrBlockTable.parse(block.text) {
                 tableViews[block.id]?.update(
-                    table: table, editable: !document.isReadOnly, canMoveUp: index > 0, canMoveDown: index < blocks.count - 1)
+                    table: table, editable: !document.isReadOnly, chromeOnFocus: document.showsChromeOnlyOnFocus, canMoveUp: index > 0, canMoveDown: index < blocks.count - 1)
             }
         }
         scheduleVisibleCheck()
@@ -6449,6 +6507,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     func textViewDidBeginEditing(_ textView: UITextView) {
         toolbar.applyEditorTint(textView.tintColor ?? root.tintColor ?? .systemBlue)
         watchCaret()
+        updateFocusChrome()
         if textView === titleView {
             activeBlockID = nil
             toolbar.setBlockControlsEnabled(false)
@@ -6476,6 +6535,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     func textViewDidEndEditing(_ textView: UITextView) {
         showWaitingText()
+        scheduleFocusChromeUpdate()
         if textView === titleView { return }
         if let idx = index(for: textView), blocks[idx].kind == .paragraph && blocks.count > 1 {
             (textView as? GofastrBlockTextView)?.placeholderText = nil
