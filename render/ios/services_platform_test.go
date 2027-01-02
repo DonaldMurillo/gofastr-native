@@ -2820,6 +2820,9 @@ enum BackgroundJobsChecks {
         var cancelledIdentifiers: [String] = []
         var pendingIdentifiers: Set<String> = []
         var nextSubmitError: MobileBackgroundJobSubmitError? = nil
+        var holdNextPendingCallback = false
+        var heldPendingCallbacks: [() -> Void] = []
+        var heldPendingSem: DispatchSemaphore? = nil
 
         func submit(_ plan: MobileBackgroundJobPlan) -> MobileBackgroundJobSubmitError? {
             lock.lock()
@@ -2845,8 +2848,24 @@ enum BackgroundJobsChecks {
         func getPendingIdentifiers(completion: @escaping (Set<String>) -> Void) {
             lock.lock()
             let snapshot = pendingIdentifiers
+            if holdNextPendingCallback {
+                holdNextPendingCallback = false
+                let sem = heldPendingSem
+                heldPendingCallbacks.append { completion(snapshot) }
+                lock.unlock()
+                sem?.signal()
+                return
+            }
             lock.unlock()
             completion(snapshot)
+        }
+
+        func releaseHeldPendingCallbacks() {
+            lock.lock()
+            let callbacks = heldPendingCallbacks
+            heldPendingCallbacks.removeAll()
+            lock.unlock()
+            for cb in callbacks { cb() }
         }
     }
 
@@ -3108,6 +3127,46 @@ enum BackgroundJobsChecks {
         let cancelled = performSync(postRunCoordinator, cancelReq.backgroundJob!, permission: .denied)
         precondition(cancelled.status == "completed" && cancelled.backgroundJob?.scheduled == false && cancelled.backgroundJob?.phase == "cancelled")
         precondition(scheduler.cancelledIdentifiers.contains("dev.gofastr.app.job.sync"))
+
+        let holdSemA = DispatchSemaphore(value: 0)
+        let statusDoneA = DispatchSemaphore(value: 0)
+        var statusResultA: MobileServiceResult?
+        scheduler.lock.lock()
+        scheduler.holdNextPendingCallback = true
+        scheduler.heldPendingSem = holdSemA
+        scheduler.lock.unlock()
+        postRunCoordinator.perform(statusReq.backgroundJob!) { result in
+            statusResultA = result
+            statusDoneA.signal()
+        }
+        precondition(holdSemA.wait(timeout: .now() + 5) == .success)
+        let scheduledDuringStatus = performSync(postRunCoordinator, oneShotReq.backgroundJob!)
+        precondition(scheduledDuringStatus.backgroundJob?.scheduled == true && scheduledDuringStatus.backgroundJob?.phase == "scheduled")
+        scheduler.releaseHeldPendingCallbacks()
+        precondition(statusDoneA.wait(timeout: .now() + 5) == .success)
+        precondition(statusResultA?.backgroundJob?.scheduled == true && statusResultA?.backgroundJob?.phase == "scheduled")
+        let storedAfterRaceA = MobileBackgroundJobStore(directory: storeDir).load(name: "sync")
+        precondition(storedAfterRaceA?.phase == "scheduled" && !(storedAfterRaceA?.generation ?? "").isEmpty)
+
+        let holdSemB = DispatchSemaphore(value: 0)
+        let statusDoneB = DispatchSemaphore(value: 0)
+        var statusResultB: MobileServiceResult?
+        scheduler.lock.lock()
+        scheduler.holdNextPendingCallback = true
+        scheduler.heldPendingSem = holdSemB
+        scheduler.lock.unlock()
+        postRunCoordinator.perform(statusReq.backgroundJob!) { result in
+            statusResultB = result
+            statusDoneB.signal()
+        }
+        precondition(holdSemB.wait(timeout: .now() + 5) == .success)
+        let cancelledDuringStatus = performSync(postRunCoordinator, cancelReq.backgroundJob!)
+        precondition(cancelledDuringStatus.backgroundJob?.scheduled == false && cancelledDuringStatus.backgroundJob?.phase == "cancelled")
+        scheduler.releaseHeldPendingCallbacks()
+        precondition(statusDoneB.wait(timeout: .now() + 5) == .success)
+        precondition(statusResultB?.backgroundJob?.scheduled == false && statusResultB?.backgroundJob?.phase == "cancelled")
+        let storedAfterRaceB = MobileBackgroundJobStore(directory: storeDir).load(name: "sync")
+        precondition(storedAfterRaceB?.phase == "cancelled")
 
         var legacy = MobileHelloNegotiation(capabilities: ["background-jobs/v1": "available"], operations: [:])
         precondition(legacy.downgrade(commandError: "nativeui: invalid command"))

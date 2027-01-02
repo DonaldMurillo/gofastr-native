@@ -406,6 +406,7 @@ final class MobileBackgroundJobCoordinator {
     private let workQueue = DispatchQueue(label: "gofastr.native.background-jobs.work", qos: .utility, attributes: .concurrent)
     private let completionQueue: DispatchQueue
     private var activeRuns: [String: ActiveRun] = [:]
+    private var mutationRevisions: [String: UInt64] = [:]
 
     init(
         configuration: @escaping () -> MobileBackgroundJobConfiguration,
@@ -479,6 +480,7 @@ final class MobileBackgroundJobCoordinator {
                     deliver(Self.mapSubmitError(submitError))
                     return
                 }
+                self.bumpRevisionLocked(name: request.name)
                 let retiredWork = self.retireLocked(name: request.name)
                 if let retiredWork {
                     self.workQueue.async { retiredWork.cancel() }
@@ -491,6 +493,7 @@ final class MobileBackgroundJobCoordinator {
                 }
                 deliver(Self.completed(record.state(scheduled: true)))
             case "cancel":
+                self.bumpRevisionLocked(name: request.name)
                 var record = self.store.loadOrNew(name: request.name)
                 record.cancelPending = true
                 guard self.store.save(record) else {
@@ -509,16 +512,7 @@ final class MobileBackgroundJobCoordinator {
                 }
                 deliver(Self.completed(record.state(scheduled: false)))
             case "status":
-                self.scheduler.getPendingIdentifiers { pendingIdentifiers in
-                    self.stateQueue.async {
-                        let isPending = pendingIdentifiers.contains(identifier)
-                        guard let reconciled = self.reconcileLocked(name: request.name, isPending: isPending) else {
-                            deliver(MobileServiceResult(status: "failed", message: "The background job status could not be saved."))
-                            return
-                        }
-                        deliver(Self.completed(reconciled.state(scheduled: isPending)))
-                    }
-                }
+                self.resolveStatusLocked(name: request.name, identifier: identifier, remainingRetries: 3, deliver: deliver)
             default:
                 deliver(MobileServiceResult(status: "failed", message: "The background job request could not be processed."))
             }
@@ -534,6 +528,7 @@ final class MobileBackgroundJobCoordinator {
     ) {
         let completion = MobileBackgroundJobTaskCompletion(completeTask)
         let activeRun: ActiveRun = stateQueue.sync {
+            self.bumpRevisionLocked(name: name)
             let retiredPrevious = self.retireLocked(name: name)
             if let retiredPrevious {
                 self.workQueue.async { retiredPrevious.cancel() }
@@ -552,6 +547,7 @@ final class MobileBackgroundJobCoordinator {
             }
             let workToCancel: GofastrBackgroundJobWork? = self.stateQueue.sync {
                 guard self.activeRuns[name] === activeRun, !activeRun.retired else { return nil }
+                self.bumpRevisionLocked(name: name)
                 activeRun.expired = true
                 var record = self.store.loadOrNew(name: name)
                 if record.phase == MobileBackgroundJobValidation.phaseRunning && record.generation == activeRun.generation {
@@ -589,6 +585,7 @@ final class MobileBackgroundJobCoordinator {
                 } catch {
                     self.stateQueue.sync {
                         guard self.activeRuns[name] === activeRun, !activeRun.retired, !activeRun.expired else { return }
+                        self.bumpRevisionLocked(name: name)
                         var record = self.store.loadOrNew(name: name)
                         record.phase = MobileBackgroundJobValidation.phaseFailed
                         record.attemptCount = record.attemptCount < Int.max ? record.attemptCount + 1 : Int.max
@@ -606,6 +603,7 @@ final class MobileBackgroundJobCoordinator {
 
                 let started: Bool = self.stateQueue.sync {
                     guard self.activeRuns[name] === activeRun, !activeRun.retired, !activeRun.expired else { return false }
+                    self.bumpRevisionLocked(name: name)
                     var record = self.store.loadOrNew(name: name)
                     record.phase = MobileBackgroundJobValidation.phaseRunning
                     record.attemptCount = record.attemptCount < Int.max ? record.attemptCount + 1 : Int.max
@@ -645,6 +643,7 @@ final class MobileBackgroundJobCoordinator {
                     try prepared.execute()
                     let succeeded: Bool = self.stateQueue.sync {
                         guard self.activeRuns[name] === activeRun, !activeRun.retired, !activeRun.expired else { return false }
+                        self.bumpRevisionLocked(name: name)
                         if var record = self.store.load(name: name),
                            record.phase == MobileBackgroundJobValidation.phaseRunning,
                            record.generation == activeRun.generation {
@@ -660,6 +659,7 @@ final class MobileBackgroundJobCoordinator {
                 } catch {
                     self.stateQueue.sync {
                         guard self.activeRuns[name] === activeRun, !activeRun.retired, !activeRun.expired else { return }
+                        self.bumpRevisionLocked(name: name)
                         if var record = self.store.load(name: name),
                            record.phase == MobileBackgroundJobValidation.phaseRunning,
                            record.generation == activeRun.generation {
@@ -672,6 +672,39 @@ final class MobileBackgroundJobCoordinator {
                     }
                     completion.finish(false)
                 }
+            }
+        }
+    }
+
+    private func bumpRevisionLocked(name: String) {
+        mutationRevisions[name, default: 0] &+= 1
+    }
+
+    private func resolveStatusLocked(
+        name: String,
+        identifier: String,
+        remainingRetries: Int,
+        deliver: @escaping (MobileServiceResult) -> Void
+    ) {
+        let snapshotRevision = mutationRevisions[name, default: 0]
+        scheduler.getPendingIdentifiers { pendingIdentifiers in
+            self.stateQueue.async {
+                if self.mutationRevisions[name, default: 0] != snapshotRevision {
+                    if remainingRetries > 0 {
+                        self.resolveStatusLocked(name: name, identifier: identifier, remainingRetries: remainingRetries - 1, deliver: deliver)
+                        return
+                    }
+                    let latest = self.store.loadOrNew(name: name)
+                    let scheduled = latest.phase == MobileBackgroundJobValidation.phaseScheduled
+                    deliver(Self.completed(latest.state(scheduled: scheduled)))
+                    return
+                }
+                let isPending = pendingIdentifiers.contains(identifier)
+                guard let reconciled = self.reconcileLocked(name: name, isPending: isPending) else {
+                    deliver(MobileServiceResult(status: "failed", message: "The background job status could not be saved."))
+                    return
+                }
+                deliver(Self.completed(reconciled.state(scheduled: isPending)))
             }
         }
     }
