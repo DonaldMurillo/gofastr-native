@@ -2316,7 +2316,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private boolean clipboardWindowFocused(Frame f) {
         return foreground && !destroyed && !isFinishing() && f == current && !f.retired
-            && !navigationPending && presentation == null && f.scroll.isAttachedToWindow() && f.scroll.hasWindowFocus();
+            && !navigationPending && presentation == null && f.displayRoot().isAttachedToWindow() && f.displayRoot().hasWindowFocus();
     }
     private ClipboardAccess.Owner clipboardOwner(Frame f) {
         if (!clipboardWindowFocused(f)) return null;
@@ -2564,8 +2564,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject update=response.optJSONObject("screen");
         if(update!=null) { f.screen=update; f.viewRevision=0; if(!f.screen.has("form"))f.values=JSON.values(update.optJSONObject("values")); f.update(); toolbar(); }
         Map<String,String> effects=JSON.values(reply.optJSONObject("effectIds"));
-        if(response.has("haptic")) { f.scroll.performHapticFeedback(android.os.Build.VERSION.SDK_INT>=30?android.view.HapticFeedbackConstants.CONFIRM:android.view.HapticFeedbackConstants.VIRTUAL_KEY); ack(reply,effects.get("haptic"),"haptics/v1","completed"); }
-        if(response.has("announcement")) { f.status(response.optString("announcement"));f.scroll.announceForAccessibility(response.optString("announcement")); ack(reply,effects.get("announcement"),"announcement/v1","completed"); }
+        if(response.has("haptic")) { f.displayRoot().performHapticFeedback(android.os.Build.VERSION.SDK_INT>=30?android.view.HapticFeedbackConstants.CONFIRM:android.view.HapticFeedbackConstants.VIRTUAL_KEY); ack(reply,effects.get("haptic"),"haptics/v1","completed"); }
+        if(response.has("announcement")) { f.status(response.optString("announcement"));f.displayRoot().announceForAccessibility(response.optString("announcement")); ack(reply,effects.get("announcement"),"announcement/v1","completed"); }
         if (response.has("composerInsert") && composerGeneration == f.composerGeneration
                 && f.instance.equals(reply.optString("instance", f.instance))) f.insertIntoComposer(response.optJSONObject("composerInsert"));
         if(response.has("share")) services.shareText(response.optString("share"),result->ack(reply,effects.get("share"),"share/v1",result.optString("status")));
@@ -3362,7 +3362,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         LinearLayout virtualListHost, virtualListTop, virtualFooterBox;
         ListView virtualListView;
         TextView virtualListHeader;
-        View virtualEmptyView;
         VirtualListAdapter virtualListAdapter;
         MediaContent legacy;
         Tables tableView;
@@ -3931,7 +3930,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 content.removeView(child);
                 virtualListTop.addView(child);
             }
-            virtualListHost.addView(virtualListTop, new LinearLayout.LayoutParams(-1, -2));
+            VirtualListControls controls = new VirtualListControls();
+            controls.addView(virtualListTop, new FrameLayout.LayoutParams(-1, -2));
+            virtualListHost.addView(controls, new LinearLayout.LayoutParams(-1, -2));
 
             virtualListView = new ListView(GofastrActivity.this);
             virtualListView.setDivider(null);
@@ -3973,11 +3974,65 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             virtualFooterBox = null;
             virtualListView = null;
             virtualListHeader = null;
-            virtualEmptyView = null;
             virtualListAdapter = null;
         }
 
-        private void renderVirtualList(JSONObject list) {
+        /** The controls above a virtual list. They scroll by themselves past half the height, so the rows stay in reach. */
+        private final class VirtualListControls extends ScrollView {
+            VirtualListControls() { super(GofastrActivity.this); }
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                super.onMeasure(widthSpec, View.MeasureSpec.getMode(heightSpec) == View.MeasureSpec.UNSPECIFIED ? heightSpec
+                        : View.MeasureSpec.makeMeasureSpec(View.MeasureSpec.getSize(heightSpec) / 2, View.MeasureSpec.AT_MOST));
+            }
+        }
+
+        /** Like captureReadingPlace, for a list whose rows out of view have no view. */
+        ReadingPlace captureVirtualPlace() {
+            ListView area = virtualListView;
+            if (area == null || !area.isLaidOut() || area.getChildCount() == 0) return null;
+            int first = area.getFirstVisiblePosition(), edge = area.getPaddingTop();
+            if (first == 0 && area.getChildAt(0).getTop() >= edge) return null;
+            List<SectionedLists.FlatItem> items = virtualListAdapter.items;
+            String[] ids = virtualRowIds(items);
+            int[] tops = new int[ids.length], heights = new int[ids.length];
+            for (int i = 0, at = 0; i < items.size(); i++) {
+                if (items.get(i).kind != SectionedLists.FlatItem.KIND_ROW) continue;
+                View child = i < first ? null : area.getChildAt(i - first);
+                if (child != null) {
+                    tops[at] = child.getTop() - edge;
+                    heights[at] = child.getHeight();
+                }
+                at++;
+            }
+            int viewport = area.getHeight() - edge - area.getPaddingBottom();
+            int anchor = DragBoard.anchorIndex(tops, heights, viewport);
+            return anchor < 0 ? null : new ReadingPlace(ids, tops, heights, viewport, anchor);
+        }
+        String[] virtualRowIds(List<SectionedLists.FlatItem> items) {
+            List<String> ids = new ArrayList<>();
+            for (SectionedLists.FlatItem item : items) if (item.kind == SectionedLists.FlatItem.KIND_ROW) ids.add(item.rowId);
+            return ids.toArray(new String[0]);
+        }
+        int virtualPosition(List<SectionedLists.FlatItem> items, String rowId) {
+            for (int i = 0; i < items.size(); i++) {
+                if (items.get(i).kind == SectionedLists.FlatItem.KIND_ROW && rowId.equals(items.get(i).rowId)) return i;
+            }
+            return -1;
+        }
+        /** Keeps the anchor row in place. ListView alone keeps the position, which another row may hold after a refresh. */
+        void restoreVirtualPlace(ReadingPlace place, List<SectionedLists.FlatItem> before, List<SectionedLists.FlatItem> after) {
+            if (place == null) return;
+            String[] now = virtualRowIds(after);
+            Set<String> there = new HashSet<>(Arrays.asList(now));
+            boolean[] present = new boolean[place.ids.length];
+            for (int i = 0; i < present.length; i++) present[i] = there.contains(place.ids[i]);
+            int anchor = DragBoard.keptAnchorIndex(place.ids, place.tops, place.heights, place.viewport, now, present);
+            if (anchor < 0) return;
+            int position = virtualPosition(after, place.ids[anchor]);
+            if (position != virtualPosition(before, place.ids[anchor])) virtualListView.setSelectionFromTop(position, place.tops[anchor]);
+        }
+
+        private void renderVirtualList(JSONObject list, ReadingPlace place) {
             ensureVirtualListHost();
             rows.removeAllViews();
             rowViews.clear();
@@ -4004,10 +4059,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             boolean showSelection = selection != null && (selectionMode || !selected.isEmpty());
             String reorderAction = JSON.array(list, "sections").length() > 0 ? "" : list.optString("reorderAction");
 
+            virtualFooterBox.removeAllViews();
             if (orderedRows.isEmpty() && !list.optString("empty").isEmpty()) {
-                if (virtualEmptyView != null && virtualEmptyView.getParent() == virtualListHost) {
-                    virtualListHost.removeView(virtualEmptyView);
-                }
                 LinearLayout empty = column();
                 appearance.apply(empty, Appearance.Tone.SURFACE);
                 empty.setGravity(Gravity.CENTER);
@@ -4027,17 +4080,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     hint.setGravity(Gravity.CENTER);
                     empty.addView(hint);
                 }
-                virtualEmptyView = empty;
-                virtualListHost.addView(virtualEmptyView, new LinearLayout.LayoutParams(-1, -2));
-                virtualListView.setVisibility(View.GONE);
-            } else {
-                if (virtualEmptyView != null) {
-                    virtualEmptyView.setVisibility(View.GONE);
-                }
-                virtualListView.setVisibility(View.VISIBLE);
+                virtualFooterBox.addView(empty, new LinearLayout.LayoutParams(-1, -2));
             }
 
-            virtualFooterBox.removeAllViews();
             String footerText = list.optString("footer");
             if (!footerText.isEmpty()) {
                 TextView footer = text(footerText, 12);
@@ -4056,7 +4101,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 }));
             }
 
+            List<SectionedLists.FlatItem> before = virtualListAdapter.items;
             virtualListAdapter.update(flatItems, showSelection, selectionKey, selected, reorderAction, GofastrActivity.this.canAct(Frame.this));
+            restoreVirtualPlace(place, before, flatItems);
         }
 
         private final class VirtualRowHolder {
@@ -4370,9 +4417,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
         }
 
-        private void renderList(JSONObject list) {
+        private void renderList(JSONObject list, ReadingPlace place) {
             if (isVirtualListScreen(list)) {
-                renderVirtualList(list);
+                renderVirtualList(list, place);
                 return;
             }
             teardownVirtualListHost();
@@ -4508,6 +4555,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         /** Null when there is no place to keep: at the very top, or at the end of an AutoScroll screen. */
         ReadingPlace captureReadingPlace() {
+            if(virtualListHost!=null) return this!=current || retired?null:captureVirtualPlace();
             ScrollView area=activeComposerScrollView();
             if(this!=current || retired || area==null || !area.isLaidOut() || screen==null) return null;
             JSONObject composer=screen.optJSONObject("composer");
@@ -4695,6 +4743,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             JSONObject list=screen.optJSONObject("list"),table=screen.optJSONObject("table");
             boolean keepTable=table!=null && list==null && screen.optString("text").isEmpty()
                     && tableView!=null && rows.getChildCount()==1 && rows.getChildAt(0)==tableView.view();
+            // Another list host moves the search box to another parent, which takes its focus.
+            boolean movesControls=this==current && (virtualListHost!=null)!=(!keepTable && isVirtualListScreen(list));
+            if(movesControls) rememberFocus();
             if(virtualListHost!=null && (keepTable || !isVirtualListScreen(list))) teardownVirtualListHost();
             if(list!=null && list.optJSONObject("grid")!=null) {
                 Grids.render(gridHost(),rows,list,values,selectionMode,gridState);
@@ -4702,7 +4753,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(paging!=null && !paging.optString("next").isEmpty())rows.addView(button(paging.optString("label"),"native.paging",v->{if(!interactionsAllowed(this))return;values.put(paging.optString("key"),paging.optString("next"));revision++;refresh(this);}));
             } else {
                 gridState.clear();
-                if(!keepTable) renderList(list);
+                if(!keepTable) renderList(list,readingPlace);
             }
             if(table!=null) {
                 if(tableView==null) tableView=new Tables(GofastrActivity.this);
@@ -4784,6 +4835,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             syncPictureInPictureLayout();
             if (this == current) {
                 syncDisplayRoot(this);
+                if (movesControls) restoreFocus();
             }
             if (shouldAutoScrollOnRefresh(screen.optJSONObject("composer"))) {
                 scrollContentToBottom();

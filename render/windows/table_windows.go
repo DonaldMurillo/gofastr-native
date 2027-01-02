@@ -3,17 +3,36 @@ package windows
 import (
 	"runtime"
 	"slices"
+	"strings"
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+	"golang.org/x/sys/windows"
 )
 
 const (
 	lvmDeleteColumn = lvmFirst + 28
 	lvmSetTextColor = lvmFirst + 36
 	lvnItemChanging = -100
+	lvnODFindItem   = -179
 )
+
+// findInfo is LVFINDINFOW: the text typed to find a row.
+type findInfo struct {
+	Flags     uint32
+	Text      *uint16
+	Param     uintptr
+	Point     point
+	Direction uint32
+}
+
+// findItem is NMLVFINDITEMW.
+type findItem struct {
+	Header notification
+	Start  int32
+	Info   findInfo
+}
 
 type tableHeader struct {
 	id     string
@@ -185,6 +204,24 @@ func tableDispInfo(p *pane, lparam uintptr) {
 	copyUTF16(item.Text, int(item.TextLimit), text)
 }
 
+// tableFind answers type-to-find: the list view holds no text of its own.
+func tableFind(p *pane, lparam uintptr) uintptr {
+	find := *(**findItem)(unsafe.Pointer(&lparam))
+	rows := p.view.Table.Rows
+	if find.Info.Flags&0x41 != 0 || find.Info.Text == nil { // LVFI_PARAM | LVFI_NEARESTXY
+		return ^uintptr(0)
+	}
+	typed := strings.ToLower(windows.UTF16PtrToString(find.Info.Text))
+	start := max(0, int(find.Start))
+	for i := range rows {
+		row := (start + i) % len(rows)
+		if cells := rows[row].Cells; len(cells) > 0 && strings.HasPrefix(strings.ToLower(cells[0]), typed) {
+			return uintptr(row)
+		}
+	}
+	return ^uintptr(0)
+}
+
 func (w *window) tableSelectionNotify(p *pane, code int32, lparam uintptr) uintptr {
 	change := *(**listChange)(unsafe.Pointer(&lparam))
 	if change.Changed&lvifState == 0 || (change.NewState^change.OldState)&lvisSelected == 0 {
@@ -220,6 +257,9 @@ func (w *window) tableNotify(p *pane, code int32, lparam uintptr) uintptr {
 	if code == lvnGetDispInfo {
 		tableDispInfo(p, lparam)
 		return 0
+	}
+	if code == lvnODFindItem {
+		return tableFind(p, lparam)
 	}
 	if w.reconciling {
 		return 0
