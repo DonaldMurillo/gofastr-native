@@ -72,6 +72,7 @@ final class MobileBluetoothLEGattCoordinator {
     private let scheduleTimer: MobileBluetoothTimerScheduler
     private let nowNanos: () -> Int64
     private let cancelPeripheralConnection: (MobileBluetoothPeripheral) -> Bool
+    private let releaseStaleConnection: (UUID) -> Void
     private let connectPeripheral: (MobileBluetoothPeripheral) -> Void
     private let retrievePeripheral: (UUID) -> MobileBluetoothPeripheral?
     private let currentCentralState: () -> MobileBluetoothCentralState
@@ -88,6 +89,7 @@ final class MobileBluetoothLEGattCoordinator {
         nowNanos: @escaping () -> Int64,
         connectPeripheral: @escaping (MobileBluetoothPeripheral) -> Void,
         cancelPeripheralConnection: @escaping (MobileBluetoothPeripheral) -> Bool,
+        releaseStaleConnection: @escaping (UUID) -> Void = { _ in },
         retrievePeripheral: @escaping (UUID) -> MobileBluetoothPeripheral?,
         currentCentralState: @escaping () -> MobileBluetoothCentralState,
         currentCentralAuth: @escaping () -> MobileBluetoothAuthorization
@@ -98,6 +100,7 @@ final class MobileBluetoothLEGattCoordinator {
         self.nowNanos = nowNanos
         self.connectPeripheral = connectPeripheral
         self.cancelPeripheralConnection = cancelPeripheralConnection
+        self.releaseStaleConnection = releaseStaleConnection
         self.retrievePeripheral = retrievePeripheral
         self.currentCentralState = currentCentralState
         self.currentCentralAuth = currentCentralAuth
@@ -394,8 +397,13 @@ final class MobileBluetoothLEGattCoordinator {
             self.finish(task, outcome: MobileServiceResult(status: "failed", message: "The Bluetooth connection timed out."))
         }
         if disconnectingPeripheralIDs.contains(known.0) {
-            task.waitingForDisconnect = true
-            return
+            if peripheral.isDisconnected {
+                disconnectingPeripheralIDs.remove(known.0)
+                releaseStaleConnection(known.0)
+            } else {
+                task.waitingForDisconnect = true
+                return
+            }
         }
         session.connectionInitiated = true
         connectPeripheral(peripheral)

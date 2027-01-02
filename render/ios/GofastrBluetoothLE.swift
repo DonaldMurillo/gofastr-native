@@ -322,6 +322,7 @@ protocol MobileBluetoothService: AnyObject {
 
 protocol MobileBluetoothPeripheral: AnyObject {
     var identifier: UUID { get }
+    var isDisconnected: Bool { get }
     var services: [MobileBluetoothService] { get }
     var canSendWriteWithoutResponse: Bool { get }
     var onDiscoverServices: ((Error?) -> Void)? { get set }
@@ -394,6 +395,7 @@ protocol MobileBluetoothCentralProvider: AnyObject {
     func connect(_ peripheral: MobileBluetoothPeripheral)
     @discardableResult
     func cancelConnection(_ peripheral: MobileBluetoothPeripheral) -> Bool
+    func releaseStaleConnection(identifier: UUID)
     func dispose()
 }
 
@@ -519,6 +521,7 @@ final class MobileBluetoothLEController {
             nowNanos: nowNanos,
             connectPeripheral: { [weak self] peripheral in self?.provider?.connect(peripheral) },
             cancelPeripheralConnection: { [weak self] peripheral in self?.provider?.cancelConnection(peripheral) ?? false },
+            releaseStaleConnection: { [weak self] id in self?.provider?.releaseStaleConnection(identifier: id) },
             retrievePeripheral: { [weak self] uuid in self?.provider?.retrievePeripheral(identifier: uuid) },
             currentCentralState: { [weak self] in self?.provider?.state ?? .unknown },
             currentCentralAuth: { [weak self] in self?.provider?.authorization ?? .restricted }
@@ -964,6 +967,7 @@ final class CoreBluetoothPeripheralAdapter: NSObject, MobileBluetoothPeripheral,
     }
 
     var identifier: UUID { raw.identifier }
+    var isDisconnected: Bool { raw.state == .disconnected }
     var services: [MobileBluetoothService] {
         (raw.services ?? []).map(CoreBluetoothServiceAdapter.init)
     }
@@ -1116,13 +1120,20 @@ final class CoreBluetoothCentralProvider: NSObject, MobileBluetoothCentralProvid
     @discardableResult
     func cancelConnection(_ peripheral: MobileBluetoothPeripheral) -> Bool {
         guard let adapted = peripheral as? CoreBluetoothPeripheralAdapter else { return false }
+        let wasConnected = adapted.raw.state == .connected
         if central.state == .poweredOn && adapted.raw.state != .disconnected {
-            activeConnections[adapted.identifier] = adapted
             central.cancelPeripheralConnection(adapted.raw)
-            return true
+            if adapted.raw.state == .disconnecting || (wasConnected && adapted.raw.state != .disconnected) {
+                activeConnections[adapted.identifier] = adapted
+                return true
+            }
         }
         activeConnections.removeValue(forKey: adapted.identifier)
         return false
+    }
+
+    func releaseStaleConnection(identifier: UUID) {
+        activeConnections.removeValue(forKey: identifier)
     }
 
     func dispose() {

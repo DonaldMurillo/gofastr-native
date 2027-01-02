@@ -2757,10 +2757,12 @@ func TestBluetoothLEWiring(t *testing.T) {
 			"stopScan()",
 			"forMode: .common",
 			"cancelPeripheralConnection(",
+			"releaseStaleConnection(",
 		},
 		"GofastrBluetoothLEGatt.swift": {
 			"MobileBluetoothLEGattCoordinator",
 			"disconnectingPeripheralIDs",
+			"peripheral.isDisconnected",
 			"closeAllSessions()",
 			"setNotifyValue(false, for:",
 			"onReadyToSendWriteWithoutResponse",
@@ -2814,6 +2816,7 @@ final class FakeBLECentral: MobileBluetoothCentralProvider {
     func connect(_ peripheral: MobileBluetoothPeripheral) {}
     @discardableResult
     func cancelConnection(_ peripheral: MobileBluetoothPeripheral) -> Bool { false }
+    func releaseStaleConnection(identifier: UUID) {}
     func dispose() { disposed = true; onStateChange = nil; onDiscover = nil; onConnect = nil; onFailToConnect = nil; onDisconnect = nil }
     func emitState(_ next: MobileBluetoothCentralState) { state = next; onStateChange?(next) }
     func emitDiscover(_ ad: MobileBluetoothAdvertisement) { onDiscover?(ad) }
@@ -3046,6 +3049,7 @@ final class FakeGattService: MobileBluetoothService {
 
 final class FakeGattPeripheral: MobileBluetoothPeripheral {
     let identifier: UUID
+    var isDisconnected = false
     var services: [MobileBluetoothService]
     var canSendWriteWithoutResponse = true
     var maxWriteNoResponse = 20
@@ -3092,6 +3096,7 @@ final class FakeGattCentral: MobileBluetoothCentralProvider {
     var onDisconnect: ((MobileBluetoothPeripheral, Error?) -> Void)?
     var connectedIDs: [UUID] = []
     var cancelledIDs: [UUID] = []
+    var releasedStaleIDs: [UUID] = []
     var retrieved: [UUID: FakeGattPeripheral] = [:]
     var asyncDisconnect = false
     var disposed = false
@@ -3105,6 +3110,7 @@ final class FakeGattCentral: MobileBluetoothCentralProvider {
         cancelledIDs.append(peripheral.identifier)
         return asyncDisconnect
     }
+    func releaseStaleConnection(identifier: UUID) { releasedStaleIDs.append(identifier) }
     func dispose() { disposed = true; onStateChange = nil; onDiscover = nil; onConnect = nil; onFailToConnect = nil; onDisconnect = nil }
 }
 
@@ -3341,6 +3347,26 @@ enum BluetoothLEGattChecks {
         precondition(outcome == nil && central.connectedIDs.count == connectsBefore)
         central.onDisconnect?(pTimeout, nil)
         precondition(outcome == nil && central.connectedIDs.count == connectsBefore + 1)
+        central.onConnect?(pTimeout)
+        pTimeout.onDiscoverServices?(nil)
+        pTimeout.onDiscoverCharacteristics?(sTimeout, nil)
+        precondition(outcome?.status == "completed" && ctrl.activeSessionCount == 1)
+        let sidDrop = outcome!.bluetoothLE!.sessionID!
+        outcome = nil
+        ctrl.perform(MobileBluetoothLERequest(operation: "disconnect", sessionID: sidDrop), owner: "ownerC", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(outcome?.status == "completed")
+        central.onDisconnect?(pTimeout, nil)
+
+        central.asyncDisconnect = true
+        outcome = nil
+        let cancelConnectingToken = ctrl.perform(MobileBluetoothLERequest(operation: "connect", serviceUUIDs: [heartRate], deviceID: devT, timeoutMillis: 1500), owner: "ownerC", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(ctrl.cancel(token: cancelConnectingToken) && outcome?.status == "cancelled")
+        pTimeout.isDisconnected = true
+        let connectsAfterCancel = central.connectedIDs.count
+        outcome = nil
+        ctrl.perform(MobileBluetoothLERequest(operation: "connect", serviceUUIDs: [heartRate], deviceID: devT, timeoutMillis: 1500), owner: "ownerC", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(central.connectedIDs.count == connectsAfterCancel + 1 && central.releasedStaleIDs.contains(pTimeout.identifier))
+        pTimeout.isDisconnected = false
         central.onConnect?(pTimeout)
         pTimeout.onDiscoverServices?(nil)
         pTimeout.onDiscoverCharacteristics?(sTimeout, nil)
