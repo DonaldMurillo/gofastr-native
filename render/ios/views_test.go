@@ -1586,7 +1586,7 @@ enum ViewPrimitiveChecks {
             #"{"id":"share-\#(id)","kind":"box","style":{"flex":\#(flex)},"gestures":{"draggable":{"payload":"\#(id)"}}}"#
         }
         func pile(_ id: String, _ cards: String) -> String {
-            #"{"id":"pile-\#(id)","kind":"vstack","style":{"width":140},"gestures":{"dropTarget":{"action":"move","positions":{"containerId":"shares-\#(id)"}}},"children":[{"id":"shares-\#(id)","kind":"vstack","style":{"height":300},"children":[\#(cards)]}]}"#
+            #"{"id":"pile-\#(id)","kind":"vstack","style":{"width":140},"gestures":{"dropTarget":{"action":"move","positions":{"containerId":"shares-\#(id)"}}},"children":[{"id":"shares-\#(id)","kind":"vstack","children":[\#(cards)]}]}"#
         }
         let piles = node(#"{"kind":"hstack","align":"top","children":[\#(pile("one", share("a", 1) + "," + share("b", 2))),\#(pile("two", share("c", 1)))]}"#)
         func heights() -> [CGFloat] {
@@ -1598,7 +1598,7 @@ enum ViewPrimitiveChecks {
         shares.pickUp(nodeID: "share-a")
         precondition(shares.dropPicked(on: "pile-two", besideID: "share-c", after: true) && shares.arrangedPlace(ofNode: "share-b") == 0, "the card moves to the other column")
         shares.actionRejected()
-        precondition(shares.arrangedPlace(ofNode: "share-a") == 0 && heights() == asked && asked == [100, 200], "a refused drop keeps the flex shares: \(asked) became \(heights())")
+        precondition(shares.arrangedPlace(ofNode: "share-a") == 0 && heights() == asked && asked[0] > 0 && abs(asked[1] - 2 * asked[0]) <= 2, "a refused drop keeps the flex shares: \(asked) became \(heights())")
         // Without dragging: pick a node up, then drop it before or after an item.
         host.pickUp(nodeID: "card-c")
         precondition(host.dropPicked(on: "column-todo", besideID: "card-a", after: false), "the picked-up node drops before an item")
