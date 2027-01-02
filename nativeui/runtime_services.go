@@ -94,6 +94,10 @@ func checkDocumentAdmission(def *ServiceRequest, record *runtimeAction, implicit
 	return nil
 }
 
+func supportsRepeatingNotifications(c Contract) bool {
+	return rendererIn(c.Renderer, "android", "uikit") && c.Capabilities[CapabilityRepeatingNotifications] == SupportAvailable
+}
+
 func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *runtimeAction, def *ServiceRequest) *ActionError {
 	c := session.contract
 	r := c.Renderer
@@ -281,7 +285,7 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 				return fail("unsupported", "This window cannot receive inline replies.")
 			}
 		}
-		if n.Repeat != "" && c.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
+		if n.Repeat != "" && !supportsRepeatingNotifications(c) {
 			return fail("unsupported", "This window cannot schedule repeating reminders.")
 		}
 		if len(n.Actions) > 0 && c.Capabilities[CapabilityNotificationActions] != SupportAvailable {

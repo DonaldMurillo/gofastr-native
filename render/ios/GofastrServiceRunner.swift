@@ -102,6 +102,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     static func nativeCapabilities(passkeys: MobilePasskeysConfiguration) -> [String: String] {
         let widgetsEnabled = Bundle.main.object(forInfoDictionaryKey: "GofastrWidgets") as? Bool == true
         return capabilities().merging([
+            "repeating-notifications/v1": "available",
             "notification-actions/v1": "available",
             "widget-actions/v1": widgetsEnabled ? "available" : "unavailable",
             "quick-actions/v1": "available",
@@ -198,7 +199,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                     throw MobileServiceFailure.unsupported
                 }
                 if !allowNativeServices, let notification = request.notification,
-                   !(notification.actions ?? []).isEmpty || notification.badgeCount != nil || notification.attachment != nil {
+                   !(notification.actions ?? []).isEmpty || notification.badgeCount != nil || notification.attachment != nil || !(notification.repeat ?? "").isEmpty {
                     throw MobileServiceFailure.unsupported
                 }
                 try request.validate()
@@ -253,7 +254,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             return
         }
         if !nativeServices, let notification = request.notification,
-           !(notification.actions ?? []).isEmpty || notification.badgeCount != nil || notification.attachment != nil {
+           !(notification.actions ?? []).isEmpty || notification.badgeCount != nil || notification.attachment != nil || !(notification.repeat ?? "").isEmpty {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }

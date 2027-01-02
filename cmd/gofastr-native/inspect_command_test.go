@@ -703,8 +703,12 @@ func TestInspectNotificationAttachmentProfiles(t *testing.T) {
 	findInspectProfile(t, "android")
 	findInspectProfile(t, "uikit")
 	for _, p := range inspectcmd.InspectProfiles() {
-		if slices.Contains(p.Operations["notifications/v1"], "attachment") != (p.Name == "android" || p.Name == "uikit") {
+		mobile := p.Name == "android" || p.Name == "uikit"
+		if slices.Contains(p.Operations["notifications/v1"], "attachment") != mobile {
 			t.Errorf("%s notifications ops=%v", p.Name, p.Operations["notifications/v1"])
+		}
+		if (p.Caps["repeating-notifications/v1"] == "available") != mobile {
+			t.Errorf("%s repeating-notifications=%q", p.Name, p.Caps["repeating-notifications/v1"])
 		}
 	}
 }

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- UIKit supports [repeating local reminders](../../render/ios/docs/services.md#reminders-actions-inline-replies-and-badge-counts)
+  through `repeating-notifications/v1` using repeating
+  `UNCalendarNotificationTrigger`s (`every-24-hours` matching `[.hour, .minute, .second]`
+  and `every-7-days` matching `[.weekday, .hour, .minute, .second]`, honoring
+  Apple's 60-second repeating floor). Unlike Android's fixed-interval alarms,
+  iOS repeats at local wall-clock time across DST transitions and reports
+  `unsupported` when a requested first `date`/`time` skips an earlier matching
+  occurrence. Replacement/rescheduling (daily/weekly/one-shot) and cancellation
+  preserve sibling categories and rollback safely on failure, and the durable
+  claim store retains the active token across repeating occurrences while
+  deduplicating each delivery. Legacy `hello` downgrade strips
+  `repeating-notifications/v1` for older Go runtimes, and the iOS WebView bridge
+  remains isolated. Go runtime admission tests, CLI inspection profile checks,
+  and macOS Swift contract/compile checks cover the implementation;
+  physical-device repeating delivery across Low Power Mode and reboot is NOT RUN
+  (`real-device-required`).
 - UIKit supports [display brightness](../../render/ios/docs/services.md#display-brightness)
   through `window-brightness/v1` (`set`, `reset`) using
   `UIWindowScene.screen.brightness` with full-screen scene gating (returning
