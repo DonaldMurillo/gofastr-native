@@ -622,7 +622,7 @@ public final class Services {
     boolean back(){if(browser.cancel() || bluetoothLE.cancel() || nfc.cancel() || bookmarks.cancel() || pdfPrint.cancel() || streamShare.cancel() || documentScan.cancel() || contacts.cancel())return true;if(multiImport.cancelCopy())return true;if(mediaPicker.cancelCopy())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
     void resume(){foreground=true;if(geofenceRelay!=null)geofenceRelay.foreground(true);bluetoothLE.resume();documentScan.resume();pdfPrint.resume();streamShare.resume();multiImport.resume();mediaPicker.resume();contacts.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
     void pause(){foreground=false;if(geofenceRelay!=null)geofenceRelay.foreground(false);bluetoothLE.pause();nfc.pause();bookmarks.pause();documentScan.pause();pdfPrint.pause();streamShare.pause();multiImport.pause();mediaPicker.pause();mediaControls.pause();contacts.pause();Extensions.ServiceFactory ext=activeExtension;if(ext!=null)ext.onPause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();backgroundLocation.pause();}
-    void stopped(){brightness.invalidate();bluetoothLE.cancel();nfc.cancel();bluetoothLE.closeSessions();browser.stopped();mediaControls.stopped();contacts.stopped();Extensions.ServiceFactory ext=activeExtension;if(ext!=null)ext.onStop();}
+    void stopped(){brightness.invalidate();bluetoothLE.cancel();nfc.cancel();bluetoothLE.closeSessions();browser.stopped();mediaControls.stopped();contacts.stopped();if(iap!=null)iap.hostStopped();Extensions.ServiceFactory ext=activeExtension;if(ext!=null)ext.onStop();}
     void foregroundScreenLost() {
         Extensions.ForegroundAction action = extensionAction;
         extensionAction = null;
@@ -643,6 +643,7 @@ public final class Services {
         mediaPicker.ownerLost(owner);
 
         contacts.ownerLost(owner);
+        if(iap!=null)iap.hostStopped();
         Extensions.ServiceFactory ext=activeExtension;if(ext!=null)ext.ownerLost(owner);
     }
     void save(Bundle state){state.putInt(NEXT_BATCH,nextBatch);browser.save(state);documentScan.save(state);}

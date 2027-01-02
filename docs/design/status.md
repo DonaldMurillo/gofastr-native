@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Native Android [Google Play Billing](../iap.md#android-google-play-billing)
+  (`iap/v1`) adds consumable one-time products (`consumables` in
+  `--play-billing-config`), unfinished-purchase reconciliation via `updates`
+  (unconsumed consumables plus unacknowledged non-consumables and subscriptions),
+  idempotent consumption via `BillingClient.consumeAsync` on `finish` (handling
+  `ITEM_NOT_OWNED` and session retries without exposing purchase tokens),
+  `BillingClient` auto-reconnection (`enableAutoServiceReconnection()`) plus
+  bounded reconnect on `SERVICE_DISCONNECTED` for non-launched steps, immediate
+  teardown of unlaunched purchase connections on host stop or screen departure,
+  and `"play-billing"` in release reports. `Sync` remains unsupported on
+  Android. Verified with Go contract tests (`device/iap`, `nativeui`,
+  `cmd/gofastr-native`), fake-client and Play Billing stub-SDK Java tests, and
+  Android SDK compilation checks; Google Play Console test-storefront runs,
+  Android emulator runtime acceptance, physical-device purchases, and TalkBack
+  checks are NOT RUN (`real-device-required`).
 - UIKit supports [display brightness](../../render/ios/docs/services.md#display-brightness)
   through `window-brightness/v1` (`set`, `reset`) using
   `UIWindowScene.screen.brightness` with full-screen scene gating (returning

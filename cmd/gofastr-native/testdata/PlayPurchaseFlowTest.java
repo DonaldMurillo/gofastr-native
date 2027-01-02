@@ -12,15 +12,25 @@ import static dev.gofastr.nativeui.PlayPurchaseFlow.*;
 
 public final class PlayPurchaseFlowTest {
     private static final String SKU = "demo.unlock";
+    private static final String COINS = "demo.coins";
     private static final String SUB = "demo.monthly";
     private static final String OTHER = "demo.theme";
     private static final String TOKEN = "test-token";
+    private static final String COINS_TOKEN = "test-coins-token";
+    private static final String COINS_TOKEN_2 = "test-coins-token-2";
     private static final String SUB_TOKEN = "test-sub-token";
     private static final String ID = PlayPurchaseVerifier.id("dev.test.app", TOKEN);
+    private static final String COINS_ID = PlayPurchaseVerifier.id("dev.test.app", COINS_TOKEN);
+    private static final String COINS_ID_2 = PlayPurchaseVerifier.id("dev.test.app", COINS_TOKEN_2);
     private static final String SUB_ID = PlayPurchaseVerifier.id("dev.test.app", SUB_TOKEN);
     private static final Owned BOUGHT = new Owned(SKU, ProductType.NON_CONSUMABLE, State.PURCHASED, ID, TOKEN, 1, false, false);
+    private static final Owned BOUGHT_ACK = new Owned(SKU, ProductType.NON_CONSUMABLE, State.PURCHASED, ID, TOKEN, 1, true, false);
     private static final Owned PENDING = new Owned(SKU, ProductType.NON_CONSUMABLE, State.PENDING, ID, "", 0, false, false);
     private static final Owned INVALID = new Owned(SKU, ProductType.NON_CONSUMABLE, State.INVALID, "", "", 0, false, false);
+    private static final Owned COINS_BOUGHT = new Owned(COINS, ProductType.CONSUMABLE, State.PURCHASED, COINS_ID, COINS_TOKEN, 3, false, false);
+    private static final Owned COINS_BOUGHT_2 = new Owned(COINS, ProductType.CONSUMABLE, State.PURCHASED, COINS_ID_2, COINS_TOKEN_2, 4, false, false);
+    private static final Owned COINS_LISTENER = new Owned(COINS, null, State.PURCHASED, COINS_ID, COINS_TOKEN, 3, false, false);
+    private static final Owned COINS_PENDING = new Owned(COINS, ProductType.CONSUMABLE, State.PENDING, COINS_ID, "", 0, false, false);
     private static final Owned SUB_BOUGHT = new Owned(SUB, ProductType.AUTO_RENEWABLE, State.PURCHASED, SUB_ID, SUB_TOKEN, 2, false, true);
     private static final Owned SUB_CANCELING = new Owned(SUB, ProductType.AUTO_RENEWABLE, State.PURCHASED, SUB_ID, SUB_TOKEN, 2, true, false);
     private static final Owned SUB_LISTENER = new Owned(SUB, null, State.PURCHASED, SUB_ID, SUB_TOKEN, 2, false, true);
@@ -29,20 +39,22 @@ public final class PlayPurchaseFlowTest {
 
     private static final class FakeClient implements Client {
         final BiConsumer<Code,List<Owned>> updates;
-        Consumer<Code> setup, ack;
+        Consumer<Code> setup, ack, consumeReply;
         BiConsumer<Code,List<Product>> catalog;
         BiConsumer<Code,List<Owned>> owned, subs;
         List<String> asked;
-        String acknowledged;
-        int ownedQueries, subsQueries, launches, acks, closes;
+        String acknowledged, consumed;
+        int ownedQueries, subsQueries, launches, acks, consumes, closes;
         FakeClient(BiConsumer<Code,List<Owned>> updates) { this.updates = updates; }
         public void connect(Consumer<Code> reply) { setup = reply; }
         public void products(List<String> ids, BiConsumer<Code,List<Product>> reply) { asked = ids; catalog = reply; }
         public void owned(String product, BiConsumer<Code,List<Owned>> reply) { ownedQueries++; owned = reply; }
         public void subscriptions(BiConsumer<Code,List<Owned>> reply) { subsQueries++; subs = reply; }
         public void acknowledge(String token, Consumer<Code> reply) { acks++; acknowledged = token; ack = reply; }
+        public void consume(String token, Consumer<Code> reply) { consumes++; consumed = token; consumeReply = reply; }
         public void close() { closes++; }
         Product item(String id) { return new Product(id, ProductType.NON_CONSUMABLE, "Unlock", "Permanent", "$1.69", () -> { launches++; return Code.OK; }); }
+        Product coinsItem(String id) { return new Product(id, ProductType.CONSUMABLE, "Coins", "100 coins", "$0.99", () -> { launches++; return Code.OK; }); }
         Product subItem(String id) { return new Product(id, ProductType.AUTO_RENEWABLE, "Monthly", "Auto-renewing", "$4.99", () -> { launches++; return Code.OK; }); }
         void checkout() {
             setup.accept(Code.OK);
@@ -53,6 +65,12 @@ public final class PlayPurchaseFlowTest {
             catalog.accept(Code.OK, Collections.singletonList(item(SKU)));
             expect(ownedQueries == 1, "duplicate setup queried ownership");
             expect(launches == 1, "duplicate reply launched checkout");
+        }
+        void coinsCheckout() {
+            setup.accept(Code.OK);
+            owned.accept(Code.OK, Collections.emptyList());
+            catalog.accept(Code.OK, Collections.singletonList(coinsItem(COINS)));
+            expect(ownedQueries == 1 && launches == 1, "consumable checkout did not launch once");
         }
         void subCheckout() {
             setup.accept(Code.OK);
@@ -72,7 +90,7 @@ public final class PlayPurchaseFlowTest {
             (millis, callback) -> { expire = callback; return () -> { expire = null; }; });
 
     private FakeClient run(String op) {
-        return run(op, Arrays.asList(SKU, SUB, OTHER), SKU, ID);
+        return run(op, Arrays.asList(SKU, COINS, SUB, OTHER), SKU, ID);
     }
 
     private FakeClient run(String op, List<String> ids, String product, String tx) {
@@ -98,13 +116,14 @@ public final class PlayPurchaseFlowTest {
         result("unsupported");
         FakeClient lookup = run("products");
         lookup.setup.accept(Code.OK);
-        expect(lookup.asked.equals(Arrays.asList(SKU, SUB, OTHER)), "wrong product query");
-        lookup.catalog.accept(Code.OK, Arrays.asList(lookup.item("foreign"), lookup.subItem(SUB), lookup.item(SKU), lookup.item(SKU)));
+        expect(lookup.asked.equals(Arrays.asList(SKU, COINS, SUB, OTHER)), "wrong product query");
+        lookup.catalog.accept(Code.OK, Arrays.asList(lookup.item("foreign"), lookup.subItem(SUB), lookup.coinsItem(COINS), lookup.item(SKU), lookup.item(SKU)));
         lookup.catalog.accept(Code.FAILED, Collections.emptyList());
         Result products = result("completed");
-        expect(products.products.size() == 2
+        expect(products.products.size() == 3
                 && products.products.get(0).id.equals(SKU) && products.products.get(0).type == ProductType.NON_CONSUMABLE && products.products.get(0).price.equals("$1.69")
-                && products.products.get(1).id.equals(SUB) && products.products.get(1).type == ProductType.AUTO_RENEWABLE && products.products.get(1).price.equals("$4.99"),
+                && products.products.get(1).id.equals(COINS) && products.products.get(1).type == ProductType.CONSUMABLE && products.products.get(1).price.equals("$0.99")
+                && products.products.get(2).id.equals(SUB) && products.products.get(2).type == ProductType.AUTO_RENEWABLE && products.products.get(2).price.equals("$4.99"),
                 "wrong mixed catalog");
         expect(lookup.closes == 1 && lookup.launches == 0, "lookup started checkout or leaked a client");
 
@@ -200,6 +219,64 @@ public final class PlayPurchaseFlowTest {
         result("failed");
     }
 
+    private void consumableAndUpdates() {
+        FakeClient bought = run("purchase", Collections.emptyList(), COINS, "");
+        bought.coinsCheckout();
+        bought.updates.accept(Code.OK, Collections.singletonList(COINS_LISTENER));
+        expect(replies.isEmpty() && bought.ownedQueries == 2, "consumable checkout did not confirm ownership");
+        bought.owned.accept(Code.OK, Collections.singletonList(COINS_BOUGHT));
+        Result purchased = result("completed");
+        expect(purchased.purchase == COINS_BOUGHT && purchased.purchase.type == ProductType.CONSUMABLE
+                && bought.consumes == 0 && bought.acks == 0, "consumable checkout consumed or returned wrong transaction");
+
+        FakeClient autoRenewCoins = run("purchase", Collections.emptyList(), COINS, "");
+        autoRenewCoins.coinsCheckout();
+        autoRenewCoins.updates.accept(Code.OK, Collections.singletonList(new Owned(COINS, null, State.PURCHASED, COINS_ID, COINS_TOKEN, 3, false, true)));
+        result("failed");
+
+        FakeClient alreadyOwned = run("purchase", Collections.emptyList(), COINS, "");
+        alreadyOwned.setup.accept(Code.OK);
+        alreadyOwned.owned.accept(Code.OK, Collections.singletonList(COINS_BOUGHT));
+        expect(alreadyOwned.launches == 0, "unconsumed consumable re-launched checkout");
+        result("failed");
+
+        FakeClient updates = run("updates");
+        updates.setup.accept(Code.OK);
+        updates.owned.accept(Code.OK, Arrays.asList(PENDING, BOUGHT, BOUGHT_ACK, COINS_PENDING, COINS_BOUGHT, SUB_PENDING, SUB_BOUGHT, SUB_CANCELING));
+        Result unfinished = result("completed");
+        expect(unfinished.owned.equals(Arrays.asList(BOUGHT, COINS_BOUGHT, SUB_BOUGHT)),
+                "updates did not return exact unfinished set: " + unfinished.owned);
+        expect(updates.acks == 0 && updates.consumes == 0, "updates mutated Play state");
+
+        FakeClient pendingFinish = run("finish", Collections.emptyList(), "", COINS_ID);
+        pendingFinish.setup.accept(Code.OK);
+        pendingFinish.owned.accept(Code.OK, Collections.singletonList(COINS_PENDING));
+        result("failed");
+        expect(pendingFinish.consumes == 0 && pendingFinish.acks == 0, "pending consumable was consumed");
+
+        FakeClient consume = run("finish", Collections.emptyList(), "", COINS_ID);
+        consume.setup.accept(Code.OK);
+        consume.owned.accept(Code.OK, Arrays.asList(BOUGHT, COINS_BOUGHT));
+        expect(replies.isEmpty() && consume.consumes == 1 && consume.acks == 0 && COINS_TOKEN.equals(consume.consumed),
+                "consumable finish did not consume token");
+        consume.consumeReply.accept(Code.OK);
+        consume.consumeReply.accept(Code.FAILED);
+        result("completed");
+
+        FakeClient retryConsume = run("finish", Collections.emptyList(), "", COINS_ID);
+        retryConsume.setup.accept(Code.OK);
+        retryConsume.owned.accept(Code.OK, Collections.singletonList(BOUGHT));
+        result("completed");
+        expect(retryConsume.consumes == 0 && retryConsume.acks == 0, "already consumed retry called Play again");
+
+        FakeClient raceNotOwned = run("finish", Collections.emptyList(), "", COINS_ID_2);
+        raceNotOwned.setup.accept(Code.OK);
+        raceNotOwned.owned.accept(Code.OK, Collections.singletonList(COINS_BOUGHT_2));
+        expect(raceNotOwned.consumes == 1 && COINS_TOKEN_2.equals(raceNotOwned.consumed), "second consumable did not consume");
+        raceNotOwned.consumeReply.accept(Code.NOT_OWNED);
+        result("completed");
+    }
+
     private void recoveryStatusAndFinish() {
         FakeClient pending = run("purchase");
         pending.setup.accept(Code.OK);
@@ -213,10 +290,10 @@ public final class PlayPurchaseFlowTest {
 
         FakeClient recovery = run("entitlements");
         recovery.setup.accept(Code.OK);
-        recovery.owned.accept(Code.OK, Arrays.asList(PENDING, BOUGHT, BOUGHT, SUB_PENDING, SUB_BOUGHT));
+        recovery.owned.accept(Code.OK, Arrays.asList(PENDING, BOUGHT, BOUGHT, COINS_BOUGHT, SUB_PENDING, SUB_BOUGHT));
         Result entitlements = result("completed");
-        expect(entitlements.owned.equals(Arrays.asList(BOUGHT, SUB_BOUGHT)), "wrong mixed owned purchases");
-        expect(recovery.acks == 0 && recovery.launches == 0, "owned query changed Play state");
+        expect(entitlements.owned.equals(Arrays.asList(BOUGHT, SUB_BOUGHT)), "wrong mixed owned purchases (consumables must be excluded)");
+        expect(recovery.acks == 0 && recovery.consumes == 0 && recovery.launches == 0, "owned query changed Play state");
 
         FakeClient activeRenewing = run("subscriptionStatus", Collections.emptyList(), SUB, "");
         activeRenewing.setup.accept(Code.OK);
@@ -275,7 +352,7 @@ public final class PlayPurchaseFlowTest {
         result("completed");
         FakeClient retry = run("finish");
         retry.setup.accept(Code.OK);
-        retry.owned.accept(Code.OK, Collections.singletonList(new Owned(SKU, ProductType.NON_CONSUMABLE, State.PURCHASED, ID, TOKEN, 1, true, false)));
+        retry.owned.accept(Code.OK, Collections.singletonList(BOUGHT_ACK));
         result("completed");
         expect(retry.acks == 0, "already acknowledged purchase was sent again");
 
@@ -291,6 +368,87 @@ public final class PlayPurchaseFlowTest {
         retrySub.owned.accept(Code.OK, Collections.singletonList(SUB_CANCELING));
         result("completed");
         expect(retrySub.acks == 0, "already acknowledged subscription was acknowledged again");
+    }
+
+    private void reconnectionAndHostStop() {
+        // Bounded reconnect on initial connect disconnect
+        FakeClient first = run("products");
+        first.setup.accept(Code.DISCONNECTED);
+        expect(replies.isEmpty() && first.closes == 1 && expire != null, "disconnect did not schedule reconnect");
+        expire.run();
+        FakeClient second = latest;
+        expect(second != first, "reconnect did not open a fresh client");
+        second.setup.accept(Code.OK);
+        second.catalog.accept(Code.OK, Collections.singletonList(second.item(SKU)));
+        expect(result("completed").products.size() == 1 && second.closes == 1, "reconnected products query failed");
+
+        // Second disconnect exceeds bounded reconnect cap
+        FakeClient cap1 = run("products");
+        cap1.setup.accept(Code.DISCONNECTED);
+        expire.run();
+        FakeClient cap2 = latest;
+        cap2.setup.accept(Code.DISCONNECTED);
+        result("failed");
+        expect(cap1.closes == 1 && cap2.closes == 1, "double disconnect leaked a client");
+
+        // Reconnect during post-checkout ownership confirmation even after activity paused (foreground=false)
+        FakeClient confirm1 = run("purchase");
+        confirm1.checkout();
+        foreground = false;
+        confirm1.updates.accept(Code.OK, Collections.singletonList(BOUGHT));
+        confirm1.owned.accept(Code.DISCONNECTED, Collections.emptyList());
+        expect(replies.isEmpty() && confirm1.closes == 1 && expire != null, "confirm disconnect did not reconnect");
+        expire.run();
+        FakeClient confirm2 = latest;
+        confirm2.setup.accept(Code.OK);
+        confirm2.owned.accept(Code.OK, Collections.singletonList(BOUGHT));
+        expect(result("completed").purchase == BOUGHT, "reconnected ownership confirmation failed");
+        foreground = true;
+
+        // Reconnect during consume finishes idempotently via NOT_OWNED if Play already consumed
+        FakeClient cons1 = run("finish", Collections.emptyList(), "", COINS_ID_2);
+        cons1.setup.accept(Code.OK);
+        cons1.owned.accept(Code.OK, Collections.singletonList(COINS_BOUGHT_2));
+        cons1.consumeReply.accept(Code.DISCONNECTED);
+        expect(replies.isEmpty() && cons1.closes == 1 && expire != null, "consume disconnect did not reconnect");
+        expire.run();
+        FakeClient cons2 = latest;
+        cons2.setup.accept(Code.OK);
+        expect(cons2.consumes == 1 && COINS_TOKEN_2.equals(cons2.consumed), "reconnected consume did not retry token");
+        cons2.consumeReply.accept(Code.NOT_OWNED);
+        result("completed");
+
+        // hostStopped cancels an unlaunched purchase immediately and closes the client
+        FakeClient preLaunch = run("purchase", Collections.emptyList(), SUB, "");
+        preLaunch.setup.accept(Code.OK);
+        foreground = false;
+        flow.hostStopped();
+        expect(preLaunch.closes == 1 && preLaunch.launches == 0, "hostStopped did not close unlaunched purchase");
+        result("cancelled");
+        preLaunch.owned.accept(Code.OK, Collections.emptyList());
+        expect(replies.size() == 1, "cancelled pre-launch purchase settled twice");
+        foreground = true;
+
+        // hostStopped does NOT cancel an already-launched checkout
+        FakeClient launched = run("purchase", Collections.emptyList(), SUB, "");
+        launched.subCheckout();
+        foreground = false;
+        flow.hostStopped();
+        expect(replies.isEmpty() && launched.closes == 0, "hostStopped tore down active Play checkout sheet");
+        launched.updates.accept(Code.OK, Collections.singletonList(SUB_LISTENER));
+        launched.owned.accept(Code.OK, Collections.singletonList(SUB_BOUGHT));
+        expect(result("completed").purchase == SUB_BOUGHT, "launched checkout failed after hostStopped");
+        foreground = true;
+
+        // hostStopped does NOT cancel non-purchase operations
+        FakeClient nonPurchase = run("updates");
+        nonPurchase.setup.accept(Code.OK);
+        foreground = false;
+        flow.hostStopped();
+        expect(replies.isEmpty() && nonPurchase.closes == 0, "hostStopped cancelled non-purchase operation");
+        nonPurchase.owned.accept(Code.OK, Collections.emptyList());
+        result("completed");
+        foreground = true;
     }
 
     private void timeoutsAndClose() {
@@ -338,7 +496,9 @@ public final class PlayPurchaseFlowTest {
         test.providerAndLookup();
         test.checkoutOutcomes();
         test.subscriptionCheckout();
+        test.consumableAndUpdates();
         test.recoveryStatusAndFinish();
+        test.reconnectionAndHostStop();
         test.timeoutsAndClose();
         signatures();
     }
