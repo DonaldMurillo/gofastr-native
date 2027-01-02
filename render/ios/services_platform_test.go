@@ -3183,6 +3183,18 @@ enum NFCChecks {
             precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .absoluteURI, type: Data(("https://example.com/" + control).utf8), identifier: Data(), payload: Data())], maxRecords: 1, maxRecordBytes: 128)) == nil)
         }
 
+        let readMIME: (String) -> [MobileNFCRecord]? = { type in
+            try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .media, type: Data(type.utf8), identifier: Data(), payload: Data())], maxRecords: 1, maxRecordBytes: 128)
+        }
+        for foreign in ["text/plain ; charset=utf-8", " text/plain", "application/x%y", "a'b*\u{60}{|}~/c", "text/plain; name=\"caf\u{e9}\"", "text/plain\u{a0};\u{2003}a=1"] {
+            precondition(readMIME(foreign) == [MobileNFCRecord(kind: "mime", mimeType: foreign)], "a tag may carry MIME \(foreign)")
+            precondition((try? MobileNFCCodec.encodeWriteMessage([MobileNFCRecord(kind: "mime", mimeType: foreign)])) == nil, "the app must not write MIME \(foreign)")
+        }
+        for malformed in ["text", "text/", "/plain", "text/plain/x", "text /plain", "text/pl\u{e9}", "text/plain; a", "text/plain; a=\u{e9}", "text/plain; a=1 b=2", "text/plain; a=1; A=2", "text/plain; a=\"\u{e9}\"; a=\"e\u{301}\"", "text/plain\u{7}", "text/plain;\ta=1"] {
+            precondition(readMIME(malformed) == nil, "malformed MIME \(malformed)")
+        }
+        precondition((try? MobileNFCCodec.encodeWriteMessage([MobileNFCRecord(kind: "uri", uri: "https://example.com/ \u{301}")])) == nil)
+
         precondition(MobileNFCOpaqueTagID.derive(from: Data()) == nil)
         let id1 = MobileNFCOpaqueTagID.derive(from: Data([0x04, 0xA1, 0xB2, 0xC3]))!
         let id2 = MobileNFCOpaqueTagID.derive(from: Data([0x04, 0xA1, 0xB2, 0xC3]))!
