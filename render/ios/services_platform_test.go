@@ -16,6 +16,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/authentication"
+	"github.com/DonaldMurillo/gofastr-native/device/brightness"
 	"github.com/DonaldMurillo/gofastr-native/device/browser"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/contacts"
@@ -2538,6 +2539,182 @@ enum StatusBarChecks {
         var oldGo = MobileHelloNegotiation(capabilities: ["status-bar/v1": "available"], operations: ["status-bar/v1": ["light-icons", "dark-icons", "reset"]])
         precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "status-bar/v1""#))
         precondition(oldGo.capabilities["status-bar/v1"] == nil && oldGo.operations["status-bar/v1"] == nil)
+    }
+}
+`
+
+func TestWindowBrightnessWiring(t *testing.T) {
+	assertNativeOnlyDispatch(t, "window-brightness/v1", "if let brightness = request.brightness")
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"window-brightness/v1": windowBrightnessOperations.isEmpty ? "unavailable" : "available"`,
+			"|| request.brightness != nil",
+			"MobileWindowBrightnessEnvironment.advertisedOperations",
+			"private func releasePresentingScreenOverrides()",
+		},
+		"GofastrNative.swift": {
+			`operations["window-brightness/v1"] = ["set", "reset"]`,
+			"UIScreen.brightnessDidChangeNotification",
+			"host.releaseAllBrightness(in: window)",
+			"host.releaseBrightness(owner: keepAwakeOwner, in: viewIfLoaded?.window)",
+			"host.brightness.isOwned(by: keepAwakeOwner)",
+			"host.recheckBrightnessFullScreen(in: window)",
+			"var brightnessController: MobileWindowBrightnessController { host.brightness }",
+		},
+		"GofastrWindowBrightness.swift": {
+			"window?.windowScene?.screen",
+			"externalBrightnessChanged",
+			"isFullScreenScene",
+			"recheckFullScreenEligibility",
+			".windowApplication",
+		},
+		"GofastrComponents.swift": {`"window-brightness/v1"`},
+	}, "%s is missing window-brightness wiring")
+}
+
+func TestWindowBrightnessSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	setReq := nativeui.ServiceRequest{ID: "brightness", Brightness: &brightness.Request{Operation: brightness.Set, Percent: new(40)}}
+	resetReq := nativeui.ServiceRequest{ID: "brightness", Brightness: &brightness.Request{Operation: brightness.Reset}}
+	runFoundationChecks(t, "brightness-checks", "", windowBrightnessSwiftChecks, "window-brightness checks do not compile", "window-brightness contract regression", nil,
+		writeJSON(t, dir, "set.json", setReq), writeJSON(t, dir, "reset.json", resetReq))
+}
+
+const windowBrightnessSwiftChecks = `
+@main
+enum WindowBrightnessChecks {
+    static func main() throws {
+        let setReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let resetReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        try setReq.validate()
+        try resetReq.validate()
+
+        for bad in [
+            #"{"id":"brightness","brightness":{"operation":"set"}}"#,
+            #"{"id":"brightness","brightness":{"operation":"set","percent":-1}}"#,
+            #"{"id":"brightness","brightness":{"operation":"set","percent":101}}"#,
+            #"{"id":"brightness","brightness":{"operation":"reset","percent":40}}"#,
+            #"{"id":"brightness","brightness":{"operation":"auto"}}"#,
+            #"{"id":"brightness","commit":true,"brightness":{"operation":"set","percent":40}}"#
+        ] {
+            precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: Data(bad.utf8)).validate()) == nil, "expected rejection for \(bad)")
+        }
+
+        precondition(MobileWindowBrightnessController.advertisedOperations(supportsDisplayBrightness: true) == ["set", "reset"])
+        precondition(MobileWindowBrightnessController.advertisedOperations(supportsDisplayBrightness: false).isEmpty)
+
+        let controller = MobileWindowBrightnessController()
+        var hardwareBrightness = 0.72
+        var writes: [Double] = []
+        let read: () -> Double = { hardwareBrightness }
+        let write: (Double) -> Void = { value in
+            // Simulate minor OS display quantization within comparisonTolerance.
+            let quantized = (value * 1000.0).rounded() / 1000.0
+            hardwareBrightness = quantized
+            writes.append(quantized)
+        }
+
+        let cancelled = controller.perform(setReq.brightness!, owner: "s1", canApply: false, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        precondition(cancelled.status == "cancelled" && writes.isEmpty && !controller.hasActiveOverride)
+
+        let catalyst = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: false, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        precondition(catalyst.status == "unsupported" && writes.isEmpty)
+
+        let noScreen = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, hasScreen: false, readBrightness: read, writeBrightness: write)
+        precondition(noScreen.status == "unsupported" && writes.isEmpty)
+
+        let splitView = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: false, readBrightness: read, writeBrightness: write)
+        precondition(splitView.status == "unsupported" && writes.isEmpty)
+
+        // Set and repeated set preserve the original user baseline (0.72).
+        let okSet1 = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        precondition(okSet1.status == "completed" && controller.isOwned(by: "s1") && hardwareBrightness == 0.4 && writes == [0.4])
+
+        // Re-entrant brightness notification from our own write must not drop ownership.
+        controller.externalBrightnessChanged(current: 0.401)
+        precondition(controller.isOwned(by: "s1"))
+
+        // Async commit lag: read returns previous value immediately, then notification delivers target -> keeps ownership and restores baseline.
+        let laggedController = MobileWindowBrightnessController()
+        var laggedHardware = 0.70
+        let laggedOK = laggedController.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: { laggedHardware }, writeBrightness: { _ in })
+        precondition(laggedOK.status == "completed" && laggedController.isOwned(by: "s1"))
+        laggedHardware = 0.40
+        laggedController.externalBrightnessChanged(current: 0.40)
+        precondition(laggedController.isOwned(by: "s1"))
+        laggedController.release(owner: "s1", readBrightness: { laggedHardware }, writeBrightness: { laggedHardware = $0 })
+        precondition(!laggedController.hasActiveOverride && laggedHardware == 0.70)
+
+        let set80 = MobileWindowBrightnessRequest(operation: "set", percent: 80)
+        let okSet2 = controller.perform(set80, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        precondition(okSet2.status == "completed" && controller.isOwned(by: "s1") && hardwareBrightness == 0.8 && writes == [0.4, 0.8])
+
+        // Non-owner release does nothing; owner release restores the original 0.72 baseline.
+        controller.release(owner: "other", readBrightness: read, writeBrightness: write)
+        precondition(controller.isOwned(by: "s1") && hardwareBrightness == 0.8)
+        controller.release(owner: "s1", readBrightness: read, writeBrightness: write)
+        precondition(!controller.hasActiveOverride && hardwareBrightness == 0.72 && writes == [0.4, 0.8, 0.72])
+
+        // Resizing out of fullscreen restores unmodified baseline; staying fullscreen keeps override; user edits before resize are preserved.
+        writes.removeAll()
+        hardwareBrightness = 0.68
+        _ = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        controller.recheckFullScreenEligibility(isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        precondition(controller.hasActiveOverride && hardwareBrightness == 0.4 && writes == [0.4])
+        controller.recheckFullScreenEligibility(isFullScreenScene: false, readBrightness: read, writeBrightness: write)
+        precondition(!controller.hasActiveOverride && hardwareBrightness == 0.68 && writes == [0.4, 0.68])
+
+        writes.removeAll()
+        _ = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        hardwareBrightness = 0.85
+        controller.recheckFullScreenEligibility(isFullScreenScene: false, readBrightness: read, writeBrightness: write)
+        precondition(!controller.hasActiveOverride && hardwareBrightness == 0.85 && writes == [0.4])
+
+        // User changes brightness via Control Center -> notification yields ownership; reset/release must NOT overwrite user preference.
+        writes.removeAll()
+        _ = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        precondition(hardwareBrightness == 0.4 && controller.hasActiveOverride)
+        hardwareBrightness = 0.91
+        controller.externalBrightnessChanged(current: 0.91)
+        precondition(!controller.hasActiveOverride)
+        let resetAfterUser = controller.perform(resetReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        precondition(resetAfterUser.status == "completed" && hardwareBrightness == 0.91 && writes == [0.4])
+        controller.release(owner: "s1", readBrightness: read, writeBrightness: write)
+        precondition(hardwareBrightness == 0.91 && writes == [0.4])
+
+        // Cumulative sub-tolerance external steps must still yield ownership against the fixed override reference.
+        writes.removeAll()
+        hardwareBrightness = 0.72
+        _ = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        for step in 1...100 {
+            hardwareBrightness = 0.4 + Double(step) * 0.004
+            controller.externalBrightnessChanged(current: hardwareBrightness)
+        }
+        precondition(!controller.hasActiveOverride && abs(hardwareBrightness - 0.8) < 0.0001)
+        controller.release(owner: "s1", readBrightness: read, writeBrightness: write)
+        precondition(abs(hardwareBrightness - 0.8) < 0.0001 && writes == [0.4])
+
+        // Even if OS skipped the notification, drift beyond tolerance on releaseAll must not overwrite user brightness.
+        writes.removeAll()
+        _ = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        hardwareBrightness = 0.25
+        controller.releaseAll(readBrightness: read, writeBrightness: write)
+        precondition(!controller.hasActiveOverride && hardwareBrightness == 0.25 && writes == [0.4])
+
+        // Normal reset restores baseline when user did not modify brightness.
+        writes.removeAll()
+        hardwareBrightness = 0.65
+        _ = controller.perform(setReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        let okReset = controller.perform(resetReq.brightness!, owner: "s1", canApply: true, supportsDisplayBrightness: true, isFullScreenScene: true, readBrightness: read, writeBrightness: write)
+        precondition(okReset.status == "completed" && !controller.hasActiveOverride && hardwareBrightness == 0.65 && writes == [0.4, 0.65])
+
+        var legacy = MobileHelloNegotiation(capabilities: ["window-brightness/v1": "available"], operations: ["window-brightness/v1": ["set", "reset"]])
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["window-brightness/v1"] == nil && legacy.operations.isEmpty)
+        var oldGo = MobileHelloNegotiation(capabilities: ["window-brightness/v1": "available"], operations: ["window-brightness/v1": ["set", "reset"]])
+        precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "window-brightness/v1""#))
+        precondition(oldGo.capabilities["window-brightness/v1"] == nil && oldGo.operations["window-brightness/v1"] == nil)
     }
 }
 `

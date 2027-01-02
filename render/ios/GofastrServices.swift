@@ -89,6 +89,7 @@ struct MobileServiceRequest: Codable {
     var keepAwake: MobileKeepAwakeRequest? = nil
     var orientation: MobileScreenOrientationRequest? = nil
     var statusBar: MobileStatusBarRequest? = nil
+    var brightness: MobileWindowBrightnessRequest? = nil
     var handoff: MobileSystemHandoffRequest? = nil
     let clipboard: MobileClipboardRequest?
     let audio: MobileAudioRequest?
@@ -118,7 +119,7 @@ struct MobileServiceRequest: Codable {
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, appSettings != nil, keepAwake != nil, orientation != nil, statusBar != nil, handoff != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, quickActions != nil, spotlight != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, appSettings != nil, keepAwake != nil, orientation != nil, statusBar != nil, brightness != nil, handoff != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, quickActions != nil, spotlight != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
@@ -139,6 +140,10 @@ struct MobileServiceRequest: Codable {
         if let statusBar {
             guard commit != true else { throw MobileServiceFailure.invalid }
             try statusBar.validate()
+        }
+        if let brightness {
+            guard commit != true else { throw MobileServiceFailure.invalid }
+            try brightness.validate()
         }
         if let handoff {
             guard commit != true else { throw MobileServiceFailure.invalid }

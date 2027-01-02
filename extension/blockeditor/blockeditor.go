@@ -165,6 +165,11 @@ type Document struct {
 	// HideSaveButton hides the editor's inline Save button when a surrounding
 	// screen action owns submission and flushes the editor before running.
 	HideSaveButton bool `json:"hideSaveButton,omitempty"`
+	// ChromeOnFocus keeps secondary editing chrome (such as Add block, inline
+	// custom action chips, and table row/column action bars) hidden until the
+	// user focuses the document or table, so editable documents read cleanly at
+	// rest.
+	ChromeOnFocus bool `json:"chromeOnFocus,omitempty"`
 	// Draft is unsaved text a new editor opens with, such as the text of a
 	// Leaving save that failed. Revision must be the one the draft started
 	// from, so saving it cannot overwrite newer text.

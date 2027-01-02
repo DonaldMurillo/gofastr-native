@@ -202,10 +202,15 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 func brightnessRoute() nativeui.Route {
 	return nativeui.Route{
 		Path: "/device/brightness",
-		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+			contract, _ := nativeui.RendererContract(ctx)
+			text := "Set this window to 40% brightness. Reset restores the previous brightness. Leaving this screen also resets it."
+			if contract.Renderer == "uikit" {
+				text = "Set the active display to 40% brightness while this screen stays active (iOS adjusts the entire display). Reset, leaving this screen, or switching apps restores your previous brightness unless you change it manually."
+			}
 			return nativeui.Screen{
 				Title:    "Window brightness",
-				Text:     "Set this window to 40% brightness. Reset restores the previous brightness. Leaving this screen also resets it.",
+				Text:     text,
 				Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityWindowBrightness}},
 				Actions: []nativeui.Action{
 					{ID: "reset-brightness", Label: "Reset", Leading: true},

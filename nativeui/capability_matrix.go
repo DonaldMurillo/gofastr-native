@@ -109,7 +109,7 @@ var capabilityMatrix = map[Capability]CapabilitySpec{
 	CapabilityViewport:               {Capability: CapabilityViewport, Renderers: viewRenderers, Verification: VerifyRealDevice, RealDeviceReason: "safe-area insets, dynamic browser/OS chrome, and virtual keyboard occlusion require a physical phone viewport"},
 	CapabilityWidgetActions:          {Capability: CapabilityWidgetActions, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "home-screen launcher widget taps and process wakeups require a physical device"},
 	CapabilityWidgets:                {Capability: CapabilityWidgets, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "WidgetKit and AppWidgetProvider launcher rendering and timeline reloads require a physical device"},
-	CapabilityWindowBrightness:       {Capability: CapabilityWindowBrightness, Renderers: []string{"android"}, Verification: VerifyRealDevice, RealDeviceReason: "display backlight brightness overrides have no observable effect in emulators"},
+	CapabilityWindowBrightness:       {Capability: CapabilityWindowBrightness, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "display backlight brightness overrides have no observable effect in emulators or simulators"},
 }
 
 // CapabilityMatrix returns the renderer parity and hardware verification

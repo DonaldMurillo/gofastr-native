@@ -177,7 +177,11 @@ func TestWindowBrightnessAdmission(t *testing.T) {
 	}{
 		{"set", "android", brightness.Request{Operation: brightness.Set, Percent: new(0)}, SupportAvailable, []string{"set", "reset"}, EffectCompleted},
 		{"reset", "android", brightness.Request{Operation: brightness.Reset}, SupportAvailable, []string{"set", "reset"}, EffectCancelled},
-		{"other renderer", "uikit", brightness.Request{Operation: brightness.Reset}, SupportAvailable, []string{"reset"}, ""},
+		{"uikit set", "uikit", brightness.Request{Operation: brightness.Set, Percent: new(40)}, SupportAvailable, []string{"set", "reset"}, EffectCompleted},
+		{"uikit reset", "uikit", brightness.Request{Operation: brightness.Reset}, SupportAvailable, []string{"set", "reset"}, EffectCancelled},
+		{"uikit fallback", "uikit", brightness.Request{Operation: brightness.Reset}, SupportFallback, []string{"reset"}, ""},
+		{"uikit missing operation", "uikit", brightness.Request{Operation: brightness.Reset}, SupportAvailable, nil, ""},
+		{"other renderer", "webview", brightness.Request{Operation: brightness.Reset}, SupportAvailable, []string{"reset"}, ""},
 		{"fallback", "android", brightness.Request{Operation: brightness.Reset}, SupportFallback, []string{"reset"}, ""},
 		{"unknown operation support", "android", brightness.Request{Operation: brightness.Reset}, SupportAvailable, nil, ""},
 		{"set only", "android", brightness.Request{Operation: brightness.Reset}, SupportAvailable, []string{"set"}, ""},
