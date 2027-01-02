@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- UIKit supports [foreground Bluetooth LE discovery](../../render/ios/docs/services.md#bluetooth-le)
+  through `bluetooth-le/v1` (`scan`) using CoreBluetooth (`CBCentralManager`),
+  gated on a nonempty `NSBluetoothAlwaysUsageDescription` in `Info.plist`
+  (`--bluetooth-le --bluetooth-usage "..."` on iOS builds) so capability
+  discovery never instantiates `CBCentralManager`, never prompts, and never
+  crashes when the key is absent. Scans enforce requested 128-bit `serviceUUIDs`
+  filtering (expanding 16-bit and 32-bit CoreBluetooth `CBUUID` values),
+  `durationMillis` and `maxResults` bounds, RSSI range checks, peripheral
+  deduplication with process-scoped opaque HMAC `ble-...` device IDs derived
+  from `peripheral.identifier`, permission-prompt preservation across transient
+  scene inactivity, and immediate `stopScan()` teardown on timeout,
+  cancellation, screen disappearance, backgrounding, termination, or renderer
+  stop. The iOS WebView bridge remains isolated. Go tests, CLI flag/plist
+  checks, and macOS Swift contract/compile checks cover the implementation;
+  physical-device BLE radio and permission verification is NOT RUN
+  (`real-device-required`).
+- UIKit supports [NFC NDEF tag reading and writing](../../render/ios/docs/services.md#nfc-ndef-tag-reading-and-writing)
+  through `nfc/v1` (`read-ndef`, `write-ndef`) via opt-in `--ios-nfc` and
+  `--ios-nfc-usage` (`GofastrNFC`, `NFCReaderUsageDescription`, weak-linked
+  `CoreNFC`, and `com.apple.developer.nfc.readersession.formats` = `["TAG"]`
+  requiring an explicit App ID on `ios-device` builds). `GofastrNFC.swift` gates
+  `CoreNFC` under `#if canImport(CoreNFC) && os(iOS) && !targetEnvironment(macCatalyst)`
+  and `NFCNDEFReaderSession.readingAvailable`, returning `unsupported` on Mac
+  Catalyst, Simulator, iPad, iPhones without NFC hardware, iOS WKWebView hosts,
+  or builds missing the opt-in or entitlement; releases active screen overrides
+  before presenting CoreNFC's system scan sheet; matches `device/nfc` bounds and
+  NDEF record codecs (omitting `tagId` because `NFCNDEFTag` exposes no hardware
+  UID, reporting unformatted tags as `unsupported` with `formatted: false`, and
+  never calling `writeLock`); and enforces single settlement across timeout,
+  cancellation, invalidation, backgrounding, screen departure, or stop. Go
+  tests, CLI entitlement/provisioning checks, and macOS Swift contract/compile
+  checks cover the implementation; physical iPhone NFC tag hardware verification
+  is NOT RUN (`real-device-required`).
 - UIKit supports [foreground video playback](../../render/ios/docs/services.md#foreground-video-playback)
   through `video/v1` (`play-local`, `play-stream`, `seek`) using
   `AVKit.AVPlayerViewController` and `AVFoundation.AVPlayer` mounted on

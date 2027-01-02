@@ -16,6 +16,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/authentication"
+	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
 	"github.com/DonaldMurillo/gofastr-native/device/brightness"
 	"github.com/DonaldMurillo/gofastr-native/device/browser"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
@@ -27,6 +28,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
+	"github.com/DonaldMurillo/gofastr-native/device/nfc"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/passkeys"
@@ -2716,6 +2718,573 @@ enum WindowBrightnessChecks {
         var oldGo = MobileHelloNegotiation(capabilities: ["window-brightness/v1": "available"], operations: ["window-brightness/v1": ["set", "reset"]])
         precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "window-brightness/v1""#))
         precondition(oldGo.capabilities["window-brightness/v1"] == nil && oldGo.operations["window-brightness/v1"] == nil)
+    }
+}
+`
+
+func TestBluetoothLEWiring(t *testing.T) {
+	assertNativeOnlyDispatch(t, "bluetooth-le/v1", "if let bluetoothLE = request.bluetoothLE")
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"bluetooth-le/v1": bluetoothLEOperations.isEmpty ? "unavailable" : "available"`,
+			"|| request.bluetoothLE != nil",
+			"MobileBluetoothLEEnvironment.advertisedOperations",
+			"func suspendBluetoothLE(preservePermissionPrompt: Bool)",
+		},
+		"GofastrNative.swift": {
+			`operations["bluetooth-le/v1"] = ["scan"]`,
+			"let bluetoothLE = MobileBluetoothLEController()",
+			"host.foreground.suspendBluetoothLE(preservePermissionPrompt:",
+			"host.bluetoothLE.suspend(preservePermissionPrompt:",
+			"host.bluetoothLE.resume()",
+			"host.bluetoothLE.dispose()",
+			"host.bluetoothLE.ownerLost(",
+			"UIScene.didActivateNotification",
+			"if service.bluetoothLE != nil { return result.bluetoothLE != nil }",
+			"var bluetoothLEController: MobileBluetoothLEController { host.bluetoothLE }",
+		},
+		"GofastrForeground.swift": {
+			"func suspendBluetoothLE(preservePermissionPrompt: Bool)",
+			"func cancelBluetoothLE(for source: UIViewController)",
+		},
+		"GofastrBluetoothLE.swift": {
+			"NSBluetoothAlwaysUsageDescription",
+			"CBCentralManager",
+			"CBCentralManagerOptionShowPowerAlertKey",
+			"scanForPeripherals(",
+			"withServices: services",
+			"stopScan()",
+			"forMode: .common",
+		},
+		"GofastrComponents.swift": {`"bluetooth-le/v1"`},
+	}, "%s is missing bluetooth-le wiring")
+}
+
+func TestBluetoothLESwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	const heartRate = "0000180d-0000-1000-8000-00805f9b34fb"
+	const battery = "0000180f-0000-1000-8000-00805f9b34fb"
+	scanReq := nativeui.ServiceRequest{ID: "ble", BluetoothLE: &bluetoothle.Request{
+		Operation:      bluetoothle.Scan,
+		ServiceUUIDs:   []string{heartRate, battery},
+		DurationMillis: 2500,
+		MaxResults:     2,
+	}}
+	runFoundationChecks(t, "bluetoothle-checks", "", bluetoothLESwiftChecks, "bluetooth-le checks do not compile", "bluetooth-le contract regression", nil,
+		writeJSON(t, dir, "scan.json", scanReq))
+}
+
+const bluetoothLESwiftChecks = `
+final class FakeBLETimer: MobileBluetoothTimer {
+    let interval: TimeInterval
+    private var fireBlock: (() -> Void)?
+    private(set) var invalidated = false
+    init(interval: TimeInterval, fire: @escaping () -> Void) { self.interval = interval; self.fireBlock = fire }
+    func invalidate() { invalidated = true; fireBlock = nil }
+    func fire() { guard !invalidated, let block = fireBlock else { return }; fireBlock = nil; block() }
+}
+
+final class FakeBLECentral: MobileBluetoothCentralProvider {
+    var state: MobileBluetoothCentralState
+    var authorization: MobileBluetoothAuthorization
+    var onStateChange: ((MobileBluetoothCentralState) -> Void)?
+    var onDiscover: ((MobileBluetoothAdvertisement) -> Void)?
+    var startCalls: [[String]] = []
+    var stopCount = 0
+    var disposed = false
+    init(state: MobileBluetoothCentralState = .poweredOn, authorization: MobileBluetoothAuthorization = .allowedAlways) {
+        self.state = state; self.authorization = authorization
+    }
+    func startScan(serviceUUIDs: [String]) { startCalls.append(serviceUUIDs) }
+    func stopScan() { stopCount += 1 }
+    func dispose() { disposed = true; onStateChange = nil; onDiscover = nil }
+    func emitState(_ next: MobileBluetoothCentralState) { state = next; onStateChange?(next) }
+    func emitDiscover(_ ad: MobileBluetoothAdvertisement) { onDiscover?(ad) }
+}
+
+@main
+enum BluetoothLEChecks {
+    static func main() throws {
+        let heartRate = "0000180d-0000-1000-8000-00805f9b34fb"
+        let battery = "0000180f-0000-1000-8000-00805f9b34fb"
+        let scanReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        try scanReq.validate()
+        precondition(scanReq.bluetoothLE?.operation == "scan")
+        precondition(scanReq.bluetoothLE?.serviceUUIDs == [heartRate, battery])
+
+        let commitJSON = Data(#"{"id":"ble","commit":true,"bluetoothLE":{"operation":"scan","serviceUUIDs":["0000180d-0000-1000-8000-00805f9b34fb"],"durationMillis":1000,"maxResults":1}}"#.utf8)
+        let commitReq = try JSONDecoder().decode(MobileServiceRequest.self, from: commitJSON)
+        precondition((try? commitReq.validate()) == nil)
+
+        var badUUID = MobileBluetoothLERequest(operation: "scan", serviceUUIDs: ["180D"], durationMillis: 1000, maxResults: 1)
+        precondition((try? badUUID.validate()) == nil)
+        badUUID.serviceUUIDs = [heartRate, heartRate]
+        precondition((try? badUUID.validate()) == nil)
+        precondition((try? MobileBluetoothLERequest(operation: "connect", deviceID: "ble-0123456789abcdef0123456789abcdef").validate()) == nil)
+
+        precondition(MobileBluetoothLEUUID.canonical128Bit("180D") == heartRate)
+        precondition(MobileBluetoothLEUUID.canonical128Bit("0000180F") == battery)
+        precondition(MobileBluetoothLEUUID.canonical128Bit(heartRate.uppercased()) == heartRate)
+        precondition(MobileBluetoothLEUUID.canonical128Bit("not-a-uuid") == nil)
+
+        precondition(!MobileBluetoothLEEnvironment.hasUsageDescription(nil))
+        precondition(!MobileBluetoothLEEnvironment.hasUsageDescription("   "))
+        precondition(MobileBluetoothLEEnvironment.hasUsageDescription("Find nearby sensors."))
+        precondition(MobileBluetoothLEEnvironment.advertisedOperations(enabled: true) == ["scan"])
+        precondition(MobileBluetoothLEEnvironment.advertisedOperations(enabled: false).isEmpty)
+
+        var providerCreations = 0
+        let missingDesc = MobileBluetoothLEController(
+            hasUsageDescription: { false },
+            authorizationCheck: { .allowedAlways },
+            providerFactory: { providerCreations += 1; return FakeBLECentral() }
+        )
+        var outcome: MobileServiceResult?
+        missingDesc.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(outcome?.status == "unsupported" && providerCreations == 0)
+
+        let deniedCtrl = MobileBluetoothLEController(
+            hasUsageDescription: { true },
+            authorizationCheck: { .denied },
+            providerFactory: { providerCreations += 1; return FakeBLECentral() }
+        )
+        outcome = nil
+        deniedCtrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(outcome?.status == "denied" && providerCreations == 0)
+
+        var timers: [FakeBLETimer] = []
+        let schedule: MobileBluetoothTimerScheduler = { interval, fire in
+            let t = FakeBLETimer(interval: interval, fire: fire)
+            timers.append(t)
+            return t
+        }
+        var auth: MobileBluetoothAuthorization = .notDetermined
+        var foreground = true
+        let central = FakeBLECentral(state: .unknown, authorization: .notDetermined)
+        let ctrl = MobileBluetoothLEController(
+            hasUsageDescription: { true },
+            authorizationCheck: { auth },
+            providerFactory: { providerCreations += 1; return central },
+            scheduleTimer: schedule
+        )
+
+        outcome = nil
+        let token = ctrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { foreground }) { outcome = $0 }
+        precondition(token != nil && providerCreations == 1 && central.startCalls.isEmpty)
+        foreground = false
+        ctrl.suspend(preservePermissionPrompt: true)
+        precondition(outcome == nil && ctrl.hasActiveOperation)
+        auth = .allowedAlways
+        central.authorization = .allowedAlways
+        central.emitState(.poweredOn)
+        precondition(central.startCalls.isEmpty)
+        foreground = true
+        ctrl.resume()
+        precondition(central.startCalls == [[heartRate, battery]] && ctrl.isScanning)
+
+        let p1 = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+        let p2 = UUID(uuidString: "66666666-7777-8888-9999-aaaaaaaaaaaa")!
+        central.emitDiscover(MobileBluetoothAdvertisement(peripheralID: p1, serviceUUIDs: ["180D"], rssi: 127))
+        central.emitDiscover(MobileBluetoothAdvertisement(peripheralID: p1, serviceUUIDs: ["9999"], rssi: -55))
+        central.emitDiscover(MobileBluetoothAdvertisement(peripheralID: p1, serviceUUIDs: ["180D"], rssi: -62))
+        central.emitDiscover(MobileBluetoothAdvertisement(peripheralID: p1, serviceUUIDs: ["180F"], rssi: -58))
+        precondition(outcome == nil && ctrl.isScanning)
+        central.emitDiscover(MobileBluetoothAdvertisement(peripheralID: p2, serviceUUIDs: [battery.uppercased()], rssi: -70))
+        precondition(outcome?.status == "completed" && !ctrl.isScanning && central.stopCount == 1)
+        let devices = outcome?.bluetoothLE?.devices ?? []
+        precondition(devices.count == 2)
+        precondition(MobileBluetoothLEUUID.isValidDeviceID(devices[0].id) && devices[0].id != p1.uuidString)
+        precondition(devices[0].id == ctrl.opaqueDeviceID(for: p1))
+        precondition(devices[0].serviceUUIDs == [heartRate, battery] && devices[0].rssi == -58)
+        precondition(devices[1].id == ctrl.opaqueDeviceID(for: p2) && devices[1].serviceUUIDs == [battery] && devices[1].rssi == -70)
+        precondition(timers.last?.invalidated == true)
+
+        outcome = nil
+        _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(ctrl.isScanning)
+        timers.last?.fire()
+        precondition(outcome?.status == "completed" && outcome?.bluetoothLE?.devices?.isEmpty == true && central.stopCount == 2)
+
+        foreground = true
+        outcome = nil
+        _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { foreground }) { outcome = $0 }
+        precondition(ctrl.isScanning)
+        foreground = false
+        timers.last?.fire()
+        precondition(outcome?.status == "cancelled" && !ctrl.isScanning && central.stopCount == 3)
+        foreground = true
+
+        outcome = nil
+        let cancelToken = ctrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(ctrl.cancel(token: cancelToken) && outcome?.status == "cancelled" && central.stopCount == 4)
+
+        outcome = nil
+        _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { true }) { outcome = $0 }
+        ctrl.suspend(preservePermissionPrompt: false)
+        precondition(outcome?.status == "cancelled" && central.stopCount == 5)
+
+        outcome = nil
+        _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
+        ctrl.ownerLost("other")
+        precondition(outcome == nil && ctrl.isScanning)
+        ctrl.ownerLost("s2")
+        precondition(outcome?.status == "cancelled" && central.stopCount == 6)
+
+        outcome = nil
+        _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
+        central.emitState(.poweredOff)
+        precondition(outcome?.status == "failed" && central.stopCount == 7)
+
+        outcome = nil
+        ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(outcome?.status == "failed")
+
+        central.emitState(.unsupported)
+        outcome = nil
+        ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(outcome?.status == "unsupported")
+
+        central.emitState(.poweredOn)
+        outcome = nil
+        _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
+        ctrl.dispose()
+        precondition(outcome?.status == "cancelled" && central.disposed && central.stopCount == 8 && ctrl.knownDeviceCount == 0)
+
+        var legacy = MobileHelloNegotiation(capabilities: ["bluetooth-le/v1": "available"], operations: ["bluetooth-le/v1": ["scan"]])
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["bluetooth-le/v1"] == nil && legacy.operations.isEmpty)
+        var oldGo = MobileHelloNegotiation(capabilities: ["bluetooth-le/v1": "available"], operations: ["bluetooth-le/v1": ["scan"]])
+        precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "bluetooth-le/v1""#))
+        precondition(oldGo.capabilities["bluetooth-le/v1"] == nil && oldGo.operations["bluetooth-le/v1"] == nil)
+    }
+}
+`
+
+func TestNFCWiring(t *testing.T) {
+	assertNativeOnlyDispatch(t, "nfc/v1", "if let nfc = request.nfc")
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"nfc/v1": nfcOperations.isEmpty ? "unavailable" : "available"`,
+			"|| request.nfc != nil",
+			"MobileNFCEnvironment.advertisedOperations",
+			"if let nfcController { nfcController.cancel(); return }",
+			"private func performNFC(_ request: MobileNFCRequest, token: UUID)",
+			"self?.releasePresentingScreenOverrides()",
+		},
+		"GofastrNative.swift": {
+			`operations["nfc/v1"] = ["read-ndef", "write-ndef"]`,
+			"if service.nfc != nil { return result.nfc != nil }",
+			"if !preservePermissionPrompts { host.foreground.suspendNFC() }",
+			"self.host.foreground.suspendNFC()",
+			"host.foreground.cancelNFC(for: self)",
+		},
+		"GofastrForeground.swift": {
+			"func suspendNFC()",
+			"func cancelNFC(for source: UIViewController)",
+		},
+		"GofastrServices.swift": {
+			"var nfc: MobileNFCRequest? = nil",
+			"var nfc: MobileNFCResult? = nil",
+			`if let nfc { value["nfc"] = nfc.wire }`,
+		},
+		"GofastrComponents.swift": {
+			`"nfc/v1"`,
+			`removeOperations(["write-ndef"], for: "nfc/v1")`,
+		},
+		"GofastrNFC.swift": {
+			"#if canImport(CoreNFC) && os(iOS) && !targetEnvironment(macCatalyst)",
+			"import CoreNFC",
+			"NFCNDEFReaderSession.readingAvailable",
+			"NFCNDEFReaderSession(delegate: self, queue: nil, invalidateAfterFirstRead: false)",
+			"ndefReaderSessionErrorZeroLengthMessage",
+			"com.apple.developer.nfc.readersession.formats",
+			`static let requiredFormat = "TAG"`,
+			"NFCReaderUsageDescription",
+			"GofastrNFC",
+		},
+	}, "%s is missing nfc/v1 wiring")
+	forbidTokens(t, readSource(t, Sources, "GofastrNFC.swift"), "GofastrNFC.swift must never lock tags", ".writeLock(")
+}
+
+func TestNFCSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	readReq := nativeui.ServiceRequest{
+		ID: "nfc-read",
+		NFC: &nfc.Request{
+			Operation:      nfc.ReadNDEF,
+			TimeoutMillis:  5000,
+			MaxRecords:     8,
+			MaxRecordBytes: 512,
+		},
+	}
+	writeReq := nativeui.ServiceRequest{
+		ID: "nfc-write",
+		NFC: &nfc.Request{
+			Operation:     nfc.WriteNDEF,
+			TimeoutMillis: 8000,
+			Records: []nfc.Record{
+				{Kind: nfc.RecordText, Language: "en-US", Text: "Badge 42"},
+				{Kind: nfc.RecordURI, URI: "https://www.example.com/badges/42"},
+				{Kind: nfc.RecordMIME, MIMEType: "application/json; charset=utf-8", Payload: []byte(`{"id":42}`)},
+				{Kind: nfc.RecordExternal, External: "example.com:badge", Payload: []byte{0x01, 0x02, 0x03}},
+			},
+		},
+	}
+	readOut := filepath.Join(dir, "read-result.json")
+	emptyReadOut := filepath.Join(dir, "empty-read-result.json")
+	writeOut := filepath.Join(dir, "write-result.json")
+	runFoundationChecks(t, "nfc-checks", "", nfcSwiftChecks, "nfc checks do not compile", "nfc contract regression", nil,
+		writeJSON(t, dir, "read.json", readReq), writeJSON(t, dir, "write.json", writeReq),
+		readOut, emptyReadOut, writeOut)
+
+	for _, tc := range []struct {
+		name string
+		req  nfc.Request
+		path string
+	}{
+		{"read", *readReq.NFC, readOut},
+		{"empty-read", *readReq.NFC, emptyReadOut},
+		{"write", *writeReq.NFC, writeOut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := os.ReadFile(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sr nativeui.ServiceResult
+			if err := json.Unmarshal(raw, &sr); err != nil {
+				t.Fatalf("decode %s ServiceResult: %v\n%s", tc.name, err, raw)
+			}
+			if sr.Status != nativeui.EffectCompleted || sr.NFC == nil {
+				t.Fatalf("unexpected %s ServiceResult: %+v", tc.name, sr)
+			}
+			if err := tc.req.Accept(*sr.NFC); err != nil {
+				t.Fatalf("Go nfc.Request.Accept rejected Swift %s result: %v\n%s", tc.name, err, raw)
+			}
+		})
+	}
+}
+
+const nfcSwiftChecks = `
+private final class MockNFCHandle: MobileNFCSessionHandle {
+    var invalidated = 0
+    var lastErrorMessage: String?
+    func invalidate(errorMessage: String?) {
+        invalidated += 1
+        lastErrorMessage = errorMessage
+    }
+}
+
+private final class MockNFCProvider: MobileNFCProvider {
+    var isAvailable: Bool
+    var lastOperation: MobileNFCPreparedOperation?
+    var lastFlight: MobileNFCFlight?
+    var lastHandle: MockNFCHandle?
+    var lastCompletion: ((MobileServiceResult) -> Void)?
+    var startCount = 0
+
+    init(isAvailable: Bool) { self.isAvailable = isAvailable }
+
+    func startSession(
+        operation: MobileNFCPreparedOperation,
+        flight: MobileNFCFlight,
+        completion: @escaping (MobileServiceResult) -> Void
+    ) -> MobileNFCSessionHandle? {
+        guard isAvailable else { return nil }
+        startCount += 1
+        lastOperation = operation
+        lastFlight = flight
+        lastCompletion = completion
+        let handle = MockNFCHandle()
+        lastHandle = handle
+        return handle
+    }
+}
+
+@main
+enum NFCChecks {
+    static func main() throws {
+        let readReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let writeReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        try readReq.validate()
+        try writeReq.validate()
+        precondition(readReq.nfc?.effectiveTimeoutMillis == 5000 && readReq.nfc?.effectiveMaxRecords == 8 && readReq.nfc?.effectiveMaxRecordBytes == 512)
+        let defaultRead = MobileNFCRequest(operation: "read-ndef")
+        try defaultRead.validate()
+        precondition(defaultRead.effectiveTimeoutMillis == 10_000 && defaultRead.effectiveMaxRecords == 16 && defaultRead.effectiveMaxRecordBytes == 4096)
+
+        for bad in [
+            #"{"id":"n","commit":true,"nfc":{"operation":"read-ndef"}}"#,
+            #"{"id":"n","nfc":{"operation":"lock-ndef"}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","timeoutMillis":-1}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","timeoutMillis":30001}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","maxRecords":17}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","maxRecordBytes":4097}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","records":[{"kind":"text","text":"x"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","extra":true}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef"}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","maxRecords":1,"records":[{"kind":"text","text":"x"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"unknown","payload":"AQ=="}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"text","language":"en--US","text":"hi"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"text","text":"a\u0000b"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"uri","uri":"https://example.com/has space"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"mime","mimeType":"not a mime"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"external","external":"no-colon"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"mime","mimeType":"application/octet-stream","payload":"not-base64!"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"text","text":"x","extra":1}]}}"#
+        ] {
+            precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: Data(bad.utf8)).validate()) == nil, "expected rejection for \(bad)")
+        }
+
+        let prepared = try MobileNFCCodec.encodeWriteMessage(writeReq.nfc!.records!)
+        precondition(prepared.recordCount == 4 && prepared.encodedBytes > 0 && prepared.encodedBytes <= MobileNFCConstants.maxEncodedMessageBytes)
+        precondition(prepared.records[1].payload.first == 0x02)
+        let roundTripped = try MobileNFCCodec.decodeReadMessage(prepared.records, maxRecords: 8, maxRecordBytes: 512)
+        precondition(roundTripped == writeReq.nfc!.records!)
+
+        let quotedSemi = [
+            MobileNFCRecord(kind: "mime", mimeType: #"text/plain; name="a;b"; charset = utf-8"#, payload: Data("ok".utf8).base64EncodedString()),
+            MobileNFCRecord(kind: "mime", mimeType: "text/plain; filename*= utf-8''report%20one.txt", payload: Data("ok".utf8).base64EncodedString()),
+            MobileNFCRecord(kind: "mime", mimeType: #"text/plain; note=""; charset=utf-8;"#, payload: Data("ok".utf8).base64EncodedString())
+        ]
+        let preparedSemi = try MobileNFCCodec.encodeWriteMessage(quotedSemi)
+        let decodedSemi = try MobileNFCCodec.decodeReadMessage(preparedSemi.records, maxRecords: 4, maxRecordBytes: 128)
+        precondition(decodedSemi == quotedSemi)
+        for badMIME in [#"text/plain; name="unterminated"#, "text/plain; ;a=1", "text/plain; boundary=", #"text/plain; a="1" b="2""#, "text/plain; charset=utf-8; CHARSET=latin1"] {
+            precondition(!MobileNFCCodec.isValidMIMEType(badMIME), "expected invalid MIME \(badMIME)")
+        }
+
+        var utf16Payload = Data([0x82, 0x65, 0x6E, 0xFF, 0xFE, 0x48, 0x00, 0x69, 0x00])
+        let padded = Data([0xAA, 0xBB]) + utf16Payload
+        let sliced = padded.subdata(in: 2..<padded.count)
+        let mixedRaw: [MobileRawNDEFRecord] = [
+            MobileRawNDEFRecord(tnf: .empty, type: Data(), identifier: Data(), payload: Data()),
+            MobileRawNDEFRecord(tnf: .wellKnown, type: Data("T".utf8), identifier: Data(), payload: sliced),
+            MobileRawNDEFRecord(tnf: .absoluteURI, type: Data("https://example.org/abs".utf8), identifier: Data(), payload: Data()),
+            MobileRawNDEFRecord(tnf: .unknown, type: Data(), identifier: Data(), payload: Data([0xDE, 0xAD]))
+        ]
+        let decodedMixed = try MobileNFCCodec.decodeReadMessage(mixedRaw, maxRecords: 8, maxRecordBytes: 512)
+        precondition(decodedMixed.count == 3 && decodedMixed[0].kind == "text" && decodedMixed[0].language == "en" && decodedMixed[0].text == "Hi")
+        precondition(decodedMixed[1].kind == "uri" && decodedMixed[1].uri == "https://example.org/abs")
+        precondition(decodedMixed[2].kind == "unknown" && decodedMixed[2].payload == Data([0xDE, 0xAD]).base64EncodedString())
+        utf16Payload[0] = 0x40
+        precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .wellKnown, type: Data("T".utf8), identifier: Data(), payload: utf16Payload)], maxRecords: 4, maxRecordBytes: 128)) == nil)
+        precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .wellKnown, type: Data("U".utf8), identifier: Data(), payload: Data([0x99]))], maxRecords: 4, maxRecordBytes: 128)) == nil)
+        precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .unchanged, type: Data(), identifier: Data(), payload: Data())], maxRecords: 4, maxRecordBytes: 128)) == nil)
+        precondition((try? MobileNFCCodec.decodeReadMessage(prepared.records, maxRecords: 2, maxRecordBytes: 512)) == nil)
+        let joinedURI = [MobileNFCRecord(kind: "uri", uri: "https://example.com/\u{1F469}\u{200D}\u{1F4BB}")]
+        let decodedJoined = try MobileNFCCodec.decodeReadMessage(MobileNFCCodec.encodeWriteMessage(joinedURI).records, maxRecords: 1, maxRecordBytes: 128)
+        precondition(decodedJoined == joinedURI)
+        for control in ["\u{7}", "\u{85}"] {
+            precondition((try? MobileNFCCodec.encodeWriteMessage([MobileNFCRecord(kind: "uri", uri: "https://example.com/" + control)])) == nil)
+            precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .absoluteURI, type: Data(("https://example.com/" + control).utf8), identifier: Data(), payload: Data())], maxRecords: 1, maxRecordBytes: 128)) == nil)
+        }
+
+        let readMIME: (String) -> [MobileNFCRecord]? = { type in
+            try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .media, type: Data(type.utf8), identifier: Data(), payload: Data())], maxRecords: 1, maxRecordBytes: 128)
+        }
+        for foreign in ["text/plain ; charset=utf-8", " text/plain", "application/x%y", "a'b*\u{60}{|}~/c", "text/plain; name=\"caf\u{e9}\"", "text/plain\u{a0};\u{2003}a=1"] {
+            precondition(readMIME(foreign) == [MobileNFCRecord(kind: "mime", mimeType: foreign)], "a tag may carry MIME \(foreign)")
+            precondition((try? MobileNFCCodec.encodeWriteMessage([MobileNFCRecord(kind: "mime", mimeType: foreign)])) == nil, "the app must not write MIME \(foreign)")
+        }
+        for malformed in ["text", "text/", "/plain", "text/plain/x", "text /plain", "text/pl\u{e9}", "text/plain; a", "text/plain; a=\u{e9}", "text/plain; a=1 b=2", "text/plain; a=1; A=2", "text/plain; a=\"\u{e9}\"; a=\"e\u{301}\"", "text/plain\u{7}", "text/plain;\ta=1"] {
+            precondition(readMIME(malformed) == nil, "malformed MIME \(malformed)")
+        }
+        precondition((try? MobileNFCCodec.encodeWriteMessage([MobileNFCRecord(kind: "uri", uri: "https://example.com/ \u{301}")])) == nil)
+
+        precondition(MobileNFCOpaqueTagID.derive(from: Data()) == nil)
+        let id1 = MobileNFCOpaqueTagID.derive(from: Data([0x04, 0xA1, 0xB2, 0xC3]))!
+        let id2 = MobileNFCOpaqueTagID.derive(from: Data([0x04, 0xA1, 0xB2, 0xC3]))!
+        precondition(id1 == id2 && id1.hasPrefix("nfc-") && id1.count == 36 && !id1.contains("04a1b2c3"))
+
+        let profileNDEFOnly = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>com.apple.developer.nfc.readersession.formats</key><array><string>NDEF</string></array></dict></dict></plist>"#.utf8)
+        let profileWithTag = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>com.apple.developer.nfc.readersession.formats</key><array><string>TAG</string></array></dict></dict></plist>"#.utf8)
+        precondition(MobileNFCEnvironment.isEntitlementAllowed(profileData: nil))
+        precondition(!MobileNFCEnvironment.isEntitlementAllowed(profileData: profileNDEFOnly))
+        precondition(MobileNFCEnvironment.isEntitlementAllowed(profileData: profileWithTag))
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "Scan", hardwareAvailable: true, entitlementAllowed: true) == ["read-ndef", "write-ndef"])
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: false, usageDescription: "Scan", hardwareAvailable: true, entitlementAllowed: true).isEmpty)
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "   ", hardwareAvailable: true, entitlementAllowed: true).isEmpty)
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "Scan", hardwareAvailable: false, entitlementAllowed: true).isEmpty)
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "Scan", hardwareAvailable: true, entitlementAllowed: false).isEmpty)
+
+        var pendingTimeout: (() -> Void)?
+        var timeoutCancelled = 0
+        let provider = MockNFCProvider(isAvailable: true)
+        let controller = MobileNFCController(provider: provider, scheduleTimeout: { _, action in
+            pendingTimeout = action
+            return { timeoutCancelled += 1 }
+        })
+
+        var presentedCount = 0
+        var results: [MobileServiceResult] = []
+        controller.perform(readReq.nfc!, nativeServices: false, admittedAction: true, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(results.last?.status == "unsupported" && presentedCount == 0 && provider.startCount == 0)
+
+        let unavailController = MobileNFCController(provider: MockNFCProvider(isAvailable: false))
+        unavailController.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(results.last?.status == "unsupported" && presentedCount == 0)
+
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: false, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(results.last?.status == "cancelled" && presentedCount == 0 && provider.startCount == 0)
+
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: false, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(results.last?.status == "cancelled" && presentedCount == 0 && provider.startCount == 0)
+
+        results.removeAll()
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(presentedCount == 1 && provider.startCount == 1 && controller.isActive)
+        var concurrent: MobileServiceResult?
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true) { concurrent = $0 }
+        precondition(concurrent?.status == "failed")
+        let readCompleted = MobileServiceResult(status: "completed", nfc: MobileNFCResult(tagId: nil, records: decodedMixed))
+        provider.lastCompletion?(readCompleted)
+        provider.lastCompletion?(MobileServiceResult(status: "failed", message: "late"))
+        precondition(results.count == 1 && results[0].status == "completed" && !controller.isActive)
+        try Data(results[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[3]))
+
+        results.removeAll()
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true) { results.append($0) }
+        provider.lastCompletion?(MobileServiceResult(status: "completed", nfc: MobileNFCResult(tagId: nil, records: [])))
+        precondition(results.count == 1 && results[0].status == "completed")
+        try Data(results[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[4]))
+
+        results.removeAll()
+        controller.perform(writeReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(presentedCount == 2 && provider.lastOperation == .write(prepared))
+        provider.lastCompletion?(MobileServiceResult(status: "completed", nfc: MobileNFCResult(tagId: nil, recordCount: prepared.recordCount, bytesWritten: prepared.encodedBytes, formatted: false)))
+        precondition(results.count == 1 && results[0].status == "completed")
+        try Data(results[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[5]))
+
+        results.removeAll()
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true) { results.append($0) }
+        let timedOutHandle = provider.lastHandle!
+        let timedOutFlight = provider.lastFlight!
+        pendingTimeout?()
+        provider.lastCompletion?(MobileServiceResult(status: "completed", nfc: MobileNFCResult(records: [])))
+        precondition(results.count == 1 && results[0].status == "cancelled" && timedOutHandle.invalidated == 1 && timedOutFlight.isRetired)
+
+        results.removeAll()
+        controller.perform(writeReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true) { results.append($0) }
+        let cancelledHandle = provider.lastHandle!
+        let cancelledFlight = provider.lastFlight!
+        controller.cancel()
+        controller.cancel()
+        provider.lastCompletion?(MobileServiceResult(status: "failed"))
+        precondition(results.count == 1 && results[0].status == "cancelled" && cancelledHandle.invalidated == 1 && cancelledFlight.isRetired && timeoutCancelled >= 5)
+
+        var downgradeWrite = MobileHelloNegotiation(capabilities: ["nfc/v1": "available"], operations: ["nfc/v1": ["read-ndef", "write-ndef"]])
+        precondition(downgradeWrite.downgradeForErrorMessage(#"nativeui: invalid operation "write-ndef" for capability "nfc/v1""#))
+        precondition(downgradeWrite.capabilities["nfc/v1"] == "available" && downgradeWrite.operations["nfc/v1"] == ["read-ndef"])
+        var downgradeCap = MobileHelloNegotiation(capabilities: ["nfc/v1": "available"], operations: ["nfc/v1": ["read-ndef", "write-ndef"]])
+        precondition(downgradeCap.downgradeForErrorMessage(#"nativeui: invalid capability "nfc/v1""#))
+        precondition(downgradeCap.capabilities["nfc/v1"] == nil && downgradeCap.operations["nfc/v1"] == nil)
+        var legacy = MobileHelloNegotiation(capabilities: ["nfc/v1": "available"], operations: ["nfc/v1": ["read-ndef", "write-ndef"]])
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["nfc/v1"] == nil && legacy.operations.isEmpty)
     }
 }
 `

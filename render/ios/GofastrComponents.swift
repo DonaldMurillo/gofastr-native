@@ -680,8 +680,8 @@ struct MobileHelloNegotiation {
         "slider/v1",
         "progress/v1", "pdf-preview/v1", "print/v1",
         "table/v1", "grid/v1", "rich-text/v1",
-        "sectioned-list/v1", "list-reorder/v1", "store-review/v1", "app-settings/v1", "keep-awake/v1", "screen-orientation/v1", "status-bar/v1", "window-brightness/v1", "motion/v1", "media-controls/v1",
-        "repeating-notifications/v1", "notification-actions/v1", "passkeys/v1",
+        "sectioned-list/v1", "list-reorder/v1", "store-review/v1", "app-settings/v1", "keep-awake/v1", "screen-orientation/v1", "status-bar/v1", "window-brightness/v1", "bluetooth-le/v1", "motion/v1", "media-controls/v1",
+        "repeating-notifications/v1", "notification-actions/v1", "passkeys/v1", "nfc/v1",
         "widget-actions/v1", "quick-actions/v1", "spotlight/v1",
         "video/v1",
         "view/v1", "view-patch/v1", "viewport/v1"
@@ -825,6 +825,19 @@ struct MobileHelloNegotiation {
             (message.contains(#""passkeys/v1""#) && message.contains("invalid operation")) {
             let removedOps = operations.removeValue(forKey: "passkeys/v1") != nil
             let removedCap = capabilities.removeValue(forKey: "passkeys/v1") != nil
+            return removedOps || removedCap
+        }
+        if message.contains(#""nfc/v1""#) && message.contains(#""write-ndef""#) {
+            return removeOperations(["write-ndef"], for: "nfc/v1")
+        }
+        if message == #"nativeui: invalid operation for capability "nfc/v1""# ||
+            message == #"nativeui: invalid operations for capability "nfc/v1""# ||
+            (message.contains(#""nfc/v1""#) && message.contains("invalid operation")) {
+            if removeOperations(["write-ndef"], for: "nfc/v1") {
+                return true
+            }
+            let removedOps = operations.removeValue(forKey: "nfc/v1") != nil
+            let removedCap = capabilities.removeValue(forKey: "nfc/v1") != nil
             return removedOps || removedCap
         }
         let isAudioOpError = message == #"nativeui: invalid operation for capability "audio/v1""# ||

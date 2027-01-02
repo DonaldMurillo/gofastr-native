@@ -106,7 +106,7 @@ const (
 type ProvisioningProfile struct {
 	APSEnvironment, Name, UUID, Prefix, AppIdentifier, TeamEntitled string
 	TeamIDs, Devices, KeychainGroups, AppGroups                     []string
-	SignInWithApple, CertSHA1s, AssociatedDomains                   []string
+	SignInWithApple, CertSHA1s, AssociatedDomains, NFCReaderFormats []string
 	Expiry                                                          time.Time
 	AllDevices, GetTaskAllow, BetaReportsActive                     bool
 }
@@ -150,6 +150,7 @@ func ParseProvisioningProfile(content []byte) (ProvisioningProfile, error) {
 	p.GetTaskAllow, p.BetaReportsActive = ent.Field("get-task-allow").boolean(), ent.Field(EntBetaReportsActive).boolean()
 	p.KeychainGroups, p.AppGroups = ent.Field("keychain-access-groups").Strings(), ent.Field("com.apple.security.application-groups").Strings()
 	p.SignInWithApple, p.AssociatedDomains = ent.Field(EntSignInWithApple).Strings(), ent.Field(EntAssociatedDomains).Strings()
+	p.NFCReaderFormats = ent.Field(EntNFCReaderSessionFormats).Strings()
 	for _, cert := range root.Field("DeveloperCertificates").Children {
 		if cert.XMLName.Local != "data" {
 			continue
@@ -247,14 +248,15 @@ func (p ProvisioningProfile) Check(req ProfileRequirement, now time.Time) error 
 type EntitlementSet map[string]any
 
 const (
-	entApplicationID     = "application-identifier"
-	entTeamID            = "com.apple.developer.team-identifier"
-	EntGetTaskAllow      = "get-task-allow"
-	EntBetaReportsActive = "beta-reports-active"
-	EntKeychainGroups    = "keychain-access-groups"
-	entAppGroups         = "com.apple.security.application-groups"
-	EntSignInWithApple   = "com.apple.developer.applesignin"
-	EntAssociatedDomains = "com.apple.developer.associated-domains"
+	entApplicationID           = "application-identifier"
+	entTeamID                  = "com.apple.developer.team-identifier"
+	EntGetTaskAllow            = "get-task-allow"
+	EntBetaReportsActive       = "beta-reports-active"
+	EntKeychainGroups          = "keychain-access-groups"
+	entAppGroups               = "com.apple.security.application-groups"
+	EntSignInWithApple         = "com.apple.developer.applesignin"
+	EntAssociatedDomains       = "com.apple.developer.associated-domains"
+	EntNFCReaderSessionFormats = "com.apple.developer.nfc.readersession.formats"
 )
 
 // deviceEntitlements builds the entitlements for one bundle. Only the app
@@ -313,6 +315,8 @@ func (e EntitlementSet) AllowedBy(p ProvisioningProfile) error {
 					granted = slices.Contains(p.SignInWithApple, item)
 				case EntAssociatedDomains:
 					granted = slices.ContainsFunc(p.AssociatedDomains, func(pat string) bool { return PatternMatches(pat, item) })
+				case EntNFCReaderSessionFormats:
+					granted = slices.Contains(p.NFCReaderFormats, item)
 				}
 				if !granted {
 					problems = append(problems, key+" "+item+" not granted")

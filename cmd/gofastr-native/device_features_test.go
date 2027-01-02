@@ -752,3 +752,36 @@ func TestAndroidLauncherIcons(t *testing.T) {
 		assertContainsAll(t, platform, plan, "compile Android launcher icons", "launcher-resources.zip")
 	}
 }
+
+func TestIOSBluetoothLEBuildGating(t *testing.T) {
+	a := nativeApp(t).forIOS()
+	assertNotContainsAny(t, "default plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)), "NSBluetoothAlwaysUsageDescription")
+	a.BluetoothLE = true
+	for _, platform := range []string{"ios-sim", "ios-device"} {
+		if validateDeviceFeatures(a, platform) == nil {
+			t.Fatalf("%s accepted --bluetooth-le without --bluetooth-usage", platform)
+		}
+	}
+	a.BluetoothUsage = "Discover nearby <BLE> & heart-rate sensors."
+	for _, platform := range []string{"ios-sim", "ios-device"} {
+		must(t, validateDeviceFeatures(a, platform))
+	}
+	plist := string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a))
+	assertContainsAll(t, "bluetooth plist", plist, "<key>NSBluetoothAlwaysUsageDescription</key><string>Discover nearby &lt;BLE&gt; &amp; heart-rate sensors.</string>")
+	a.Renderer = "webview"
+	if validateDeviceFeatures(a, "ios-sim") == nil {
+		t.Fatal("WebView accepted --bluetooth-le")
+	}
+	a.Renderer, a.BluetoothLE = "native", false
+	if validateDeviceFeatures(a, "ios-sim") == nil {
+		t.Fatal("accepted --bluetooth-usage without --bluetooth-le")
+	}
+	a.BluetoothLE, a.BluetoothUsage = true, "bad\npurpose"
+	if validateDeviceFeatures(a, "ios-sim") == nil {
+		t.Fatal("accepted control character in --bluetooth-usage")
+	}
+	resolved := resolveBuildApp(t, "--platform", "ios-sim", "--renderer", "native", "--pkg", "../../examples/notes/notesnative", "--bluetooth-le", "--bluetooth-usage", " Find nearby accessories. ")
+	if !resolved.BluetoothLE || resolved.BluetoothUsage != "Find nearby accessories." {
+		t.Fatalf("resolved BLE flags = %t %q", resolved.BluetoothLE, resolved.BluetoothUsage)
+	}
+}

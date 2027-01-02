@@ -20,9 +20,12 @@ type buildFlags struct {
 	fs                        *flag.FlagSet
 	networkStatus             *bool
 	bluetoothLE               *bool
+	bluetoothUsage            *string
 	androidLocalNetwork       *bool
 	androidTargetAPI          *int
 	androidNFC                *bool
+	iosNFC                    *bool
+	iosNFCUsage               *string
 	androidSteps              *bool
 	location                  *bool
 	locationUsage             *string
@@ -71,10 +74,13 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		fs:                        fs,
 		iosPasskeysRPID:           iosPasskeys,
 		networkStatus:             fs.Bool("network-status", false, "enable Android network status queries"),
-		bluetoothLE:               fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery and GATT on native Android 12+"),
+		bluetoothLE:               fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery on native iOS and Android 12+"),
+		bluetoothUsage:            fs.String("bluetooth-usage", "", "Bluetooth purpose text (NSBluetoothAlwaysUsageDescription); required with --bluetooth-le on iOS"),
 		androidLocalNetwork:       fs.Bool("android-local-network", false, "enable local network permission requests on native Android"),
 		androidTargetAPI:          fs.Int("android-target-api", defaultAndroidTargetAPI, "Android target SDK version"),
 		androidNFC:                fs.Bool("android-nfc", false, "enable foreground NFC NDEF tag reading and writing on native Android"),
+		iosNFC:                    fs.Bool("ios-nfc", false, "enable foreground CoreNFC NDEF tag reading and writing on native iOS"),
+		iosNFCUsage:               fs.String("ios-nfc-usage", "", "NFCReaderUsageDescription purpose text; required with --ios-nfc on native iOS"),
 		androidSteps:              fs.Bool("android-steps", false, "enable opt-in foreground step counter sensor on native Android"),
 		location:                  fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
 		locationUsage:             fs.String("location-usage", "", "location purpose text; required on iOS, with --android-geofences, and with --android-background-location; optional on Android"),
@@ -149,7 +155,7 @@ var doctorRejectedBuildRunDevFlags = []string{
 	"ios-app-intents",
 	"android-local-network", "android-target-api", "arcore-aar", "android-document-scan", "android-background-audio", "android-screen-share", "picture-in-picture", "contacts",
 	"android-health-rationale", "app-link-hosts", "android-oauth-redirect-uri", "android-passkeys-rp-id",
-	"ios-passkeys-rp-id", "android-background-jobs", "android-geofences", "android-background-location", "android-steps",
+	"ios-passkeys-rp-id", "ios-nfc", "ios-nfc-usage", "android-background-jobs", "android-geofences", "android-background-location", "android-steps",
 }
 
 func notificationAreaAllowed(sub, platform, renderer string) bool {
@@ -421,7 +427,8 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.AndroidDocumentScan, a.AndroidGeofences, a.AndroidBackgroundLocation = *f.androidDocumentScan, *f.androidGeofences, *f.androidBackgroundLocation
 	a.AndroidBackgroundAudio, a.PictureInPicture = *f.androidBackgroundAudio, *f.pictureInPicture
 	a.AndroidScreenShare = *f.androidScreenShare
-	a.BluetoothLE, a.AndroidNFC, a.AndroidSteps = *f.bluetoothLE, *f.androidNFC, *f.androidSteps
+	a.BluetoothLE, a.BluetoothUsage, a.AndroidNFC, a.AndroidSteps = *f.bluetoothLE, strings.TrimSpace(*f.bluetoothUsage), *f.androidNFC, *f.androidSteps
+	a.IOSNFC, a.IOSNFCUsage = *f.iosNFC, strings.TrimSpace(*f.iosNFCUsage)
 	if err := validateDeviceFeatures(a, *f.platform); err != nil {
 		return fail(2, err)
 	}

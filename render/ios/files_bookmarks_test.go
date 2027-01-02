@@ -731,6 +731,10 @@ class MobileServiceTask: MobileForegroundTask {
     func cancelPasskeys(for source: UIViewController) {}
     func suspendAudioRoute() {}
     func cancelAudioRoute(for source: UIViewController) {}
+    func suspendBluetoothLE(preservePermissionPrompt: Bool) {}
+    func cancelBluetoothLE(for source: UIViewController) {}
+    func suspendNFC() {}
+    func cancelNFC(for source: UIViewController) {}
     func cancelClipboardImage(from source: UIViewController?) -> Bool { false }
     func finish(restoreFocus: Bool, completion: () -> Void) { completion() }
 }

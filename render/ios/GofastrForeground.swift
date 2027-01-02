@@ -128,6 +128,22 @@ final class MobileForegroundCoordinator {
         (active as? MobileServiceTask)?.cancelAudioRoute(for: source)
     }
 
+    func suspendBluetoothLE(preservePermissionPrompt: Bool) {
+        (active as? MobileServiceTask)?.suspendBluetoothLE(preservePermissionPrompt: preservePermissionPrompt)
+    }
+
+    func cancelBluetoothLE(for source: UIViewController) {
+        (active as? MobileServiceTask)?.cancelBluetoothLE(for: source)
+    }
+
+    func suspendNFC() {
+        (active as? MobileServiceTask)?.suspendNFC()
+    }
+
+    func cancelNFC(for source: UIViewController) {
+        (active as? MobileServiceTask)?.cancelNFC(for: source)
+    }
+
     func backgroundClipboard() {
         clipboardGeneration += 1
         cancelClipboardImage()
@@ -400,6 +416,37 @@ final class MobileServiceTask: MobileForegroundTask {
     func cancelAudioRoute(for controller: UIViewController) {
         guard model.audioRoute != nil, source === controller, !reported else { return }
         suspendAudioRoute()
+    }
+
+    func suspendBluetoothLE(preservePermissionPrompt: Bool) {
+        guard model.bluetoothLE != nil, !reported else { return }
+        if started {
+            runner.suspendBluetoothLE(preservePermissionPrompt: preservePermissionPrompt)
+        } else if !preservePermissionPrompt {
+            reported = true
+            respond(MobileServiceResult(status: "cancelled", message: "Bluetooth operation cancelled."))
+        }
+    }
+
+    func cancelBluetoothLE(for controller: UIViewController) {
+        guard model.bluetoothLE != nil, source === controller, !reported else { return }
+        suspendBluetoothLE(preservePermissionPrompt: false)
+    }
+
+    func suspendNFC() {
+        guard let nfc = model.nfc, !reported else { return }
+        if started {
+            runner.cancel()
+        } else {
+            reported = true
+            let message = nfc.isWrite ? "NFC tag write cancelled." : "NFC tag read cancelled."
+            respond(MobileServiceResult(status: "cancelled", message: message))
+        }
+    }
+
+    func cancelNFC(for controller: UIViewController) {
+        guard model.nfc != nil, source === controller, !reported else { return }
+        suspendNFC()
     }
 
     func cancelClipboardImage(from source: UIViewController?) -> Bool {

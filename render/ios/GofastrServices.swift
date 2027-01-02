@@ -90,6 +90,7 @@ struct MobileServiceRequest: Codable {
     var orientation: MobileScreenOrientationRequest? = nil
     var statusBar: MobileStatusBarRequest? = nil
     var brightness: MobileWindowBrightnessRequest? = nil
+    var bluetoothLE: MobileBluetoothLERequest? = nil
     var mediaControls: MobileMediaControlsRequest? = nil
     var handoff: MobileSystemHandoffRequest? = nil
     let clipboard: MobileClipboardRequest?
@@ -108,6 +109,7 @@ struct MobileServiceRequest: Codable {
     let contacts: MobileContactsRequest?
     let authentication: MobileAuthenticationRequest?
     var passkey: MobilePasskeyRequest? = nil
+    var nfc: MobileNFCRequest? = nil
     let refresh: MobileRefreshRequest?
     var push: MobilePushRequest? = nil
     var iap: MobileIAPRequest?
@@ -120,7 +122,7 @@ struct MobileServiceRequest: Codable {
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, appSettings != nil, keepAwake != nil, orientation != nil, statusBar != nil, brightness != nil, mediaControls != nil, handoff != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, quickActions != nil, spotlight != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, appSettings != nil, keepAwake != nil, orientation != nil, statusBar != nil, brightness != nil, bluetoothLE != nil, mediaControls != nil, handoff != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, quickActions != nil, spotlight != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, nfc != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
@@ -145,6 +147,10 @@ struct MobileServiceRequest: Codable {
         if let brightness {
             guard commit != true else { throw MobileServiceFailure.invalid }
             try brightness.validate()
+        }
+        if let bluetoothLE {
+            guard commit != true else { throw MobileServiceFailure.invalid }
+            try bluetoothLE.validate()
         }
         if let mediaControls {
             guard commit != true else { throw MobileServiceFailure.invalid }
@@ -185,6 +191,10 @@ struct MobileServiceRequest: Codable {
         if let passkey {
             guard commit != true else { throw MobileServiceFailure.invalid }
             try passkey.validate()
+        }
+        if let nfc {
+            guard commit != true else { throw MobileServiceFailure.invalid }
+            try nfc.validate()
         }
         try calendar?.validate()
         try refresh?.validate()
@@ -615,6 +625,7 @@ struct MobileServiceResult: Codable {
     var ar: MobileARResult?
     var authentication: MobileAuthenticationResult?
     var passkey: MobilePasskeyResult? = nil
+    var nfc: MobileNFCResult? = nil
     var refresh: MobileRefreshState?
     var push: MobilePushState?
     var iap: MobileIAPResult?
@@ -623,6 +634,7 @@ struct MobileServiceResult: Codable {
     var storeReview: MobileStoreReviewResult?
     var appSettings: MobileAppSettingsResult?
     var audioRoute: MobileAudioRouteSelectionResult? = nil
+    var bluetoothLE: MobileBluetoothLEResult? = nil
     var transcript: String?
     var speechCapabilities: MobileSpeechStatus?
     /// A completed service extension's JSON result, sent as "extension".
@@ -633,8 +645,8 @@ struct MobileServiceResult: Codable {
     private enum CodingKeys: String, CodingKey {
         case status, message, permission, identifier, file, durationMillis
         case incomingShare, secureStorage, location, calendar, widget, quickActions, spotlight, contacts
-        case scan, ar, authentication, passkey, refresh, push, iap
-        case network, deviceInfo, storeReview, appSettings, audioRoute, transcript, speechCapabilities
+        case scan, ar, authentication, passkey, nfc, refresh, push, iap
+        case network, deviceInfo, storeReview, appSettings, audioRoute, bluetoothLE, transcript, speechCapabilities
         case extensionResult = "extension"
         case clipboard, mediaControlsId
     }
@@ -666,6 +678,7 @@ struct MobileServiceResult: Codable {
             if let spotlight, let data = try? JSONEncoder().encode(spotlight), let encoded = try? JSONSerialization.jsonObject(with: data) { value["spotlight"] = encoded }
             if let authentication, let data = try? JSONEncoder().encode(authentication), let encoded = try? JSONSerialization.jsonObject(with: data) { value["authentication"] = encoded }
             if let passkey { value["passkey"] = ["responseJSON": passkey.responseJSON] }
+            if let nfc { value["nfc"] = nfc.wire }
             if let refresh { value["refresh"] = ["scheduled": refresh.scheduled] }
             if let extensionResult { value["extension"] = extensionResult }
             if let iap, let data = try? JSONEncoder().encode(iap), let encoded = try? JSONSerialization.jsonObject(with: data) { value["iap"] = encoded }
@@ -673,6 +686,7 @@ struct MobileServiceResult: Codable {
             if let appSettings { value["appSettings"] = ["handedOff": appSettings.handedOff] }
             if let storeReview { value["storeReview"] = ["handedOff": storeReview.handedOff] }
             if let audioRoute { value["audioRoute"] = audioRoute.wire }
+            if let bluetoothLE { value["bluetoothLE"] = bluetoothLE.wire }
             if let mediaControlsId, !mediaControlsId.isEmpty { value["mediaControlsId"] = mediaControlsId }
         }
         return value

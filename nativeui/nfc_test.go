@@ -199,13 +199,19 @@ func TestNFCAdmissionAndRendererGating(t *testing.T) {
 		wantOK    bool
 	}{
 		{"read webview rejected", readReq, "webview", true, readOnly, false},
-		{"read uikit rejected", readReq, "uikit", true, readOnly, false},
+		{"read uikit unavailable rejected", readReq, "uikit", false, nil, false},
+		{"read uikit missing operation rejected", readReq, "uikit", true, nil, false},
+		{"read uikit read-only admitted", readReq, "uikit", true, readOnly, true},
+		{"read uikit read+write admitted", readReq, "uikit", true, both, true},
 		{"read android unavailable rejected", readReq, "android", false, nil, false},
 		{"read android missing operation rejected", readReq, "android", true, nil, false},
 		{"read android read-only admitted", readReq, "android", true, readOnly, true},
 		{"read android read+write admitted", readReq, "android", true, both, true},
 		{"write webview rejected", writeReq, "webview", true, both, false},
-		{"write uikit rejected", writeReq, "uikit", true, both, false},
+		{"write uikit unavailable rejected", writeReq, "uikit", false, nil, false},
+		{"write uikit missing operation rejected", writeReq, "uikit", true, nil, false},
+		{"write uikit read-only rejected", writeReq, "uikit", true, readOnly, false},
+		{"write uikit read+write admitted", writeReq, "uikit", true, both, true},
 		{"write android unavailable rejected", writeReq, "android", false, nil, false},
 		{"write android missing operation rejected", writeReq, "android", true, nil, false},
 		{"write android read-only rejected", writeReq, "android", true, readOnly, false},
@@ -617,5 +623,36 @@ func TestNFCWriteCompleteReplayAndPendingInvariants(t *testing.T) {
 			t.Fatalf("post-settlement replay re-emitted NFC write payload: %+v", afterSettle)
 		}
 		assertNoLeak(t, "post-settlement replay", afterSettle, secretText)
+	})
+
+	t.Run("uikit read and write settle without hardware tagId", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			req  *ServiceRequest
+			res  *nfc.Result
+		}{
+			{"read-ndef", &ServiceRequest{ID: "device", NFC: &nfc.Request{Operation: nfc.ReadNDEF, TimeoutMillis: 5000}}, &nfc.Result{Records: []nfc.Record{}}},
+			{"write-ndef", &ServiceRequest{ID: "device", NFC: writeReq}, &nfc.Result{RecordCount: 1, BytesWritten: 38}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				calls := 0
+				runtime, command := serviceFixtureWithConnection(t, tc.req, func(_ context.Context, _ Request, outcome ServiceResult) (Result, error) {
+					calls++
+					if outcome.Status != EffectCompleted || outcome.NFC == nil || outcome.NFC.TagID != "" || outcome.NFC.Formatted {
+						t.Errorf("unexpected uikit NFC outcome: %+v", outcome)
+					}
+					return Result{Announcement: "ok"}, nil
+				}, nil, func(rt *Runtime) string {
+					return nfcRuntimeConnection(t, rt, "uikit", true, nfc.ReadNDEF, nfc.WriteNDEF)
+				})
+				shown := admitService(t, runtime, command)
+				settle := command
+				settle.Kind, settle.RequestID, settle.ServiceID = "service-result", "uikit-settle", shown.ServiceID
+				settle.ServiceResult = &ServiceResult{Status: EffectCompleted, NFC: tc.res}
+				if reply := serviceCommand(t, t.Context(), runtime, settle); reply.Error != nil || calls != 1 {
+					t.Fatalf("uikit NFC settlement failed: %+v calls=%d", reply, calls)
+				}
+			})
+		}
 	})
 }

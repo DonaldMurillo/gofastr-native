@@ -111,6 +111,40 @@ affects the entire display rather than an isolated window:
 Physical-device backlight verification (including Control Center interaction and
 auto-brightness) remains pending real hardware (`VerifyRealDevice`).
 
+## Bluetooth LE
+
+Check `contract.OperationSupport(nativeui.CapabilityBluetoothLE, bluetoothle.Scan)`
+for `nativeui.SupportAvailable`. Build native iOS apps with
+`--bluetooth-le --bluetooth-usage "Describe why your app scans for accessories."`
+to emit `NSBluetoothAlwaysUsageDescription` in `Info.plist`. Without a nonempty
+`NSBluetoothAlwaysUsageDescription`, UIKit advertises `bluetooth-le/v1` as
+`unavailable`, refuses Bluetooth LE requests as `unsupported`, and never
+instantiates `CBCentralManager`. The iOS WebView bridge never advertises or
+executes `bluetooth-le/v1`.
+
+Capability discovery inspects `Info.plist` only and does not trigger a Bluetooth
+permission prompt. On an explicit, non-committing foreground screen action:
+
+- `denied` / `restricted` authorization or CoreBluetooth `.unauthorized` settles
+  as `denied`; `.unsupported` (including iOS Simulator without BLE hardware)
+  settles as `unsupported`; `.poweredOff` or radio reset settles as `failed`.
+- `CBCentralManager` initializes with `CBCentralManagerOptionShowPowerAlertKey: false`
+  so powered-off radios return a structured `failed` outcome. A first-use system
+  permission alert is preserved across transient scene inactivity and starts
+  scanning once the app returns to the active foreground.
+- Scans filter by the requested 1 to 8 full lowercase 128-bit `serviceUUIDs`
+  (expanding CoreBluetooth's 16-bit and 32-bit `CBUUID` strings to full 128-bit
+  lowercase form), bound results by `durationMillis` (1–15,000 ms) and
+  `maxResults` (1–32), drop out-of-range RSSI values (including CoreBluetooth's
+  `127` sentinel), and deduplicate peripherals under process-scoped opaque
+  HMAC-SHA256 `ble-...` IDs derived from `peripheral.identifier`.
+- Timeout, cancellation, leaving the screen, entering the background,
+  termination, or stopping the renderer immediately calls `stopScan()` and
+  releases active timers.
+
+Physical-device BLE radio, permission-prompt, and peripheral discovery
+verification remains pending real hardware (`VerifyRealDevice`).
+
 ## Foreground video playback
 
 Check `contract.OperationSupport(nativeui.CapabilityVideo, operation)` for
@@ -907,6 +941,51 @@ once.
 Interactive iOS Simulator and physical iPhone AirPlay/Bluetooth route-picker
 UI, physical Bluetooth/headset route switching, and VoiceOver checks are
 **NOT RUN**.
+
+## NFC NDEF tag reading and writing
+
+Opt-in native iOS builds (`--ios-nfc` with a plain, nonempty `--ios-nfc-usage`
+string of at most 512 UTF-8 bytes) write `GofastrNFC` (`true`) and
+`NFCReaderUsageDescription` into `Info.plist`, weak-link `CoreNFC`, and embed
+`com.apple.developer.nfc.readersession.formats` (`["TAG"]`) into entitlements
+(requiring an explicit App ID and matching provisioning profile grant on
+`--platform ios-device`). UIKit advertises [NFC](../../../docs/nfc.md)
+(`nfc/v1`, operations `read-ndef` and `write-ndef`) in
+`GofastrServiceRunner.nativeCapabilities()` and `MobileHost.connect` only when
+the opt-in keys are present, any embedded provisioning profile grants `TAG`,
+and `NFCNDEFReaderSession.readingAvailable` is true. Mac Catalyst, iOS
+Simulator, iPads, iPhones without NFC hardware, builds lacking the opt-in or
+entitlement, and iOS WKWebView hosts (`nativeServices: false`) omit or mark
+`nfc/v1` unavailable and refuse requests as `unsupported`. Older Go runtimes
+that reject `write-ndef` selectively downgrade only `write-ndef` during `hello`
+negotiation while keeping `read-ndef` advertised.
+
+`GofastrNFC.swift` validates requests and NDEF records strictly against the
+`device/nfc` bounds (timeout 10s default / 30s max, up to 16 records, 4 KiB per
+record, 16 KiB combined payload, 24 KiB encoded NDEF wire message, NFC Forum
+URI prefix compression/expansion, strict UTF-8/UTF-16 Text RTD with BOM and
+surrogate validation, MIME and `domain:type` External validation, and unknown
+JSON key rejection) before releasing active screen overrides
+(keep-awake, orientation, status-bar, brightness) and presenting CoreNFC's
+system scan sheet (`NFCNDEFReaderSession` with `invalidateAfterFirstRead: false`,
+gated under `#if canImport(CoreNFC) && os(iOS) && !targetEnvironment(macCatalyst)`).
+Because `NFCNDEFTag` does not expose a hardware UID, completed UIKit results
+omit `tagId`; empty NDEF tags (`NFCReaderError.ndefReaderSessionErrorZeroLengthMessage`)
+settle `completed` with an empty `records` list. For `write-ndef`, `.notSupported`
+(including unformatted tags, as CoreNFC exposes no `NdefFormatable` API) settles
+`unsupported`, `.readOnly` or insufficient tag capacity settles `failed` without
+writing, `formatted` is `false`, and `writeLock` is never invoked. Transient
+`willResignActive` while the CoreNFC sheet is presented does not cancel the
+session; timeout, user cancellation, backgrounding, screen departure, or host
+stop retires the thread-safe flight fence, invalidates the session, skips any
+subsequent tag I/O, and settles once.
+
+Go tests, CLI flag/entitlement/provisioning checks, and executable macOS Swift
+Foundation contract tests (`TestNFCSwiftContracts`, verified against Go's
+`nfc.Request.Accept`) plus iOS Simulator SDK compilation cover the
+implementation. Physical iPhone CoreNFC tag reading and writing, system scan
+sheet UI, and VoiceOver checks are **NOT RUN** (`real-device-required`).
+
 
 ## Foreground motion sensors
 
