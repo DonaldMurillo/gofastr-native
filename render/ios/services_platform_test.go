@@ -2898,7 +2898,8 @@ enum BackgroundJobsChecks {
                 "sync": "dev.gofastr.app.job.sync",
                 "upload": "dev.gofastr.app.job.upload",
                 "clash": "dev.gofastr.app.refresh",
-                "dup": "dev.gofastr.app.job.sync",
+                "dup1": "dev.gofastr.app.job.dup",
+                "dup2": "dev.gofastr.app.job.dup",
                 "unlisted": "dev.gofastr.app.job.unlisted",
                 "BadName": "dev.gofastr.app.job.bad"
             ],
@@ -2906,6 +2907,7 @@ enum BackgroundJobsChecks {
                 "dev.gofastr.app.refresh",
                 "dev.gofastr.app.job.sync",
                 "dev.gofastr.app.job.upload",
+                "dev.gofastr.app.job.dup",
                 "dev.gofastr.app.job.bad"
             ],
             refreshIdentifier: "dev.gofastr.app.refresh",
@@ -3062,9 +3064,9 @@ enum BackgroundJobsChecks {
 
         let expDoneSem = DispatchSemaphore(value: 0)
         let expStartSem = DispatchSemaphore(value: 0)
+        let expCancelSem = DispatchSemaphore(value: 0)
         let expWorkRelease = DispatchSemaphore(value: 0)
         var expireCallback: (() -> Void)?
-        var cancelCalled = false
         var expFinishCount = 0
         postRunCoordinator.handleLaunch(
             name: "sync",
@@ -3076,7 +3078,7 @@ enum BackgroundJobsChecks {
                         _ = expWorkRelease.wait(timeout: .now() + 5)
                     },
                     cancel: {
-                        cancelCalled = true
+                        expCancelSem.signal()
                         expWorkRelease.signal()
                     }
                 )
@@ -3090,8 +3092,8 @@ enum BackgroundJobsChecks {
         precondition(expStartSem.wait(timeout: .now() + 5) == .success)
         expireCallback?()
         precondition(expDoneSem.wait(timeout: .now() + 5) == .success)
-        Thread.sleep(forTimeInterval: 0.05)
-        precondition(cancelCalled && expFinishCount == 1)
+        precondition(expCancelSem.wait(timeout: .now() + 5) == .success)
+        precondition(expFinishCount == 1)
         let expiredStatus = performSync(postRunCoordinator, statusReq.backgroundJob!)
         precondition(expiredStatus.backgroundJob?.phase == "failed" && expiredStatus.backgroundJob?.lastErrorCode == "interrupted")
 

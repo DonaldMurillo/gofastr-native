@@ -179,21 +179,26 @@ struct MobileBackgroundJobConfiguration: Equatable {
             return MobileBackgroundJobConfiguration(jobsByName: [:], allowsFetch: allowsFetch, allowsProcessing: allowsProcessing)
         }
         let permitted = Set(permittedIdentifiers)
-        var resolved: [String: String] = [:]
-        var usedIdentifiers = Set<String>()
-        if let refreshIdentifier, !refreshIdentifier.isEmpty {
-            usedIdentifiers.insert(refreshIdentifier)
+        var identifierCounts: [String: Int] = [:]
+        for (name, raw) in jobsDict {
+            guard MobileBackgroundJobValidation.validName(name),
+                  let identifier = raw as? String,
+                  MobileBackgroundJobValidation.validTaskIdentifier(identifier) else {
+                continue
+            }
+            identifierCounts[identifier, default: 0] += 1
         }
+        var resolved: [String: String] = [:]
         for name in jobsDict.keys.sorted() {
             guard resolved.count < MobileBackgroundJobValidation.maxJobs,
                   MobileBackgroundJobValidation.validName(name),
                   let identifier = jobsDict[name] as? String,
                   MobileBackgroundJobValidation.validTaskIdentifier(identifier),
                   permitted.contains(identifier),
-                  !usedIdentifiers.contains(identifier) else {
+                  identifier != refreshIdentifier,
+                  identifierCounts[identifier] == 1 else {
                 continue
             }
-            usedIdentifiers.insert(identifier)
             resolved[name] = identifier
         }
         return MobileBackgroundJobConfiguration(jobsByName: resolved, allowsFetch: allowsFetch, allowsProcessing: allowsProcessing)
