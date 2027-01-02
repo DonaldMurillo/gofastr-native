@@ -602,6 +602,41 @@ func TestSpeechUsageFlagReachesInfoPlist(t *testing.T) {
 	assertContainsAll(t, "Info.plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)), "<key>NSSpeechRecognitionUsageDescription</key>", "Transcribe speech.")
 }
 
+func TestMotionPurposeFlagsAndPackaging(t *testing.T) {
+	a := nativeApp(t)
+	const key = "NSMotionUsageDescription"
+	assertNotContainsAny(t, "default plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)), key)
+	a.IOSMotionUsage = "Measure pressure & steps."
+	info := renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)
+	wellFormed(t, "motion purpose", info)
+	assertContainsAll(t, "motion plist", string(info), key, "Measure pressure &amp; steps.")
+
+	for _, tc := range []struct{ name, platform, renderer, motion, wantErr string }{
+		{"UIKit", "ios-sim", "native", "Count steps & measure pressure.", ""},
+		{"unconfigured", "ios-sim", "native", "", ""},
+		{"invalid", "ios-sim", "native", "bad\npurpose", "--ios-motion-usage must be"},
+		{"WebView", "ios-sim", "webview", "Count steps.", "--renderer native"},
+		{"Android", "android-emu", "native", "Count steps.", "requires iOS"},
+		{"macOS", "macos", "native", "Count steps.", "--ios-motion-usage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantCode := 0
+			if tc.wantErr != "" {
+				wantCode = 2
+			}
+			if stdout, _ := assertCLI(t, wantCode, tc.wantErr, "build", "--platform", tc.platform, "--renderer", tc.renderer, "--pkg", "../../examples/notes/notesnative", "--dry-run", "--ios-motion-usage", tc.motion); tc.wantErr != "" && stdout != "" {
+				t.Fatalf("unexpected stdout: %s", stdout)
+			}
+		})
+	}
+
+	resolved := resolveBuildApp(t, "--platform", "ios-sim", "--renderer", "native", "--pkg", "../../examples/notes/notesnative", "--ios-motion-usage", " Measure pressure and steps. ")
+	if resolved.IOSMotionUsage != "Measure pressure and steps." {
+		t.Fatalf("IOSMotionUsage = %q", resolved.IOSMotionUsage)
+	}
+	assertContainsAll(t, "resolved plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", resolved)), "<key>NSMotionUsageDescription</key>", "Measure pressure and steps.")
+}
+
 func TestCalendarBuildGating(t *testing.T) {
 	a := app{Renderer: "native", Calendar: true, CalendarUsage: "Read & add selected events"}
 	must(t, validateDeviceFeatures(a, "ios-sim"))

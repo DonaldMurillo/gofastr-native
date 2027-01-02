@@ -86,11 +86,14 @@ func TestMediaControlsAdmissionAndDraft(t *testing.T) {
 		want           bool
 	}{
 		{"native Android publish", "android", SupportAvailable, []string{pub, clr}, true},
+		{"native UIKit publish", "uikit", SupportAvailable, []string{pub, clr}, true},
 		{"older Android without operations", "android", SupportAvailable, nil, false},
+		{"older UIKit without operations", "uikit", SupportAvailable, nil, false},
 		{"clear only rejects publish", "android", SupportAvailable, []string{clr}, false},
+		{"UIKit clear only rejects publish", "uikit", SupportAvailable, []string{clr}, false},
 		{"fallback rejected", "android", SupportFallback, []string{pub}, false},
+		{"UIKit fallback rejected", "uikit", SupportFallback, []string{pub}, false},
 		{"WebView rejected", "webview", SupportAvailable, []string{pub}, false},
-		{"UIKit rejected", "uikit", SupportAvailable, []string{pub}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var continuations int
@@ -221,7 +224,10 @@ func TestAppEventsMediaControlsDiscovery(t *testing.T) {
 		{"no lifecycle", "android", events, false, []string{pub, obs}, SupportAvailable, SupportUnavailable, "expired"},
 		{"no owner", "android", nil, true, []string{pub, obs}, SupportAvailable, SupportUnavailable, "unsupported"},
 		{"closed owner", "android", closed, true, []string{pub, obs}, SupportAvailable, SupportUnavailable, "expired"},
-		{"UIKit", "uikit", events, true, []string{pub, obs}, SupportUnavailable, SupportUnavailable, "unsupported"},
+		{"UIKit full", "uikit", events, true, []string{pub, clr, obs}, SupportAvailable, SupportAvailable, ""},
+		{"UIKit publish only", "uikit", events, true, []string{pub, clr}, SupportAvailable, SupportUnavailable, "unsupported"},
+		{"UIKit no lifecycle", "uikit", events, false, []string{pub, obs}, SupportAvailable, SupportUnavailable, "expired"},
+		{"UIKit no owner", "uikit", nil, true, []string{pub, obs}, SupportAvailable, SupportUnavailable, "unsupported"},
 		{"WebView", "webview", events, true, []string{pub, obs}, SupportUnavailable, SupportUnavailable, "expired"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -245,207 +251,226 @@ func TestAppEventsMediaControlsDiscovery(t *testing.T) {
 }
 
 func TestAppEventsMediaControlsDemandDeliveryAndBackgroundSurvival(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		events := new(AppEvents)
-		defer events.Close()
-		runtime := eventRuntime(t, events, nil)
-		hello := mediaControlsEventHello(t, runtime, "android", true, string(mediacontrols.Publish), string(mediacontrols.Clear), mediacontrols.ObserveControls)
-		send := func(c Command) Reply { return serviceCommand(t, context.Background(), runtime, c) }
-		cmd := func(kind string) Command { return Command{Kind: kind, Connection: hello.Connection} }
-		watch := func(reply Reply, active bool) uint64 {
-			t.Helper()
-			if reply.Error != nil || reply.MediaControlsWatch == nil || reply.MediaControlsWatch.Active != active {
-				t.Fatalf("media-controls interest = %+v, want active %v", reply, active)
-			}
-			return reply.MediaControlsWatch.Generation
-		}
-		wait := func(gen uint64) <-chan Reply {
-			t.Helper()
-			c := cmd("media-controls-interest")
-			c.EventGeneration = gen
-			done := make(chan Reply, 1)
-			go func() { done <- send(c) }()
-			synctest.Wait()
-			noEvent(t, done)
-			return done
-		}
-		deliver := func(gen uint64, ev *mediacontrols.ControlEvent, wantCode string) {
-			t.Helper()
-			c := cmd("media-controls-event")
-			c.EventGeneration, c.MediaControl = gen, ev
-			reply := send(c)
-			if wantCode == "" && reply.Error != nil || wantCode != "" && (reply.Error == nil || reply.Error.Code != wantCode) {
-				t.Fatalf("media-controls event = %+v, want error %q", reply, wantCode)
-			}
-		}
+	for _, renderer := range []string{"android", "uikit"} {
+		t.Run(renderer, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				events := new(AppEvents)
+				defer events.Close()
+				runtime := eventRuntime(t, events, nil)
+				hello := mediaControlsEventHello(t, runtime, renderer, true, string(mediacontrols.Publish), string(mediacontrols.Clear), mediacontrols.ObserveControls)
+				send := func(c Command) Reply { return serviceCommand(t, context.Background(), runtime, c) }
+				cmd := func(kind string) Command { return Command{Kind: kind, Connection: hello.Connection} }
+				watch := func(reply Reply, active bool) uint64 {
+					t.Helper()
+					if reply.Error != nil || reply.MediaControlsWatch == nil || reply.MediaControlsWatch.Active != active {
+						t.Fatalf("media-controls interest = %+v, want active %v", reply, active)
+					}
+					return reply.MediaControlsWatch.Generation
+				}
+				wait := func(gen uint64) <-chan Reply {
+					t.Helper()
+					c := cmd("media-controls-interest")
+					c.EventGeneration = gen
+					done := make(chan Reply, 1)
+					go func() { done <- send(c) }()
+					synctest.Wait()
+					noEvent(t, done)
+					return done
+				}
+				deliver := func(gen uint64, ev *mediacontrols.ControlEvent, wantCode string) {
+					t.Helper()
+					c := cmd("media-controls-event")
+					c.EventGeneration, c.MediaControl = gen, ev
+					reply := send(c)
+					if wantCode == "" && reply.Error != nil || wantCode != "" && (reply.Error == nil || reply.Error.Code != wantCode) {
+						t.Fatalf("media-controls event = %+v, want error %q", reply, wantCode)
+					}
+				}
 
-		idle := watch(send(cmd("media-controls-interest")), false)
-		deliver(idle, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPlay, TimestampNanos: 1}, "stale")
+				idle := watch(send(cmd("media-controls-interest")), false)
+				deliver(idle, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPlay, TimestampNanos: 1}, "stale")
 
-		waiting := wait(idle)
-		dup := cmd("media-controls-interest")
-		dup.EventGeneration = idle
-		if reply := send(dup); reply.Error == nil || reply.Error.Code != "pending" {
-			t.Fatalf("duplicate waiter = %+v, want pending", reply)
-		}
+				waiting := wait(idle)
+				dup := cmd("media-controls-interest")
+				dup.EventGeneration = idle
+				if reply := send(dup); reply.Error == nil || reply.Error.Code != "pending" {
+					t.Fatalf("duplicate waiter = %+v, want pending", reply)
+				}
 
-		controls, cancel := events.SubscribeMediaControls()
-		defer cancel()
-		active := watch(needInterestReply(t, waiting, "subscribe"), true)
+				controls, cancel := events.SubscribeMediaControls()
+				defer cancel()
+				active := watch(needInterestReply(t, waiting, "subscribe"), true)
 
-		deliver(active, nil, "invalid_request")
-		deliver(active, &mediacontrols.ControlEvent{Command: mediacontrols.ActionSeek, SeekPositionMillis: -5, TimestampNanos: 2}, "invalid_request")
-		deliver(active, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPlay, SeekPositionMillis: 100, TimestampNanos: 3}, "invalid_request")
-		deliver(active, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPlay, TimestampNanos: 0}, "invalid_request")
-		noEvent(t, controls)
+				deliver(active, nil, "invalid_request")
+				deliver(active, &mediacontrols.ControlEvent{Command: mediacontrols.ActionSeek, SeekPositionMillis: -5, TimestampNanos: 2}, "invalid_request")
+				deliver(active, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPlay, SeekPositionMillis: 100, TimestampNanos: 3}, "invalid_request")
+				deliver(active, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPlay, TimestampNanos: 0}, "invalid_request")
+				noEvent(t, controls)
 
-		bg := cmd("lifecycle")
-		bg.Lifecycle = Background
-		if reply := send(bg); reply.Error != nil {
-			t.Fatal(reply.Error)
-		}
-		for _, ev := range []mediacontrols.ControlEvent{
-			{Command: mediacontrols.ActionNext, TimestampNanos: 10},
-			{Command: mediacontrols.ActionNext, TimestampNanos: 20},
-			{Command: mediacontrols.ActionSeek, SeekPositionMillis: 42000, TimestampNanos: 30},
-		} {
-			e := ev
-			deliver(active, &e, "")
-			needEvent(t, controls, e)
-		}
+				bg := cmd("lifecycle")
+				bg.Lifecycle = Background
+				if reply := send(bg); reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
+				for _, ev := range []mediacontrols.ControlEvent{
+					{Command: mediacontrols.ActionNext, TimestampNanos: 10},
+					{Command: mediacontrols.ActionNext, TimestampNanos: 20},
+					{Command: mediacontrols.ActionSeek, SeekPositionMillis: 42000, TimestampNanos: 30},
+				} {
+					e := ev
+					deliver(active, &e, "")
+					needEvent(t, controls, e)
+				}
 
-		waiting = wait(active)
-		cancel()
-		closedEvents(t, controls)
-		inactive := watch(needInterestReply(t, waiting, "cancel"), false)
-		deliver(active, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPause, TimestampNanos: 40}, "stale")
-		deliver(inactive, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPause, TimestampNanos: 50}, "stale")
+				waiting = wait(active)
+				cancel()
+				closedEvents(t, controls)
+				inactive := watch(needInterestReply(t, waiting, "cancel"), false)
+				deliver(active, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPause, TimestampNanos: 40}, "stale")
+				deliver(inactive, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPause, TimestampNanos: 50}, "stale")
 
-		waiting = wait(inactive)
-		if reply := send(cmd("events-close")); reply.Error != nil {
-			t.Fatal(reply.Error)
-		}
-		if closedReply := needInterestReply(t, waiting, "events-close"); closedReply.Error == nil || closedReply.Error.Code != "expired" {
-			t.Fatalf("events-close reply = %+v, want expired", closedReply)
-		}
-	})
+				waiting = wait(inactive)
+				if reply := send(cmd("events-close")); reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
+				if closedReply := needInterestReply(t, waiting, "events-close"); closedReply.Error == nil || closedReply.Error.Code != "expired" {
+					t.Fatalf("events-close reply = %+v, want expired", closedReply)
+				}
+			})
+		})
+	}
 }
 
 func TestMediaControlsPublicationSettlesPauseAndStopWhileHidden(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		events := new(AppEvents)
-		defer events.Close()
-		published := make(chan *MediaControlsPublication, 2)
-		playing := mediacontrols.Request{
-			Operation: mediacontrols.Publish, Title: "Podcast", State: mediacontrols.StatePlaying,
-			PlaybackRate: 1, BackgroundAudio: true, AllowedActions: []mediacontrols.Action{mediacontrols.ActionPause, mediacontrols.ActionStop},
-		}
-		app, err := New("/", Route{
-			Path: "/",
-			Screen: func(context.Context, Request) (Screen, error) {
-				return Screen{Title: "Player", Text: "Podcast", Actions: []Action{{ID: "play", Label: "Play"}}}, nil
-			},
-			Actions: map[string]Handle{"play": func(context.Context, Request) (Result, error) {
-				return Result{Service: &ServiceRequest{ID: "media", MediaControls: &playing}}, nil
-			}},
-			Services: map[string]ServiceRespond{"media": func(_ context.Context, _ Request, o ServiceResult) (Result, error) {
-				published <- o.MediaControls
-				return Result{}, nil
-			}},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		runtime, err := NewRuntime(app, RuntimeOptions{Events: events})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hello := func() Reply {
-			return mediaControlsEventHello(t, runtime, "android", true, "publish", "clear", mediacontrols.ObserveControls)
-		}
-		owner, other := hello(), hello()
-		if !owner.MediaControlsUpdates {
-			t.Fatal("Android did not negotiate media controls updates")
-		}
-		send := func(c Command) Reply { return serviceCommand(t, t.Context(), runtime, c) }
-		open := send(Command{Kind: "open", Connection: owner.Connection, Route: "/"})
-		admitted := runFileAction(t, runtime, owner.Connection, open.Instance, "play", "play")
-		if admitted.Error != nil || admitted.ServiceID == "" {
-			t.Fatalf("publish admission = %+v", admitted)
-		}
-		if reply := send(Command{Kind: "service-result", RequestID: "publish-result", Connection: owner.Connection, Instance: open.Instance, Revision: 2, ServiceID: admitted.ServiceID, ServiceResult: &ServiceResult{Status: EffectCompleted, MediaControlsID: "android-media-session"}}); reply.Error != nil {
-			t.Fatal(reply.Error)
-		}
-		publication := <-published
-		if publication == nil {
-			t.Fatal("completed background publish did not return a publication")
-		}
-
-		controls, cancel := events.SubscribeMediaControls()
-		defer cancel()
-		watch := Command{Kind: "media-controls-interest", Connection: owner.Connection}
-		reply := send(watch)
-		if reply.Error != nil || reply.MediaControlsWatch == nil || !reply.MediaControlsWatch.Active {
-			t.Fatalf("initial media controls watch = %+v", reply)
-		}
-		watch.EventGeneration = reply.MediaControlsWatch.Generation
-		if reply := send(Command{Kind: "lifecycle", Connection: owner.Connection, Lifecycle: Background}); reply.Error != nil {
-			t.Fatal(reply.Error)
-		}
-		paused := playing
-		paused.State, paused.PositionMillis, paused.PlaybackRate = mediacontrols.StatePaused, 4200, 0
-		for i, tc := range []struct {
-			remote  mediacontrols.Action
-			request mediacontrols.Request
-		}{
-			{mediacontrols.ActionPause, paused},
-			{mediacontrols.ActionStop, mediacontrols.Request{Operation: mediacontrols.Clear}},
-		} {
-			waiting := make(chan Reply, 1)
-			go func() { waiting <- send(watch) }()
-			synctest.Wait()
-			noEvent(t, waiting)
-			event := mediacontrols.ControlEvent{Command: tc.remote, TimestampNanos: int64(i + 1)}
-			if reply := send(Command{Kind: "media-controls-event", Connection: owner.Connection, EventGeneration: watch.EventGeneration, MediaControl: &event}); reply.Error != nil {
-				t.Fatal(reply.Error)
-			}
-			needEvent(t, controls, event)
-			settled := make(chan ServiceResult, 1)
-			go func() {
-				outcome, err := publication.Update(t.Context(), tc.request)
-				if err != nil {
-					t.Error(err)
+	for _, tc := range []struct {
+		name            string
+		renderer        string
+		backgroundAudio bool
+		sessionID       string
+	}{
+		{"android-background", "android", true, "android-media-session"},
+		{"uikit-background", "uikit", true, "uikit-media-session-bg"},
+		{"uikit-foreground", "uikit", false, "uikit-media-session-fg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				events := new(AppEvents)
+				defer events.Close()
+				published := make(chan *MediaControlsPublication, 2)
+				playing := mediacontrols.Request{
+					Operation: mediacontrols.Publish, Title: "Podcast", State: mediacontrols.StatePlaying,
+					PlaybackRate: 1, BackgroundAudio: tc.backgroundAudio, AllowedActions: []mediacontrols.Action{mediacontrols.ActionPause, mediacontrols.ActionStop},
 				}
-				settled <- outcome
-			}()
-			reply := <-waiting
-			task := reply.MediaControlsUpdate
-			if reply.Error != nil || task == nil || task.Publication != "android-media-session" ||
-				task.Request.Operation != tc.request.Operation || task.Request.State != tc.request.State ||
-				task.Request.PositionMillis != tc.request.PositionMillis || reply.ServiceID != "" || reply.Editor != nil {
-				t.Fatalf("hidden media update = %+v, task = %+v", reply, task)
-			}
-			noEvent(t, settled)
-			if reply := send(Command{Kind: "media-controls-interest", Connection: other.Connection}); reply.MediaControlsUpdate != nil {
-				t.Fatalf("another activity received the media update: %+v", reply)
-			}
-			result := Command{Kind: "media-controls-result", Connection: other.Connection, MediaUpdateID: task.ID, ServiceResult: &ServiceResult{Status: EffectCompleted}}
-			if reply := send(result); reply.Error == nil || reply.Error.Code != "stale" {
-				t.Fatalf("other activity settled the media update: %+v", reply)
-			}
-			result.Connection = owner.Connection
-			if reply := send(result); reply.Error != nil {
-				t.Fatal(reply.Error)
-			}
-			if outcome := <-settled; outcome.Status != EffectCompleted {
-				t.Fatalf("hidden media update outcome = %+v", outcome)
-			}
-			if reply := send(result); reply.Error == nil || reply.Error.Code != "stale" {
-				t.Fatalf("settlement accepted twice: %+v", reply)
-			}
-		}
-		if outcome, err := publication.Update(t.Context(), playing); err != nil || outcome.Status != EffectCancelled {
-			t.Fatalf("clear left a publication that can restart playback: %+v, %v", outcome, err)
-		}
-	})
+				app, err := New("/", Route{
+					Path: "/",
+					Screen: func(context.Context, Request) (Screen, error) {
+						return Screen{Title: "Player", Text: "Podcast", Actions: []Action{{ID: "play", Label: "Play"}}}, nil
+					},
+					Actions: map[string]Handle{"play": func(context.Context, Request) (Result, error) {
+						return Result{Service: &ServiceRequest{ID: "media", MediaControls: &playing}}, nil
+					}},
+					Services: map[string]ServiceRespond{"media": func(_ context.Context, _ Request, o ServiceResult) (Result, error) {
+						published <- o.MediaControls
+						return Result{}, nil
+					}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				runtime, err := NewRuntime(app, RuntimeOptions{Events: events})
+				if err != nil {
+					t.Fatal(err)
+				}
+				hello := func() Reply {
+					return mediaControlsEventHello(t, runtime, tc.renderer, true, "publish", "clear", mediacontrols.ObserveControls)
+				}
+				owner, other := hello(), hello()
+				if !owner.MediaControlsUpdates {
+					t.Fatalf("%s did not negotiate media controls updates", tc.renderer)
+				}
+				send := func(c Command) Reply { return serviceCommand(t, t.Context(), runtime, c) }
+				open := send(Command{Kind: "open", Connection: owner.Connection, Route: "/"})
+				admitted := runFileAction(t, runtime, owner.Connection, open.Instance, "play", "play")
+				if admitted.Error != nil || admitted.ServiceID == "" {
+					t.Fatalf("publish admission = %+v", admitted)
+				}
+				if reply := send(Command{Kind: "service-result", RequestID: "publish-result", Connection: owner.Connection, Instance: open.Instance, Revision: 2, ServiceID: admitted.ServiceID, ServiceResult: &ServiceResult{Status: EffectCompleted, MediaControlsID: tc.sessionID}}); reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
+				publication := <-published
+				if publication == nil {
+					t.Fatal("completed publish did not return a publication")
+				}
+
+				controls, cancel := events.SubscribeMediaControls()
+				defer cancel()
+				watch := Command{Kind: "media-controls-interest", Connection: owner.Connection}
+				reply := send(watch)
+				if reply.Error != nil || reply.MediaControlsWatch == nil || !reply.MediaControlsWatch.Active {
+					t.Fatalf("initial media controls watch = %+v", reply)
+				}
+				watch.EventGeneration = reply.MediaControlsWatch.Generation
+				if tc.backgroundAudio {
+					if reply := send(Command{Kind: "lifecycle", Connection: owner.Connection, Lifecycle: Background}); reply.Error != nil {
+						t.Fatal(reply.Error)
+					}
+				}
+				paused := playing
+				paused.State, paused.PositionMillis, paused.PlaybackRate = mediacontrols.StatePaused, 4200, 0
+				for i, step := range []struct {
+					remote  mediacontrols.Action
+					request mediacontrols.Request
+				}{
+					{mediacontrols.ActionPause, paused},
+					{mediacontrols.ActionStop, mediacontrols.Request{Operation: mediacontrols.Clear}},
+				} {
+					waiting := make(chan Reply, 1)
+					go func() { waiting <- send(watch) }()
+					synctest.Wait()
+					noEvent(t, waiting)
+					event := mediacontrols.ControlEvent{Command: step.remote, TimestampNanos: int64(i + 1)}
+					if reply := send(Command{Kind: "media-controls-event", Connection: owner.Connection, EventGeneration: watch.EventGeneration, MediaControl: &event}); reply.Error != nil {
+						t.Fatal(reply.Error)
+					}
+					needEvent(t, controls, event)
+					settled := make(chan ServiceResult, 1)
+					go func() {
+						outcome, err := publication.Update(t.Context(), step.request)
+						if err != nil {
+							t.Error(err)
+						}
+						settled <- outcome
+					}()
+					reply := <-waiting
+					task := reply.MediaControlsUpdate
+					if reply.Error != nil || task == nil || task.Publication != tc.sessionID ||
+						task.Request.Operation != step.request.Operation || task.Request.State != step.request.State ||
+						task.Request.PositionMillis != step.request.PositionMillis || reply.ServiceID != "" || reply.Editor != nil {
+						t.Fatalf("media update = %+v, task = %+v", reply, task)
+					}
+					noEvent(t, settled)
+					if reply := send(Command{Kind: "media-controls-interest", Connection: other.Connection}); reply.MediaControlsUpdate != nil {
+						t.Fatalf("another host received the media update: %+v", reply)
+					}
+					result := Command{Kind: "media-controls-result", Connection: other.Connection, MediaUpdateID: task.ID, ServiceResult: &ServiceResult{Status: EffectCompleted}}
+					if reply := send(result); reply.Error == nil || reply.Error.Code != "stale" {
+						t.Fatalf("other host settled the media update: %+v", reply)
+					}
+					result.Connection = owner.Connection
+					if reply := send(result); reply.Error != nil {
+						t.Fatal(reply.Error)
+					}
+					if outcome := <-settled; outcome.Status != EffectCompleted {
+						t.Fatalf("media update outcome = %+v", outcome)
+					}
+					if reply := send(result); reply.Error == nil || reply.Error.Code != "stale" {
+						t.Fatalf("settlement accepted twice: %+v", reply)
+					}
+				}
+				if outcome, err := publication.Update(t.Context(), playing); err != nil || outcome.Status != EffectCancelled {
+					t.Fatalf("clear left a publication that can restart playback: %+v, %v", outcome, err)
+				}
+			})
+		})
+	}
 }

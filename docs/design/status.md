@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- UIKit supports [media controls](../../render/ios/docs/services.md#media-controls)
+  through `media-controls/v1` (`publish`, `clear`, `observe-controls`) using
+  public `MediaPlayer` APIs (`MPNowPlayingInfoCenter.default()` and
+  `MPRemoteCommandCenter.shared()`), with `AllowedActions` command filtering,
+  headset `togglePlayPauseCommand` mapping, bounded/clamped seek translation,
+  strictly monotonic positive nanosecond timestamps, live
+  `MediaControlsPublication.Update` and `AppEvents.SubscribeMediaControls()`
+  relay on dedicated wait/control queues, `UIBackgroundModes` `audio` gating
+  for `BackgroundAudio: true` requests, foreground-session cleanup on
+  backgrounding, and unconditional target/metadata teardown on `clear`,
+  `StateStopped`, scene disconnect, termination, or renderer stop. The iOS
+  WebView bridge remains isolated. Go tests, CLI inspection profile checks,
+  and macOS Swift contract/compile checks cover the implementation;
+  physical-device Lock Screen, Control Center, and Bluetooth/headset media-key
+  verification is NOT RUN (`real-device-required`).
+- UIKit supports [foreground motion sensors](../motion.md) through `motion/v1`
+  (`accelerometer`, `gyroscope`, `compass`, and opt-in `barometer` and `steps`
+  via `--ios-motion-usage` / `NSMotionUsageDescription`) using public
+  `CoreMotion` APIs (`CMMotionManager`, `CMAltimeter`, `CMPedometer`) in
+  [services](../../render/ios/docs/services.md#foreground-motion-sensors).
+  Discovery checks hardware availability and `NSMotionUsageDescription` without
+  prompting, omits `barometer` and `steps` when purpose text is absent, reports
+  no operations on iOS Simulator and Mac Catalyst, keeps `motion/v1` isolated
+  from the iOS WebView bridge, and selectively downgrades unsupported operations
+  during `hello`. `MobileMotionEventRelay` runs one `motion-interest` long-poll
+  with 1-slot latest-wins sample coalescing, a 50 ms sampling floor, carried
+  monotonic step counts across transient pauses, and teardown on scene
+  deactivation/background/disconnect, app background, privacy lock, termination,
+  `stop()`, or `deinit`. Go tests, CLI `--ios-motion-usage` and `inspect`
+  profile checks, iOS Simulator `-O` library compilation, and executable macOS
+  Swift contract checks (`TestMotionSwiftContracts`) cover the implementation;
+  physical iOS CoreMotion hardware sampling, Motion & Fitness TCC prompt flows,
+  and VoiceOver checks are NOT RUN (`real-device-required` /
+  `Pending real-device check`).
+- UIKit supports [repeating local reminders](../../render/ios/docs/services.md#reminders-actions-inline-replies-and-badge-counts)
+  through `repeating-notifications/v1` using repeating
+  `UNCalendarNotificationTrigger`s (`every-24-hours` matching `[.hour, .minute, .second]`
+  and `every-7-days` matching `[.weekday, .hour, .minute, .second]`, honoring
+  Apple's 60-second repeating floor). Unlike Android's fixed-interval alarms,
+  iOS repeats at local wall-clock time across DST transitions and reports
+  `unsupported` when a requested first `date`/`time` skips an earlier matching
+  occurrence. Replacement/rescheduling (daily/weekly/one-shot) and cancellation
+  preserve sibling categories and rollback safely on failure, and the durable
+  claim store retains the active token across repeating occurrences while
+  deduplicating each delivery. Legacy `hello` downgrade strips
+  `repeating-notifications/v1` for older Go runtimes, and the iOS WebView bridge
+  remains isolated. Go runtime admission tests, CLI inspection profile checks,
+  and macOS Swift contract/compile checks cover the implementation;
+  physical-device repeating delivery across Low Power Mode and reboot is NOT RUN
+  (`real-device-required`).
 - Desktop GPU (`render/desktop`) expands macOS and Linux shared file and desktop
   APIs: macOS GPU adds pure-Go AppKit file dialogs (`NSOpenPanel`/`NSSavePanel`)
   for bounded Open/Save, `stream`, `multi-import`, and root-pinned

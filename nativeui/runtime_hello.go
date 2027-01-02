@@ -88,7 +88,7 @@ func (runtime *Runtime) hello(command Command, reply Reply) Reply {
 func applyRendererPolicy(contract *Contract, reply *Reply) {
 	android := contract.Renderer == "android"
 	mobile := android || contract.Renderer == "uikit"
-	mediaControlsRenderer := android || contract.Renderer == "win32" || contract.Renderer == "gpu"
+	mediaControlsRenderer := mobile || contract.Renderer == "win32" || contract.Renderer == "gpu"
 	notificationExtras := mobile
 	androidOrWebView := android || contract.Renderer == "webview"
 	localeRead := androidOrWebView || contract.Renderer == "win32" || contract.Renderer == "gpu"
@@ -124,9 +124,8 @@ func applyRendererPolicy(contract *Contract, reply *Reply) {
 					operation == string(location.StartBackground) ||
 					operation == string(location.StopBackground)))
 		})
-		delete(contract.Operations, CapabilityMotion)
-		if contract.Capabilities[CapabilityMotion] == SupportAvailable || contract.Capabilities[CapabilityMotion] == SupportFallback {
-			contract.Capabilities[CapabilityMotion] = SupportUnavailable
+		if !reply.AppEvents || !mobile {
+			stripMotionCapability(contract)
 		}
 	}
 	contract.dropOperations(CapabilityMediaControls, func(operation string) bool {
@@ -149,6 +148,13 @@ func applyRendererPolicy(contract *Contract, reply *Reply) {
 	reply.MediaControlsUpdates = reply.MediaControlEvents &&
 		contract.OperationSupport(CapabilityMediaControls, string(mediacontrols.Publish)) == SupportAvailable &&
 		contract.OperationSupport(CapabilityMediaControls, string(mediacontrols.Clear)) == SupportAvailable
+}
+
+func stripMotionCapability(contract *Contract) {
+	delete(contract.Operations, CapabilityMotion)
+	if contract.Capabilities[CapabilityMotion] == SupportAvailable || contract.Capabilities[CapabilityMotion] == SupportFallback {
+		contract.Capabilities[CapabilityMotion] = SupportUnavailable
+	}
 }
 
 // dropOperations reports whether the last advertised operation was removed.

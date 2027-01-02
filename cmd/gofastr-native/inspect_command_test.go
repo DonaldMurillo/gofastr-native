@@ -707,8 +707,12 @@ func TestInspectNotificationAttachmentProfiles(t *testing.T) {
 	findInspectProfile(t, "android")
 	findInspectProfile(t, "uikit")
 	for _, p := range inspectcmd.InspectProfiles() {
-		if slices.Contains(p.Operations["notifications/v1"], "attachment") != (p.Name == "android" || p.Name == "uikit") {
+		mobile := p.Name == "android" || p.Name == "uikit"
+		if slices.Contains(p.Operations["notifications/v1"], "attachment") != mobile {
 			t.Errorf("%s notifications ops=%v", p.Name, p.Operations["notifications/v1"])
+		}
+		if (p.Caps["repeating-notifications/v1"] == "available") != mobile {
+			t.Errorf("%s repeating-notifications=%q", p.Name, p.Caps["repeating-notifications/v1"])
 		}
 	}
 }
@@ -751,12 +755,12 @@ func TestInspectStreamShareProfiles(t *testing.T) {
 }
 
 func TestInspectWindowsMediaControlsProfiles(t *testing.T) {
-	for _, n := range []string{"win32", "windows-gpu"} {
+	for _, n := range []string{"uikit", "win32", "windows-gpu"} {
 		if p := findInspectProfile(t, n); p.Caps["media-controls/v1"] != "available" || !slices.Equal(p.Operations["media-controls/v1"], []string{"publish", "clear", "observe-controls"}) {
 			t.Fatalf("%s media-controls: %+v", n, p)
 		}
 	}
-	for _, n := range []string{"gpu", "linux-gpu-portal"} {
+	for _, n := range []string{"ios-webview", "gpu", "linux-gpu-portal"} {
 		if p := findInspectProfile(t, n); p.Caps["media-controls/v1"] != "" || len(p.Operations["media-controls/v1"]) != 0 {
 			t.Fatalf("%s unexpected media-controls: %+v", n, p)
 		}

@@ -408,6 +408,9 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 		if len(statusBarActions(ctx)) > 0 {
 			rows = append(rows, nativeui.Row{ID: "status-bar", Title: "Status-bar icons", Destination: statusBarPath})
 		}
+		if len(mediaControlsActions(ctx)) > 0 {
+			rows = append(rows, nativeui.Row{ID: "media-controls", Title: "Media controls", Destination: mediaControlsPath})
+		}
 		actions := []nativeui.Action{{ID: "scan", Label: "Scan code", Primary: true}}
 		if contract, ok := nativeui.RendererContract(ctx); ok {
 			if _, ok := contract.Capabilities[nativeui.CapabilitySystemHandoff]; ok {
@@ -548,6 +551,7 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 			}},
 		},
 		statusBarRoute(),
+		mediaControlsRoute(),
 	}
 	routes = append(routes, newOrientationRoute())
 	return nativeui.NewWithExtensions(Root(), []extension.Definition{barcodeext.Definition()}, append(routes, newLocationRoutes()...)...)

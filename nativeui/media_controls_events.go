@@ -13,8 +13,8 @@ const mediaControlsChannelCapacity = 16
 // MediaControlsPublication identifies the renderer session that completed an
 // active Now Playing publication. Keep it with the player to update Now Playing
 // asynchronously, including after a remote transport command or audio focus
-// change. On Android, updates must retain BackgroundAudio; on Windows desktop
-// renderers, BackgroundAudio is optional.
+// change. On Android, updates must retain BackgroundAudio; on UIKit and Windows
+// desktop renderers, BackgroundAudio is optional.
 type MediaControlsPublication struct {
 	events                 *AppEvents
 	connection             string
@@ -38,7 +38,8 @@ type mediaControlsPending struct {
 
 // Update publishes a new state or clears this publication. It cannot start a
 // new session. On Android, pass BackgroundAudio for publish requests to keep
-// the session available while hidden. Update waits for the renderer outcome.
+// the session available while hidden. On UIKit, BackgroundAudio requires
+// UIBackgroundModes to include audio. Update waits for the renderer outcome.
 // If ctx ends after delivery, the renderer may already have applied the request.
 func (publication *MediaControlsPublication) Update(ctx context.Context, request mediacontrols.Request) (ServiceResult, error) {
 	if err := request.Validate(); err != nil {
@@ -109,9 +110,10 @@ func (events *AppEvents) mediaControlsPublication(connection, id string) *MediaC
 }
 
 // SubscribeMediaControls receives bounded remote transport commands from
-// OS media controls (such as Android lock-screen/notification/headset controls
-// or Windows System Media Transport Controls) while a supporting renderer is
-// connected. A slow reader drops the oldest queued command.
+// OS media controls (such as Android lock-screen/notification/headset controls,
+// iOS Control Center/Lock Screen/headset controls, or Windows System Media
+// Transport Controls) while a supporting renderer is connected. A slow reader
+// drops the oldest queued command.
 // Cancel drains pending commands and closes the channel. Cancel is safe to call twice.
 func (events *AppEvents) SubscribeMediaControls() (<-chan mediacontrols.ControlEvent, func()) {
 	events.mu.Lock()

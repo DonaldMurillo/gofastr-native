@@ -109,11 +109,12 @@ capability requirements before a screen opens.
 Repeating reminders require `repeating-notifications/v1`, and notification
 action buttons require `notification-actions/v1`. The runtime checks for
 available support before admitting a repeat or action buttons so renderers
-without support (including UIKit, WebView, and older hosts) fail explicitly
+without support (including WebView and older hosts) fail explicitly
 with `unsupported` instead of silently dropping the repeat or buttons. Android
 displays at most three action buttons per notification (`notifications.MaxActions`),
 and every action route must be registered on the Go app. See
-[Android local reminders](../android.md#local-reminders).
+[Android local reminders](../android.md#local-reminders) and
+[UIKit reminders](../../render/ios/docs/services.md#reminders-actions-inline-replies-and-badge-counts).
 
 ### Reading clipboard text
 

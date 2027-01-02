@@ -680,8 +680,8 @@ struct MobileHelloNegotiation {
         "slider/v1",
         "progress/v1", "pdf-preview/v1", "print/v1",
         "table/v1", "grid/v1", "rich-text/v1",
-        "sectioned-list/v1", "list-reorder/v1", "store-review/v1", "app-settings/v1", "keep-awake/v1", "screen-orientation/v1", "status-bar/v1", "window-brightness/v1",
-        "notification-actions/v1", "passkeys/v1",
+        "sectioned-list/v1", "list-reorder/v1", "store-review/v1", "app-settings/v1", "keep-awake/v1", "screen-orientation/v1", "status-bar/v1", "window-brightness/v1", "motion/v1", "media-controls/v1",
+        "repeating-notifications/v1", "notification-actions/v1", "passkeys/v1",
         "widget-actions/v1", "quick-actions/v1", "spotlight/v1",
         "view/v1", "view-patch/v1", "viewport/v1"
     ]
@@ -834,6 +834,42 @@ struct MobileHelloNegotiation {
                 capabilities["audio/v1"] = "unavailable"
             }
             return true
+        }
+        if message.contains(#""media-controls/v1""#) {
+            if message.contains("observe-controls"), removeOperations(["observe-controls"], for: "media-controls/v1") {
+                return true
+            }
+            if message.contains("invalid operation") {
+                let removedOps = operations.removeValue(forKey: "media-controls/v1") != nil
+                let removedCap = capabilities.removeValue(forKey: "media-controls/v1") != nil
+                return removedOps || removedCap
+            }
+        }
+        let isMotionOpError = message == #"nativeui: invalid operation for capability "motion/v1""# ||
+            message == #"nativeui: invalid operations for capability "motion/v1""# ||
+            (message.contains(#""motion/v1""#) && message.contains("invalid operation"))
+        if isMotionOpError, let existingMotion = operations["motion/v1"], !existingMotion.isEmpty {
+            let candidates = ["steps", "barometer", "compass", "gyroscope", "accelerometer"]
+            var removed = false
+            for op in candidates where message.contains("\"\(op)\"") {
+                if removeOperations([op], for: "motion/v1") {
+                    removed = true
+                }
+            }
+            if !removed {
+                for op in candidates where existingMotion.contains(op) {
+                    if removeOperations([op], for: "motion/v1") {
+                        removed = true
+                        break
+                    }
+                }
+            }
+            if removed {
+                if operations["motion/v1"] == nil {
+                    capabilities.removeValue(forKey: "motion/v1")
+                }
+                return true
+            }
         }
         let prefix = "nativeui: invalid capability \""
         let suffix = "\""

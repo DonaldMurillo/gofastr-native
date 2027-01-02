@@ -89,6 +89,7 @@ Flags (build, run):
   --microphone-usage  optional microphone purpose text; empty disables recording
                 and Android speech recognition
   --speech-usage      optional native iOS dictation purpose text; requires --microphone-usage
+  --ios-motion-usage  optional native iOS Motion & Fitness purpose text (NSMotionUsageDescription) for barometer and step-counter sensors
   --url-scheme  optional application-specific deep-link scheme (native renderer)
   --ios-app-intents ./cmd/shortcuts  run a Go command declaring Siri and Shortcuts
                 actions for the native iOS host (skipped in dry runs)
