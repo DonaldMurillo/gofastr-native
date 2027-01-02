@@ -373,35 +373,39 @@ func TestReadPlayBillingConfig(t *testing.T) {
 		m.SetBit(m, 0, 1)
 		return &rsa.PublicKey{N: m, E: 65537}
 	}
-	key, products, subs := encodeKey(rsaKey(2048)), []string{"demo.unlock", "demo.extra_1"}, []string{"demo.monthly", "demo.annual"}
+	key, products, consumables, subs := encodeKey(rsaKey(2048)), []string{"demo.unlock", "demo.extra_1"}, []string{"demo.coins", "demo.pack_5"}, []string{"demo.monthly", "demo.annual"}
 	excess := make([]string, iap.MaxProductIDs+1)
 	for i := range excess {
 		excess[i] = fmt.Sprintf("demo.item_%d", i)
 	}
 	for _, tc := range []struct {
-		name, key, padding, wantError string
-		products, subscriptions       []string
+		name, key, padding, wantError        string
+		products, consumables, subscriptions []string
 	}{
-		{"valid non-consumables", key, "", "", products, nil},
-		{"valid subscriptions", key, "", "", nil, subs},
-		{"valid mixed catalog", key, "", "", products, subs},
-		{"quote", key, "", "invalid or duplicate", []string{`demo."unlock`}, nil},
-		{"backslash", key, "", "invalid or duplicate", []string{`demo.\unlock`}, nil},
-		{"uppercase", key, "", "invalid or duplicate", []string{"demo.Unlock"}, nil},
-		{"duplicate", key, "", "invalid or duplicate", []string{"demo.unlock", "demo.unlock"}, nil},
-		{"duplicate across sections", key, "", "invalid or duplicate", []string{"demo.unlock"}, []string{"demo.unlock"}},
-		{"invalid subscription id", key, "", "invalid or duplicate", nil, []string{"Demo.Monthly"}},
-		{"empty catalog", key, "", "must contain", nil, nil},
-		{"too many products", key, "", "must contain", excess, nil},
-		{"too many combined products", key, "", "must contain", excess[:60], excess[60:]},
-		{"non RSA key", encodeKey(make(ed25519.PublicKey, ed25519.PublicKeySize)), "", "2048-bit RSA", products, nil},
-		{"short RSA key", encodeKey(rsaKey(1024)), "", "2048-bit RSA", products, nil},
-		{"invalid Base64", "invalid base64", "", "Base64", products, nil},
-		{"oversized file", key, strings.Repeat(" ", 16<<10), "at most 16 KiB", products, nil},
+		{"valid non-consumables", key, "", "", products, nil, nil},
+		{"valid consumables", key, "", "", nil, consumables, nil},
+		{"valid subscriptions", key, "", "", nil, nil, subs},
+		{"valid mixed catalog", key, "", "", products, consumables, subs},
+		{"quote", key, "", "invalid or duplicate", []string{`demo."unlock`}, nil, nil},
+		{"backslash", key, "", "invalid or duplicate", []string{`demo.\unlock`}, nil, nil},
+		{"uppercase", key, "", "invalid or duplicate", []string{"demo.Unlock"}, nil, nil},
+		{"duplicate", key, "", "invalid or duplicate", []string{"demo.unlock", "demo.unlock"}, nil, nil},
+		{"duplicate across nonConsumables and subscriptions", key, "", "invalid or duplicate", []string{"demo.unlock"}, nil, []string{"demo.unlock"}},
+		{"duplicate across nonConsumables and consumables", key, "", "invalid or duplicate", []string{"demo.unlock"}, []string{"demo.unlock"}, nil},
+		{"duplicate across consumables and subscriptions", key, "", "invalid or duplicate", nil, []string{"demo.monthly"}, []string{"demo.monthly"}},
+		{"invalid consumable id", key, "", "invalid or duplicate", nil, []string{"Demo.Coins"}, nil},
+		{"invalid subscription id", key, "", "invalid or duplicate", nil, nil, []string{"Demo.Monthly"}},
+		{"empty catalog", key, "", "must contain", nil, nil, nil},
+		{"too many products", key, "", "must contain", excess, nil, nil},
+		{"too many combined products", key, "", "must contain", excess[:40], excess[40:70], excess[70:]},
+		{"non RSA key", encodeKey(make(ed25519.PublicKey, ed25519.PublicKeySize)), "", "2048-bit RSA", products, nil, nil},
+		{"short RSA key", encodeKey(rsaKey(1024)), "", "2048-bit RSA", products, nil, nil},
+		{"invalid Base64", "invalid base64", "", "Base64", products, nil, nil},
+		{"oversized file", key, strings.Repeat(" ", 16<<10), "at most 16 KiB", products, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "catalog.json")
-			if err := os.WriteFile(file, append(mustMarshalJSON(t, playBillingConfig{LicenseKey: tc.key, Products: tc.products, Subscriptions: tc.subscriptions}), tc.padding...), 0o600); err != nil {
+			if err := os.WriteFile(file, append(mustMarshalJSON(t, playBillingConfig{LicenseKey: tc.key, Products: tc.products, Consumables: tc.consumables, Subscriptions: tc.subscriptions}), tc.padding...), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			cfg, err := readPlayBillingConfig(file)
@@ -409,7 +413,7 @@ func TestReadPlayBillingConfig(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("err = %v, want %s", err, tc.wantError)
 				}
-			} else if err != nil || cfg.LicenseKey != key || !slices.Equal(cfg.Products, tc.products) || !slices.Equal(cfg.Subscriptions, tc.subscriptions) {
+			} else if err != nil || cfg.LicenseKey != key || !slices.Equal(cfg.Products, tc.products) || !slices.Equal(cfg.Consumables, tc.consumables) || !slices.Equal(cfg.Subscriptions, tc.subscriptions) {
 				t.Fatalf("valid config failed: %v", err)
 			}
 		})
@@ -459,15 +463,17 @@ func TestAndroidPlayBillingOptIn(t *testing.T) {
 	}
 	manifest, activity, sources := build(base)
 	if strings.Contains(manifest, "com.android.vending.BILLING") || strings.Contains(activity, "PlayBilling") || len(androidLibraryInputs(base)) != 0 ||
-		slices.ContainsFunc(sources, func(s string) bool { return filepath.Base(s) == "PlayBilling.java" }) {
+		slices.ContainsFunc(sources, func(s string) bool { return filepath.Base(s) == "PlayBilling.java" }) ||
+		slices.Contains(newReleaseReport(base, "android-emu").Features, "play-billing") {
 		t.Fatal("default native build includes Play Billing")
 	}
 	base.PlayBillingConfig, base.PlayBillingLibs = "catalog.json", "play-libs"
-	base.PlayBilling.Products, base.PlayBilling.Subscriptions = []string{"demo.unlock"}, []string{"demo.monthly"}
+	base.PlayBilling.Products, base.PlayBilling.Subscriptions, base.PlayBilling.Consumables = []string{"demo.unlock"}, []string{"demo.monthly"}, []string{"demo.coins"}
 	_, activity, sources = build(base)
-	assertContainsAll(t, "activity", activity, "PlayBilling.create", `java.util.Arrays.asList("demo.unlock"),`, `java.util.Arrays.asList("demo.monthly"));`)
-	if !slices.ContainsFunc(sources, func(s string) bool { return filepath.Base(s) == "PlayBilling.java" }) || base.MinSDK != 24 {
-		t.Fatal("opt-in build did not preserve API 24 and include PlayBilling.java")
+	assertContainsAll(t, "activity", activity, "PlayBilling.create", `java.util.Arrays.asList("demo.unlock"),`, `java.util.Arrays.asList("demo.monthly"),`, `java.util.Arrays.asList("demo.coins"));`)
+	if !slices.ContainsFunc(sources, func(s string) bool { return filepath.Base(s) == "PlayBilling.java" }) || base.MinSDK != 24 ||
+		!slices.Contains(newReleaseReport(base, "android-emu").Features, "play-billing") {
+		t.Fatal("opt-in build did not preserve API 24, include PlayBilling.java, and report play-billing")
 	}
 	if validateDeviceFeatures(base, "ios-sim") == nil {
 		t.Fatal("accepted Play Billing on iOS")
@@ -545,7 +551,13 @@ public class GofastrActivity {
 ` + admission + `
     private void apply(Frame f, JSONObject response, JSONObject reply, long actionGeneration, long generation, boolean brightnessResult, KeepAwake.Scope scope, BooleanSupplier clipboardOwner, long orientationLease, boolean orientationReceipt) {
         JSONObject service = response.optJSONObject("service"); Long lease = null; ` + admitted + apply + ` }
-    public static final class MainHandler { public void post(Runnable r){r.run();} public void postDelayed(Runnable r, long m){} public void removeCallbacks(Runnable r){} }
+    public static final class MainHandler {
+        private final List<Runnable> delayed = new ArrayList<>();
+        public void post(Runnable r){r.run();}
+        public void postDelayed(Runnable r, long m){ if (m < 1_000) delayed.add(r); }
+        public void removeCallbacks(Runnable r){ delayed.remove(r); }
+        public void drainDelayed(){ while (!delayed.isEmpty()) delayed.remove(0).run(); }
+    }
     public static final class PackageManager { public Object resolveService(Intent i, int f){return new Object();} }
     public final MainHandler main = new MainHandler(); private final String pkg;
     public GofastrActivity(String p) { pkg = p; } public String getPackageName() { return pkg; } public PackageManager getPackageManager() { return new PackageManager(); }
@@ -560,6 +572,8 @@ public class GofastrActivity {
 			"com/android/billingclient/api/PurchasesResponseListener.java":           `package com.android.billingclient.api; import java.util.List; public interface PurchasesResponseListener { void onQueryPurchasesResponse(BillingResult r, List<Purchase> p); }`,
 			"com/android/billingclient/api/AcknowledgePurchaseParams.java":           `package com.android.billingclient.api; public class AcknowledgePurchaseParams { public final String token; AcknowledgePurchaseParams(String t){token=t;} public static Builder newBuilder(){return new Builder();} public static class Builder { private String t; public Builder setPurchaseToken(String v){t=v;return this;} public AcknowledgePurchaseParams build(){return new AcknowledgePurchaseParams(t);} } }`,
 			"com/android/billingclient/api/AcknowledgePurchaseResponseListener.java": `package com.android.billingclient.api; public interface AcknowledgePurchaseResponseListener { void onAcknowledgePurchaseResponse(BillingResult r); }`,
+			"com/android/billingclient/api/ConsumeParams.java":                       `package com.android.billingclient.api; public class ConsumeParams { public final String token; ConsumeParams(String t){token=t;} public static Builder newBuilder(){return new Builder();} public static class Builder { private String t; public Builder setPurchaseToken(String v){t=v;return this;} public ConsumeParams build(){return new ConsumeParams(t);} } }`,
+			"com/android/billingclient/api/ConsumeResponseListener.java":             `package com.android.billingclient.api; public interface ConsumeResponseListener { void onConsumeResponse(BillingResult r, String purchaseToken); }`,
 			"com/android/billingclient/api/QueryProductDetailsParams.java": `package com.android.billingclient.api;
 import java.util.*;
 public class QueryProductDetailsParams {
@@ -611,17 +625,18 @@ public class Purchase {
 import java.util.*; import java.util.function.*;
 public class BillingClient {
     public static class ProductType { public static final String INAPP="inapp", SUBS="subs"; }
-    public static class BillingResponseCode { public static final int OK=0, USER_CANCELED=1, BILLING_UNAVAILABLE=3, FEATURE_NOT_SUPPORTED=-2, ITEM_ALREADY_OWNED=7, ERROR=6; }
+    public static class BillingResponseCode { public static final int SERVICE_DISCONNECTED=-1, OK=0, USER_CANCELED=1, BILLING_UNAVAILABLE=3, FEATURE_NOT_SUPPORTED=-2, ITEM_ALREADY_OWNED=7, ITEM_NOT_OWNED=8, ERROR=6; }
     public static class Stub {
         public static List<ProductDetails> inappProducts=List.of(), subsProducts=List.of(); public static List<Purchase> inappPurchases=List.of(), subsPurchases=List.of();
-        public static int inappQueryCode, subsQueryCode, subsDetailsCode, connectCount, launchCount, endCount;
-        public static List<String> queriedProductTypes=new ArrayList<>(), queriedOwnershipTypes=new ArrayList<>(), ackTokens=new ArrayList<>();
+        public static int inappQueryCode, subsQueryCode, subsDetailsCode, consumeCode, connectCount, launchCount, endCount, autoReconnectCount;
+        public static boolean disconnectOnceOnConnect;
+        public static List<String> queriedProductTypes=new ArrayList<>(), queriedOwnershipTypes=new ArrayList<>(), ackTokens=new ArrayList<>(), consumedTokens=new ArrayList<>();
         public static BiFunction<BillingClient, BillingFlowParams, BillingResult> onLaunch; public static Consumer<Runnable> detailsCallback=Runnable::run;
-        public static void reset() { inappProducts=subsProducts=List.of(); inappPurchases=subsPurchases=List.of(); inappQueryCode=subsQueryCode=subsDetailsCode=connectCount=launchCount=endCount=0; queriedProductTypes=new ArrayList<>(); queriedOwnershipTypes=new ArrayList<>(); ackTokens=new ArrayList<>(); onLaunch=null; detailsCallback=Runnable::run; }
+        public static void reset() { inappProducts=subsProducts=List.of(); inappPurchases=subsPurchases=List.of(); inappQueryCode=subsQueryCode=subsDetailsCode=consumeCode=connectCount=launchCount=endCount=autoReconnectCount=0; disconnectOnceOnConnect=false; queriedProductTypes=new ArrayList<>(); queriedOwnershipTypes=new ArrayList<>(); ackTokens=new ArrayList<>(); consumedTokens=new ArrayList<>(); onLaunch=null; detailsCallback=Runnable::run; }
     }
     public final PurchasesUpdatedListener listener; BillingClient(PurchasesUpdatedListener l){listener=l;} public static Builder newBuilder(Object c){return new Builder();}
-    public static class Builder { private PurchasesUpdatedListener l; public Builder setListener(PurchasesUpdatedListener v){l=v;return this;} public Builder enablePendingPurchases(PendingPurchasesParams p){return this;} public BillingClient build(){return new BillingClient(l);} }
-    public void startConnection(BillingClientStateListener l){Stub.connectCount++; l.onBillingSetupFinished(new BillingResult(BillingResponseCode.OK));}
+    public static class Builder { private PurchasesUpdatedListener l; public Builder setListener(PurchasesUpdatedListener v){l=v;return this;} public Builder enablePendingPurchases(PendingPurchasesParams p){return this;} public Builder enableAutoServiceReconnection(){Stub.autoReconnectCount++; return this;} public BillingClient build(){return new BillingClient(l);} }
+    public void startConnection(BillingClientStateListener l){Stub.connectCount++; if (Stub.disconnectOnceOnConnect) { Stub.disconnectOnceOnConnect = false; l.onBillingServiceDisconnected(); return; } l.onBillingSetupFinished(new BillingResult(BillingResponseCode.OK));}
     public void queryProductDetailsAsync(QueryProductDetailsParams p, ProductDetailsResponseListener l) {
         String type = p.products.get(0).type; Stub.queriedProductTypes.add(type); Set<String> w = new HashSet<>(); for (var pr : p.products) w.add(pr.id);
         List<ProductDetails> m = new ArrayList<>(); for (var d : (ProductType.INAPP.equals(type) ? Stub.inappProducts : Stub.subsProducts)) if (w.contains(d.getProductId())) m.add(d);
@@ -630,12 +645,13 @@ public class BillingClient {
     public BillingResult launchBillingFlow(Object a, BillingFlowParams p){Stub.launchCount++; return Stub.onLaunch!=null ? Stub.onLaunch.apply(this, p) : new BillingResult(BillingResponseCode.ERROR);}
     public void queryPurchasesAsync(QueryPurchasesParams p, PurchasesResponseListener l){Stub.queriedOwnershipTypes.add(p.type); boolean in=ProductType.INAPP.equals(p.type); int c=in?Stub.inappQueryCode:Stub.subsQueryCode; l.onQueryPurchasesResponse(new BillingResult(c), c==BillingResponseCode.OK?(in?Stub.inappPurchases:Stub.subsPurchases):List.of());}
     public void acknowledgePurchase(AcknowledgePurchaseParams p, AcknowledgePurchaseResponseListener l){Stub.ackTokens.add(p.token); l.onAcknowledgePurchaseResponse(new BillingResult(BillingResponseCode.OK));}
+    public void consumeAsync(ConsumeParams p, ConsumeResponseListener l){Stub.consumedTokens.add(p.token); l.onConsumeResponse(new BillingResult(Stub.consumeCode), p.token);}
     public void endConnection(){Stub.endCount++;}
 }`,
 		},
 	))
 	var wire bytes.Buffer
-	for _, sc := range []string{"expired", "legacy", "mixed"} {
+	for _, sc := range []string{"expired", "legacy", "consumables", "mixed"} {
 		t.Run(sc, func(t *testing.T) {
 			wire.Write(runAndroidJavaClass(t, classes, "dev.gofastr.nativeui.PlayBillingAdapterTest", sc))
 		})
@@ -644,7 +660,7 @@ public class BillingClient {
 		return
 	}
 	output := wire.String()
-	assertNotContainsAny(t, "PlayBilling wire", output, "secret-inapp-token-value", "secret-sub-token-value")
+	assertNotContainsAny(t, "PlayBilling wire", output, "secret-inapp-token-value", "secret-coins-token-value", "secret-sub-token-value")
 	observed := map[string]nativeui.ServiceResult{}
 	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(line), "WIRE|") {
@@ -677,10 +693,16 @@ public class BillingClient {
 			inspect(res)
 		}
 	}
-	checkWire("products", iap.Request{Operation: iap.Products, ProductIDs: []string{"demo.unlock", "demo.monthly", "demo.broken", "demo.annual", "demo.unlisted"}}, nativeui.EffectCompleted, func(r nativeui.ServiceResult) {
-		if len(r.IAP.Products) != 2 || r.IAP.Products[0].ID != "demo.unlock" || r.IAP.Products[0].Type != iap.NonConsumable || r.IAP.Products[0].DisplayPrice != "$2.99" ||
-			r.IAP.Products[1].ID != "demo.monthly" || r.IAP.Products[1].Type != iap.AutoRenewable || r.IAP.Products[1].DisplayPrice != "$4.99" {
+	checkWire("products", iap.Request{Operation: iap.Products, ProductIDs: []string{"demo.unlock", "demo.coins", "demo.monthly", "demo.broken", "demo.annual", "demo.unlisted"}}, nativeui.EffectCompleted, func(r nativeui.ServiceResult) {
+		if len(r.IAP.Products) != 3 || r.IAP.Products[0].ID != "demo.unlock" || r.IAP.Products[0].Type != iap.NonConsumable || r.IAP.Products[0].DisplayPrice != "$2.99" ||
+			r.IAP.Products[1].ID != "demo.coins" || r.IAP.Products[1].Type != iap.Consumable || r.IAP.Products[1].DisplayPrice != "$0.99" ||
+			r.IAP.Products[2].ID != "demo.monthly" || r.IAP.Products[2].Type != iap.AutoRenewable || r.IAP.Products[2].DisplayPrice != "$4.99" {
 			t.Fatalf("products: %+v", r.IAP.Products)
+		}
+	})
+	checkWire("products_reconnected", iap.Request{Operation: iap.Products, ProductIDs: []string{"demo.unlock"}}, nativeui.EffectCompleted, func(r nativeui.ServiceResult) {
+		if len(r.IAP.Products) != 1 || r.IAP.Products[0].ID != "demo.unlock" {
+			t.Fatalf("products_reconnected: %+v", r.IAP.Products)
 		}
 	})
 	checkWire("purchase_sub", iap.Request{Operation: iap.Purchase, ProductID: "demo.monthly"}, nativeui.EffectCompleted, func(r nativeui.ServiceResult) {
@@ -699,6 +721,41 @@ public class BillingClient {
 			t.Fatalf("entitlements: %+v", r.IAP.Transactions)
 		}
 	})
+	checkWire("updates_mixed", iap.Request{Operation: iap.Updates}, nativeui.EffectCompleted, func(r nativeui.ServiceResult) {
+		if len(r.IAP.Transactions) != 2 || r.IAP.Transactions[0].Type != iap.Consumable || r.IAP.Transactions[1].Type != iap.AutoRenewable {
+			t.Fatalf("updates_mixed: %+v", r.IAP.Transactions)
+		}
+	})
+	checkWire("consumables_only_entitlements", iap.Request{Operation: iap.Entitlements}, nativeui.EffectCompleted, func(r nativeui.ServiceResult) {
+		if len(r.IAP.Transactions) != 0 {
+			t.Fatalf("consumables_only_entitlements: %+v", r.IAP.Transactions)
+		}
+	})
+	checkWire("consumable_purchase", iap.Request{Operation: iap.Purchase, ProductID: "demo.coins"}, nativeui.EffectCompleted, func(r nativeui.ServiceResult) {
+		if r.IAP.PurchaseState != iap.Purchased || r.IAP.Transaction == nil || r.IAP.Transaction.Type != iap.Consumable {
+			t.Fatalf("consumable_purchase: %+v", r.IAP)
+		}
+	})
+	coinsTxID := observed["consumable_purchase"].IAP.Transaction.ID
+	checkWire("consumable_updates_before", iap.Request{Operation: iap.Updates}, nativeui.EffectCompleted, func(r nativeui.ServiceResult) {
+		if len(r.IAP.Transactions) != 1 || r.IAP.Transactions[0].ID != coinsTxID || r.IAP.Transactions[0].Type != iap.Consumable {
+			t.Fatalf("consumable_updates_before: %+v", r.IAP.Transactions)
+		}
+	})
+	checkWire("consumable_finish", iap.Request{Operation: iap.Finish, TransactionID: coinsTxID}, nativeui.EffectCompleted, nil)
+	checkWire("consumable_finish_idempotent", iap.Request{Operation: iap.Finish, TransactionID: coinsTxID}, nativeui.EffectCompleted, nil)
+	checkWire("consumable_updates_after", iap.Request{Operation: iap.Updates}, nativeui.EffectCompleted, func(r nativeui.ServiceResult) {
+		if len(r.IAP.Transactions) != 0 {
+			t.Fatalf("consumable_updates_after: %+v", r.IAP.Transactions)
+		}
+	})
+	checkWire("consumable_repurchase", iap.Request{Operation: iap.Purchase, ProductID: "demo.coins"}, nativeui.EffectCompleted, func(r nativeui.ServiceResult) {
+		if r.IAP.PurchaseState != iap.Purchased || r.IAP.Transaction == nil || r.IAP.Transaction.Type != iap.Consumable || r.IAP.Transaction.ID == coinsTxID {
+			t.Fatalf("consumable_repurchase: %+v", r.IAP)
+		}
+	})
+	coinsTxID2 := observed["consumable_repurchase"].IAP.Transaction.ID
+	checkWire("consumable_finish_not_owned", iap.Request{Operation: iap.Finish, TransactionID: coinsTxID2}, nativeui.EffectCompleted, nil)
 	checkWire("sub_status_renewing", iap.Request{Operation: iap.SubscriptionStatus, ProductID: "demo.monthly"}, nativeui.EffectCompleted, func(r nativeui.ServiceResult) {
 		if len(r.IAP.Subscriptions) != 1 || r.IAP.Subscriptions[0].State != iap.Subscribed || !r.IAP.Subscriptions[0].AutoRenews {
 			t.Fatalf("renewing: %+v", r.IAP.Subscriptions)

@@ -26,9 +26,9 @@ type App struct {
 	// ID names the per-user data directory, such as %LOCALAPPDATA%\<ID>
 	// on Windows.
 	ID string
-	// NotificationAreaIcon shows a Windows notification-area icon named by
-	// Name. Its menu offers Open, Close, and any NotificationAreaMenu entries
-	// from the active screen.
+	// NotificationAreaIcon shows a desktop notification-area (tray) icon named
+	// by Name on supported hosts (Windows and Linux GTK). Its menu offers Open,
+	// Close, and any NotificationAreaMenu entries from the active screen.
 	NotificationAreaIcon bool
 
 	Start func(dataDir string) error

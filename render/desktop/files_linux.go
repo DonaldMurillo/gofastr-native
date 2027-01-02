@@ -7,11 +7,10 @@ import (
 	"errors"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 
+	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -25,59 +24,7 @@ func platformFileDropsAvailable() bool { return true }
 // dialPortalSessionBus connects to an existing local session bus. It never
 // invokes an autolaunch helper or reads an address from the filesystem.
 func dialPortalSessionBus(ctx context.Context) (*net.UnixConn, error) {
-	address := os.Getenv("DBUS_SESSION_BUS_ADDRESS")
-	if address == "" || address == "autolaunch:" {
-		dir := os.Getenv("XDG_RUNTIME_DIR")
-		if !filepath.IsAbs(dir) {
-			dir = filepath.Join("/run/user", strconv.Itoa(os.Getuid()))
-		}
-		address = "unix:path=" + dbus.EscapeBusAddressValue(filepath.Join(dir, "bus"))
-	}
-
-	var dialer net.Dialer
-	lastErr := errors.New("portal: no local Unix session bus address")
-	for candidate := range strings.SplitSeq(address, ";") {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		options, ok := strings.CutPrefix(candidate, "unix:")
-		if !ok {
-			continue
-		}
-		var path, abstract string
-		for option := range strings.SplitSeq(options, ",") {
-			key, value, _ := strings.Cut(option, "=")
-			switch key {
-			case "path":
-				path = value
-			case "abstract":
-				abstract = value
-			}
-		}
-		var name string
-		switch {
-		case path != "" && abstract == "":
-			name = path
-		case path == "" && abstract != "":
-			name = "@" + abstract
-		default:
-			continue
-		}
-		name, err := dbus.UnescapeBusAddressValue(name)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if abstract == "" && !filepath.IsAbs(name) {
-			continue
-		}
-		socket, err := dialer.DialContext(ctx, "unix", name)
-		if err == nil {
-			return socket.(*net.UnixConn), nil
-		}
-		lastErr = err
-	}
-	return nil, lastErr
+	return xdg.DialSessionBus(ctx)
 }
 
 func openPrivateSessionBus(ctx context.Context, probe bool) (*dbusPortalClient, error) {

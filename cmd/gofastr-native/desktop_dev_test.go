@@ -590,8 +590,8 @@ func TestWindowsNotificationAreaIconFlag(t *testing.T) {
 		want                    int
 	}{
 		{"build", "windows", "native", 0}, {"run", "windows", "native", 0}, {"build", "windows", "webview", 2},
-		{"build", "windows", "gpu", 0}, {"run", "windows", "gpu", 0}, {"build", "linux", "native", 2},
-		{"build", "linux", "gpu", 2}, {"build", "macos", "gpu", 2}, {"build", "android-emu", "native", 2}, {"doctor", "windows", "native", 2},
+		{"build", "windows", "gpu", 0}, {"run", "windows", "gpu", 0}, {"build", "linux", "native", 0}, {"run", "linux", "native", 0},
+		{"build", "linux", "webview", 2}, {"build", "linux", "gpu", 2}, {"build", "macos", "gpu", 2}, {"build", "android-emu", "native", 2}, {"doctor", "windows", "native", 2},
 	} {
 		t.Run(tc.sub+"/"+tc.platform+"/"+tc.renderer, func(t *testing.T) {
 			wantErr := ""
@@ -610,6 +610,9 @@ func TestWindowsNotificationAreaIconFlag(t *testing.T) {
 		a := resolveBuildApp(t, args...)
 		if src, err := windowsMainSource(a); err != nil || bytes.Contains(src, []byte("NotificationAreaIcon: true,")) != enabled {
 			t.Fatalf("windows host icon=%t: %v", enabled, err)
+		}
+		if src, err := linuxMainSource(a); err != nil || bytes.Contains(src, []byte("NotificationAreaIcon: true,")) != enabled {
+			t.Fatalf("linux host icon=%t: %v", enabled, err)
 		}
 		for _, p := range []string{"windows", "linux", "macos"} {
 			if src, err := gpuMainSource(a, p); err != nil || bytes.Contains(src, []byte("NotificationAreaIcon: true,")) != (enabled && p == "windows") {

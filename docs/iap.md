@@ -125,19 +125,21 @@ SDK API 35 or newer. [Play Billing release notes](https://developer.android.com/
 
 Get the app's Base64 RSA **licensing public key** from Play Console. Use it in a
 local configuration file with the product IDs for non-consumable one-time
-products (`nonConsumables`), auto-renewable subscriptions (`subscriptions`), or
-both (1 to 100 unique IDs combined). Configure each one-time product with one
-standard buy option and quantity one, and configure each subscription product
-with an auto-renewing base plan (`INFINITE_RECURRING`). If a subscription
-product exposes multiple eligible base plans, the adapter deterministically
-selects the base plan with the lowest `basePlanId`. Keep consumables, rental,
-pre-order, prepaid, installment and alternative purchase options out of this
-catalog.
+products (`nonConsumables`), consumable one-time products (`consumables`),
+auto-renewable subscriptions (`subscriptions`), or any combination (1 to 100
+unique IDs combined across all sections). Configure each one-time product with
+one standard buy option and quantity one, and configure each subscription
+product with an auto-renewing base plan (`INFINITE_RECURRING`). If a
+subscription product exposes multiple eligible base plans, the adapter
+deterministically selects the base plan with the lowest `basePlanId`. Keep
+rental, pre-order, prepaid, installment and alternative purchase options out of
+this catalog.
 
 ```json
 {
   "licenseKey": "<Google Play licensing public key>",
   "nonConsumables": ["example.unlock"],
+  "consumables": ["example.coins"],
   "subscriptions": ["example.monthly"]
 }
 ```
@@ -172,18 +174,27 @@ still return an error if its account or storefront cannot complete a request.
 
 | Operation | Google Play behavior |
 | --- | --- |
-| `iap.Products` | Queries requested IDs as `INAPP` or `SUBS` according to their catalog section. Maps one-time products to `iap.NonConsumable` and auto-renewable subscriptions to `iap.AutoRenewable` using the selected base plan's recurring `DisplayPrice`. Products without an eligible offer are omitted. |
-| `iap.Purchase` | Queries the selected product's configured type. Checkout requires an explicit action from the current foreground screen. A pause or screen change ends that action's authorization. If authorization has expired when checkout is ready to open, the request returns `EffectCancelled`. Checkout that has already opened can still settle. Subscription checkout requires the selected base plan's validated `offerToken`. A verified purchase returns `iap.Purchased` with a transaction. A pending payment returns `iap.Pending` without a transaction. Play checkout cancellation returns `EffectCancelled`. |
-| `iap.Entitlements` | Queries purchases owned by the current Play account for each configured product type. Returns locally verified completed `nonConsumable` and `autoRenewable` transactions from the configured catalog. Pending and unlisted purchases are omitted. If a required query fails, the operation fails without returning partial entitlements. |
+| `iap.Products` | Queries requested IDs as `INAPP` or `SUBS` according to their catalog section. Maps `nonConsumables` to `iap.NonConsumable`, `consumables` to `iap.Consumable`, and `subscriptions` to `iap.AutoRenewable` using the selected base plan's recurring `DisplayPrice`. Products without an eligible offer are omitted. |
+| `iap.Purchase` | Queries the selected product's configured type. Checkout requires an explicit action from the current foreground screen. A pause, host stop, or screen change ends an unlaunched action's authorization and closes its billing connection immediately (`EffectCancelled`). Checkout that has already opened can still settle while Play's payment sheet is active. Subscription checkout requires the selected base plan's validated `offerToken`. A verified purchase returns `iap.Purchased` with a transaction (`nonConsumable`, `consumable`, or `autoRenewable`). A pending payment returns `iap.Pending` without a transaction. Play checkout cancellation returns `EffectCancelled`. |
+| `iap.Entitlements` | Queries owned `INAPP` and `SUBS` purchases for the current Play account. Returns locally verified completed `nonConsumable` and `autoRenewable` transactions from the configured catalog. Consumables, pending purchases, and unlisted purchases are omitted. If a required query fails, the operation fails without returning partial entitlements. |
+| `iap.Updates` | Queries current Play ownership across configured product types and returns a non-destructive snapshot of verified unfinished purchases: all unconsumed `consumable` purchases plus unacknowledged `nonConsumable` and `autoRenewable` purchases. Pending, already-acknowledged, and unlisted purchases are omitted. |
 | `iap.SubscriptionStatus` | Queries active `SUBS` purchases for a `ProductID` listed under `subscriptions`. Verified active `PURCHASED` subscriptions return `State: iap.Subscribed` with `AutoRenews` from Play's `Purchase.Product.isAutoRenewing()` and a verified `autoRenewable` transaction. One-time, pending, unowned, expired, or unlisted products return an empty `Subscriptions` list. |
-| `iap.Finish` | After the app confirms durable delivery, looks up the transaction across the configured product types and acknowledges a matching, completed purchase. An already acknowledged purchase succeeds without another acknowledgement. |
+| `iap.Finish` | After the app confirms durable delivery, looks up the verified completed purchase across the configured product types. For `consumable` purchases, calls `BillingClient.consumeAsync` so Play fulfills acknowledgement and allows repurchase; `ITEM_NOT_OWNED` and repeated `Finish` calls for an already-consumed transaction in the same session settle idempotently as completed. For `nonConsumable` and `autoRenewable` purchases, calls `BillingClient.acknowledgePurchase` once (an already acknowledged purchase succeeds without another acknowledgement). Pending or unmatched transactions fail without acknowledging or consuming. |
 
-Use `Entitlements` on launch, on return to the app, and when the outcome of a
-checkout is uncertain. A pending payment may complete while the app is closed.
-Query again before offering another purchase. An already-owned response directs
-the app to reconcile ownership. An expired or cancelled pending purchase can
-disappear from the query. Play does not supply a separate cancellation history
-through this query.
+Use `Entitlements` and `Updates` on launch, on return to the app, and when the
+outcome of a checkout is uncertain. A pending payment may complete while the app
+is closed, and an unconsumed consumable or unacknowledged purchase remains in
+`Updates` until `Finish` succeeds. Query again before offering another purchase.
+An already-owned response directs the app to reconcile owned purchases or
+unfinished updates (and finish any unconsumed consumable before repurchasing).
+An expired or cancelled pending purchase can disappear from the query. Play does
+not supply a separate cancellation history through this query.
+
+Each billing client enables `enableAutoServiceReconnection()`, and the adapter
+performs a bounded reconnect retry on `SERVICE_DISCONNECTED` for non-launched
+connection, query, ownership-confirmation, acknowledgement, and consumption
+steps without ever re-launching `launchBillingFlow`. Activity destroy closes any
+active billing connection and drops late callbacks.
 
 The adapter checks completed purchases against the app package, configured
 product, single item quantity and Play signature (and rejects auto-renewing
@@ -194,7 +205,7 @@ delivery idempotent. Play uses an opaque, package-scoped `play_` ID derived
 from the purchase token. The token, signed purchase JSON and signature stay
 inside the native provider. StoreKit continues to use decimal transaction IDs.
 
-#### Differences from StoreKit 2 for subscriptions
+#### Differences from StoreKit 2
 
 - Google Play's client Billing Library only exposes currently active `SUBS`
   purchases (`PURCHASED` or `PENDING`) and `Purchase.Product.isAutoRenewing()`.
@@ -209,48 +220,54 @@ inside the native provider. StoreKit continues to use decimal transaction IDs.
   grace periods, account hold, billing retry, expiration, refunds, and
   revocations requires server-side verification through the Google Play
   Developer API and Real-time Developer Notifications (RTDN).
+- On Android, `Updates` reports currently unfinished Play purchases (unconsumed
+  consumables and unacknowledged non-consumables/subscriptions) queried from
+  Google Play rather than a stream of historical renewals or revocations.
 - StoreKit 2's `SubscriptionStatus` returns statuses across the product's
   subscription group; Play's `SubscriptionStatus` matches the requested
   subscription `ProductID`.
 
 Grant access only after checking that the purchase belongs to the intended app
-user and fulfils the intended product. The app owns its durable entitlement
-record and must call `Finish` only after that record is committed. Play starts
-its three-day acknowledgement window when the payment completes. Treat local
-signature verification as a client-side check. Account binding, verification
-through the Play Developer API and server-side monitoring of refunds, grace
-periods, billing retries and revocations need a separate integration. [Google Play purchase processing](https://developer.android.com/google/play/billing/integrate) · [Play billing security](https://developer.android.com/google/play/billing/security)
+user and fulfils the intended product. The app owns its durable entitlement or
+consumable fulfillment record and must call `Finish` only after that record is
+committed. Play starts its three-day acknowledgement window when the payment
+completes. Treat local signature verification as a client-side check. Account
+binding, verification through the Play Developer API and server-side monitoring
+of refunds, grace periods, billing retries and revocations need a separate
+integration. [Google Play purchase processing](https://developer.android.com/google/play/billing/integrate) · [Play billing security](https://developer.android.com/google/play/billing/security)
 
-Android supports the five operations above (`products`, `purchase`,
-`entitlements`, `subscriptionStatus`, and `finish`). Consumables, `consume`,
-prepaid plans, installment plans, and promotional offer selection are outside
-this adapter's scope. `Sync` and `Updates` report unsupported on Android. Track
-the remaining work in [#112](https://github.com/DonaldMurillo/gofastr-native/issues/112).
+Android supports the six operations above (`products`, `purchase`,
+`entitlements`, `updates`, `subscriptionStatus`, and `finish`). Prepaid plans,
+installment plans, and promotional offer selection are outside this adapter's
+scope. `Sync` reports unsupported on Android. Track the remaining verification
+work in [#112](https://github.com/DonaldMurillo/gofastr-native/issues/112).
 
 ### Android verification
 
 The fake client and Billing Library stub tests compile
 `PlayBilling.java`, `PlayPurchaseFlow.java`, and `PlayPurchaseVerifier.java`
-with JDK 17 (`--release 11`) and cover provider absence, mixed `INAPP` and
-`SUBS` catalog lookup, deterministic base-plan `offerToken` selection, empty or
-missing offer handling, checkout cancellation, pending payment, invalid RSA
-signature rejection, wrong-package rejection, deferred replies, foreground or
-screen changes before checkout, and settlement after checkout opens. They also
-cover one-time-only catalogs when `SUBS` is unavailable, merged entitlements
-and required query failures, `subscriptionStatus` (`subscribed`
-with `autoRenews` true/false, pending, unowned, and unknown products),
-idempotent `INAPP` and `SUBS` acknowledgement, and repeated callbacks. Go
-contract tests validate Play Billing wire payloads through
-`device/iap.Request.Accept`, `nativeui` operation negotiation, and
+with `--release 11` and cover provider absence, mixed `INAPP` (non-consumable
+and consumable) and `SUBS` catalog lookup, deterministic base-plan `offerToken`
+selection, empty or missing offer handling, checkout cancellation, pending
+payment, invalid RSA signature rejection, wrong-package rejection, deferred
+replies, foreground or screen changes before checkout, immediate teardown on
+host stop for unlaunched purchases, settlement after checkout opens, and
+bounded reconnection on `SERVICE_DISCONNECTED`. They also cover
+non-consumable-only and consumables-only catalogs when `SUBS` is unavailable,
+merged entitlements excluding consumables, unfinished `updates` reconciliation,
+`subscriptionStatus` (`subscribed` with `autoRenews` true/false, pending,
+unowned, and unknown products), idempotent `INAPP` and `SUBS` acknowledgement,
+idempotent consumable `consumeAsync` (including `ITEM_NOT_OWNED` and repurchase),
+and repeated callbacks. Go contract tests validate Play Billing wire payloads
+through `device/iap.Request.Accept`, `nativeui` operation negotiation, and
 explicit-action purchase admission.
 
-JDK 17 compiled the opt-in Android host, renderer, and Play Billing adapter
-with generated Go bindings against Android SDK 36 and the pinned Google Play
-Billing Library 9.2.1 AAR. Opt-in APK manifest/DEX inspection, Google Play
-Console test-storefront runs, emulator acceptance, physical-device purchases,
-and TalkBack accessibility checks are **NOT RUN**. A storefront test requires
-a matching Play Console app ID, a published test catalog with one-time products
-and auto-renewing base plans, and a registered
-license tester on a device or emulator with Google Play Store. Use the Play test
-payment instruments to exercise approval, cancellation, delayed payment, renewal
-status and acknowledgement after durable delivery. [Google Play Billing test guide](https://developer.android.com/google/play/billing/test)
+Google Play Console test-storefront runs, emulator acceptance, physical-device
+purchases, and TalkBack accessibility checks are **NOT RUN**
+(`Pending real-device check`). A storefront test requires a matching Play
+Console app ID, a published test catalog with one-time products (non-consumables
+and consumables) and auto-renewing base plans, and a registered license tester
+on a device or emulator with Google Play Store. Use the Play test payment
+instruments to exercise approval, cancellation, delayed payment, renewal status,
+consumption, and acknowledgement after durable delivery.
+[Google Play Billing test guide](https://developer.android.com/google/play/billing/test)

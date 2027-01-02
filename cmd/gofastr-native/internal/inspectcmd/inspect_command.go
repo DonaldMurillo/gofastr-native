@@ -234,11 +234,12 @@ func InspectProfiles() []InspectProfile {
 				string(nativeui.CapabilityPrint):     {nativeui.PrintPDFOperation},
 			}
 		case renderer == "gtk":
-			setSupport(caps, "available", "clipboard", "open-url", "files", "secondary-windows")
+			setSupport(caps, "available", "clipboard", "open-url", "files", "sharing", "secondary-windows")
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
-				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation},
+				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
+				string(nativeui.CapabilitySharing):   {sharing.ShareFiles},
 			}
 		case renderer == "win32" || name == "windows-gpu":
 			setSupport(caps, "available", "files", "secondary-windows", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "print", "text-to-speech", "network", "media-controls", "ocr")
