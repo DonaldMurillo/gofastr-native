@@ -139,13 +139,7 @@ func (w *fileWindow) streamFile(owner uintptr, id, path string, request nativeui
 				task.status = copyFile()
 			}()
 		}
-		if err := task.show(owner, w.app.Name, title); err != nil {
-			log.Printf("windows: %v", err)
-			dialogInterrupted = true
-		}
-		if !task.dismiss {
-			task.stop()
-		}
+		dialogInterrupted = task.run(owner, w.app.Name, title)
 		if task.start == nil {
 			<-task.done
 			status = task.status
@@ -307,13 +301,7 @@ func (w *fileWindow) bookmarkFile(owner uintptr, id string, request nativeui.Fil
 					task.result = winhost.ReopenBookmark(ctx, id, dataDir, dataDir, reopen)
 				}()
 			}
-			if err := task.show(owner, w.app.Name, "Opening bookmarked file"); err != nil {
-				log.Printf("windows: %v", err)
-				dialogInterrupted = true
-			}
-			if !task.dismiss {
-				task.stop()
-			}
+			dialogInterrupted = task.run(owner, w.app.Name, "Opening bookmarked file")
 			if task.start == nil {
 				<-task.done
 				result = task.result
@@ -433,6 +421,19 @@ const (
 	tdmClickButton   = 0x0400 + 102
 	tdmStartMarquee  = 0x0400 + 107 // TDM_SET_PROGRESS_BAR_MARQUEE
 )
+
+// run shows the dialog until the worker finishes. It reports whether the
+// dialog failed or closed by itself, which stops the transfer.
+func (task *streamTask) run(owner uintptr, app, title string) bool {
+	err := task.show(owner, app, title)
+	if err != nil {
+		log.Printf("windows: %v", err)
+	}
+	if !task.dismiss {
+		task.stop()
+	}
+	return err != nil
+}
 
 // show returns an error only if the dialog failed or closed by itself. A
 // dialog that closes after Cancel still reports cancellation.

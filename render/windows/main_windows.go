@@ -62,9 +62,17 @@ func Run(app App) error {
 	return errors.Join(err, w.closeErr, w.appWindows.secondaryErr)
 }
 
+// discardQuit removes a WM_QUIT left on this thread. Windows delivers it only
+// after the other queued messages, even to a filter that asks for nothing else.
 func discardQuit() {
-	var msg message
-	peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, wmQuit, wmQuit, 1) // PM_REMOVE
+	for {
+		var msg message
+		got, _, _ := peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1) // PM_REMOVE
+		if got == 0 || msg.Message == wmQuit {
+			return
+		}
+		dispatch(&msg)
+	}
 }
 
 func (w *window) bindController(dir string) {

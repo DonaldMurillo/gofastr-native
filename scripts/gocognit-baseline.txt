@@ -257,8 +257,8 @@ render/webview/view.go renderViewNode 205
 render/webview/webview.go (*Renderer).markup 68
 render/webview/webview.go applyScreenThemeAttrs 37
 render/webview/webview.go composerMarkup 37
-render/windows/files_windows.go (*fileWindow).bookmarkFile 86
-render/windows/files_windows.go (*fileWindow).streamFile 31
+render/windows/files_windows.go (*fileWindow).bookmarkFile 83
+render/windows/files_windows.go (*fileWindow).streamFile 29
 render/windows/form_windows.go (*window).createForm 30
 render/windows/form_windows.go (*window).formCommand 26
 render/windows/form_windows.go (*window).layoutForm 52
