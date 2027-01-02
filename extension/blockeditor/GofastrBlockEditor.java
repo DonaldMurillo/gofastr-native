@@ -534,6 +534,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
             showText(!sameDocument || modeChanged);
             if (sameDocument && !modeChanged && (picturesChanged || fewer)) rebuildBlocks(-1, -1);
+            updateFocusChrome();
         }
 
         private boolean savesItself() {
@@ -898,6 +899,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
         private void updateStatus() {
             if (doc == null) return;
+            updateFocusChrome();
             scheduleAutoSave();
             // Saves that follow every pause would interrupt a screen reader.
             String newer = "Newer version available";
