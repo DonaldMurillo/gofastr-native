@@ -2748,9 +2748,12 @@ func TestMotionWiring(t *testing.T) {
 			`operations["motion/v1"] = ["accelerometer", "gyroscope", "compass"]`,
 			"var motionWatch: MobileMotionWatch? = nil",
 			"MobileMotionEventRelay(",
-			"host.setMotionActive(UIApplication.shared.applicationState == .active",
+			"scene.activationState == .foregroundActive",
+			"UIScene.didActivateNotification",
+			"host.setMotionActive(self.isMotionSceneActive && host.active && !host.privacyShielded)",
 			"host.setMotionActive(false, preservePermissionPrompt: preservePermissionPrompts)",
-			"host.setMotionActive(true)",
+			"host.setMotionActive(isMotionSceneActive)",
+			"motionRelay?.suspend(preservePermissionPrompt: preservePermissionPrompt, invalidateLeases: false)",
 			"self.host.stopMotion()",
 			"motionRelay?.close()",
 		},
@@ -3030,9 +3033,19 @@ enum MotionChecks {
         precondition(provider.isActive("steps") && provider.startCounts["steps"] == 3)
         precondition(enteredBlockedInterest.wait(timeout: .now() + 5) == .success)
 
-        // Full background suspend (preservePermissionPrompt=false) clears cached watch and waits for fresh Go demand.
-        relay.suspend(preservePermissionPrompt: false)
+        // Single-scene background on iPad multi-window (preservePermissionPrompt=false, invalidateLeases=false)
+        // stops even permission-prompting sensors, yet keeps lastWatch so UIScene.didActivate restores immediately
+        // when another scene kept the app foregrounded in Go.
+        provider.awaitingPermissionOps = ["steps"]
+        relay.suspend(preservePermissionPrompt: false, invalidateLeases: false)
         precondition(!provider.isActive("steps") && provider.stopCounts["steps"] == 3)
+        provider.awaitingPermissionOps = []
+        relay.foreground()
+        precondition(provider.isActive("steps") && provider.startCounts["steps"] == 4)
+
+        // Full app background (stop() -> invalidateLeases=true) clears cached watch and waits for fresh Go demand.
+        relay.stop()
+        precondition(!provider.isActive("steps") && provider.stopCounts["steps"] == 4)
         relay.foreground()
         precondition(!provider.isActive("steps"), "backgrounded relay must not restart stale pre-background leases")
 
@@ -3045,7 +3058,7 @@ enum MotionChecks {
         interestLock.unlock()
         releaseBlockedInterest.signal()
         precondition(enteredBlockedInterest.wait(timeout: .now() + 5) == .success)
-        waitUntil { provider.startCounts["steps"] == 4 && provider.isActive("steps") }
+        waitUntil { provider.startCounts["steps"] == 5 && provider.isActive("steps") }
         provider.emit("steps", ["steps": Int64(2), "timestampNanos": Int64(900_000_000)])
         precondition(sampleSem.wait(timeout: .now() + 5) == .success)
         controlQueue.sync {}

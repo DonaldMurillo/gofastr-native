@@ -1020,7 +1020,7 @@ final class MobileHost {
         if connected && appEvents && lifecycleReady && motionVisible && active && !privacyShielded {
             motionRelay?.foreground()
         } else {
-            motionRelay?.suspend(preservePermissionPrompt: preservePermissionPrompt)
+            motionRelay?.suspend(preservePermissionPrompt: preservePermissionPrompt, invalidateLeases: false)
         }
     }
 
@@ -1365,7 +1365,7 @@ public final class GofastrNativeRenderer {
                         guard !self.stopped else { launch.stopLoading(); host.closeAppEvents(); return }
                         guard case .success(let hello) = result, hello.error == nil else { failStartup(MobileHost.failure(nil)); return }
                         MobileNotificationRouter.shared.flushReplies()
-                        host.setMotionActive(UIApplication.shared.applicationState == .active && host.active && !host.privacyShielded)
+                        host.setMotionActive(self.isMotionSceneActive && host.active && !host.privacyShielded)
                         host.publishVisibility(UIApplication.shared.applicationState != .background)
                         self.openRoot(in: window, navigation: navigation, launch: launch, restoreHistory: true, failStartup: failStartup)
                     }
@@ -1406,6 +1406,12 @@ public final class GofastrNativeRenderer {
             }
         })
         #endif
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
+            if !self.stopped && !self.privacyLockPending && self.host.active && !self.host.privacyShielded {
+                self.host.setMotionActive(true)
+            }
+        })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)
@@ -1610,6 +1616,13 @@ public final class GofastrNativeRenderer {
         checkpoint()
     }
 
+    private var isMotionSceneActive: Bool {
+        if let scene = window?.windowScene {
+            return scene.activationState == .foregroundActive
+        }
+        return UIApplication.shared.applicationState == .active
+    }
+
     public func resume() {
         guard Thread.isMainThread else { DispatchQueue.main.async { self.resume() }; return }
         guard !stopped, !privacyLockPending, UIApplication.shared.applicationState == .active else { return }
@@ -1617,7 +1630,7 @@ public final class GofastrNativeRenderer {
         privacyCover = nil
         host.privacyShielded = false
         host.active = true
-        host.setMotionActive(true)
+        host.setMotionActive(isMotionSceneActive)
         retainedScreens.forEach { $0.resumeVisibleReads() }
         if !starting { deliverPendingStartupRoute() }
         MobileNotificationRouter.shared.flush()

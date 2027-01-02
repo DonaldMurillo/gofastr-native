@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- UIKit supports [foreground motion sensors](../motion.md) through `motion/v1`
+  (`accelerometer`, `gyroscope`, `compass`, and opt-in `barometer` and `steps`
+  via `--ios-motion-usage` / `NSMotionUsageDescription`) using public
+  `CoreMotion` APIs (`CMMotionManager`, `CMAltimeter`, `CMPedometer`) in
+  [services](../../render/ios/docs/services.md#foreground-motion-sensors).
+  Discovery checks hardware availability and `NSMotionUsageDescription` without
+  prompting, omits `barometer` and `steps` when purpose text is absent, reports
+  no operations on iOS Simulator and Mac Catalyst, keeps `motion/v1` isolated
+  from the iOS WebView bridge, and selectively downgrades unsupported operations
+  during `hello`. `MobileMotionEventRelay` runs one `motion-interest` long-poll
+  with 1-slot latest-wins sample coalescing, a 50 ms sampling floor, carried
+  monotonic step counts across transient pauses, and teardown on scene
+  deactivation/background/disconnect, app background, privacy lock, termination,
+  `stop()`, or `deinit`. Go tests, CLI `--ios-motion-usage` and `inspect`
+  profile checks, iOS Simulator `-O` library compilation, and executable macOS
+  Swift contract checks (`TestMotionSwiftContracts`) cover the implementation;
+  physical iOS CoreMotion hardware sampling, Motion & Fitness TCC prompt flows,
+  and VoiceOver checks are NOT RUN (`real-device-required` /
+  `Pending real-device check`).
 - UIKit supports [display brightness](../../render/ios/docs/services.md#display-brightness)
   through `window-brightness/v1` (`set`, `reset`) using
   `UIWindowScene.screen.brightness` with full-screen scene gating (returning
@@ -7799,24 +7818,6 @@ callbacks, plus `--android-steps` manifest/CLI gating and selective legacy
 `hello` downgrade. The renderer compiles against the Android SDK and generated
 Go bindings. Physical Android step-counter and motion sensor hardware, Android
 emulator runtime, and TalkBack accessibility checks are **NOT RUN**.
-
-[Foreground motion sensors](../motion.md) also run on native iOS UIKit via
-`CoreMotion` (`GofastrMotion.swift`): `CMMotionManager` provides
-`accelerometer` (converted from g to m/s²), `gyroscope` (rad/s), and `compass`
-(`.xMagneticNorthZVertical` with `showsDeviceMovementDisplay = false`), while
-`CMAltimeter` (`barometer`, converted from kPa to hPa) and `CMPedometer`
-(`steps`, monotonic non-negative counts with counter-reset re-anchoring) are
-opt-in via `--ios-motion-usage` (`NSMotionUsageDescription`) and omitted when
-purpose text is absent. Simulator and Mac Catalyst report no available motion
-operations. `MobileMotionEventRelay` runs one `motion-interest` long-poll on a
-dedicated serial queue with 1-slot latest-wins sample coalescing, a 50 ms
-delivery floor, selective legacy `hello` downgrade, and teardown on
-resign-active/background/privacy-lock/disconnect/termination/`stop()`/`deinit`
-while keeping `motion/v1` out of iOS WKWebView hosts. Go `nativeui` tests,
-CLI `--ios-motion-usage` / `inspect` profile checks, full iOS Simulator `-O`
-library compilation, and executable macOS Swift contract tests
-(`TestMotionSwiftContracts`) pass. Physical iOS CoreMotion hardware sampling,
-Motion & Fitness permission prompt flows, and VoiceOver checks are **NOT RUN**.
 
 [App orientation](../android.md#app-orientation) is available through a
 foreground screen action on native Android. Go and JVM tests cover discovery,

@@ -312,22 +312,23 @@ final class MobileMotionEventRelay {
         }
     }
 
-    func suspend(preservePermissionPrompt: Bool) {
+    func suspend(preservePermissionPrompt: Bool, invalidateLeases: Bool = false) {
+        let keepPrompt = !invalidateLeases && preservePermissionPrompt
         stateLock.lock()
         ready = false
-        preservePromptOnSuspend = preservePermissionPrompt
+        preservePromptOnSuspend = keepPrompt
         epoch &+= 1
-        if !preservePermissionPrompt {
+        if invalidateLeases {
             resetEpoch = epoch
             generation = 0
             lastWatch = nil
         }
         stateLock.unlock()
-        stopAllStreams(preservePermissionPrompt: preservePermissionPrompt)
+        stopAllStreams(preservePermissionPrompt: keepPrompt)
     }
 
     func stop() {
-        suspend(preservePermissionPrompt: false)
+        suspend(preservePermissionPrompt: false, invalidateLeases: true)
     }
 
     func close() {
