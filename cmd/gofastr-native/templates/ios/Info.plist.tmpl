@@ -76,6 +76,8 @@
 	<string>{{xml .SpeechUsage}}</string>
 {{end}}{{if .IOSLocalNetworkUsage}}	<key>NSLocalNetworkUsageDescription</key>
 	<string>{{xml .IOSLocalNetworkUsage}}</string>
+{{end}}{{if .IOSMotionUsage}}	<key>NSMotionUsageDescription</key>
+	<string>{{xml .IOSMotionUsage}}</string>
 {{end}}{{if .IOSBonjourServices}}	<key>NSBonjourServices</key>
 	<array>
 {{range .IOSBonjourServices}}		<string>{{xml .}}</string>
@@ -91,6 +93,9 @@
 	<key>NSFaceIDUsageDescription</key><string>{{xml .BiometricUsage}}</string>
 {{end}}{{if .Location}}	<key>GofastrLocation</key><true/>
 	<key>NSLocationWhenInUseUsageDescription</key><string>{{xml .LocationUsage}}</string>
+{{end}}{{if .BluetoothLE}}	<key>NSBluetoothAlwaysUsageDescription</key><string>{{xml .BluetoothUsage}}</string>
+{{end}}{{if .IOSNFC}}	<key>GofastrNFC</key><true/>
+	<key>NFCReaderUsageDescription</key><string>{{xml .IOSNFCUsage}}</string>
 {{end}}{{if .ReceiveShares}}	<key>GofastrReceiveShares</key><true/>
 {{end}}{{if .Push}}	<key>GofastrPush</key><true/>
 {{end}}{{if .Widgets}}	<key>GofastrWidgets</key><true/>

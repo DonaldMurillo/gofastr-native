@@ -876,4 +876,5 @@ func TestLinuxPlatformServicesWiring(t *testing.T) {
 	host := defaultLinuxServiceHost()
 	mustErrIf(t, host.getenv == nil || host.lookPath == nil || host.foreground == nil || host.run == nil, "defaultLinuxServiceHost left a required callback nil")
 	mustErrIf(t, linuxWindowForeground(), "linuxWindowForeground reported true without a running focused window")
+	mustErrIf(t, !platformFileDropsAvailable(), "linux GPU must advertise single-file drops")
 }

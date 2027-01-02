@@ -33,8 +33,10 @@ const (
 	MaxAttachmentAltBytes  = 200
 )
 
-// Repeat sets a fixed interval between scheduled occurrences. The zero value
-// schedules one occurrence.
+// Repeat schedules recurring occurrences. The zero value schedules one
+// occurrence. Android schedules fixed-interval alarms anchored to the first
+// instant; iOS schedules repeating local-calendar UNCalendarNotificationTriggers
+// whose first occurrence must match the next upcoming local time.
 type Repeat string
 
 const (

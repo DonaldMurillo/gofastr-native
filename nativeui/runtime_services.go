@@ -94,6 +94,10 @@ func checkDocumentAdmission(def *ServiceRequest, record *runtimeAction, implicit
 	return nil
 }
 
+func supportsRepeatingNotifications(c Contract) bool {
+	return rendererIn(c.Renderer, "android", "uikit") && c.Capabilities[CapabilityRepeatingNotifications] == SupportAvailable
+}
+
 func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *runtimeAction, def *ServiceRequest) *ActionError {
 	c := session.contract
 	r := c.Renderer
@@ -126,7 +130,7 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 		}
 	}
 	if mc := def.MediaControls; mc != nil {
-		if !rendererIn(r, "android", "win32", "gpu") || unavail(CapabilityMediaControls, string(mc.Operation)) {
+		if !rendererIn(r, "android", "uikit", "win32", "gpu") || unavail(CapabilityMediaControls, string(mc.Operation)) {
 			return fail("unsupported", "Media controls are unavailable in this window.")
 		}
 		if implicit {
@@ -209,7 +213,7 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 		return fail("unsupported", "Named background jobs require a native iOS or Android renderer.")
 	}
 	if ble := def.BluetoothLE; ble != nil {
-		if r != "android" || unavail(CapabilityBluetoothLE, ble.Operation) {
+		if !rendererIn(r, "android", "uikit") || unavail(CapabilityBluetoothLE, ble.Operation) {
 			return fail("unsupported", "This Bluetooth LE operation is unavailable in this window.")
 		}
 		if record.resolves != "" {
@@ -220,7 +224,7 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 		if implicit {
 			return fail("invalid_request", "NFC requests require an explicit screen action.")
 		}
-		if r != "android" || unavail(CapabilityNFC, def.NFC.Operation) {
+		if !rendererIn(r, "android", "uikit") || unavail(CapabilityNFC, def.NFC.Operation) {
 			return fail("unsupported", "This NFC operation is unavailable in this window.")
 		}
 	}
@@ -281,7 +285,7 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 				return fail("unsupported", "This window cannot receive inline replies.")
 			}
 		}
-		if n.Repeat != "" && c.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
+		if n.Repeat != "" && !supportsRepeatingNotifications(c) {
 			return fail("unsupported", "This window cannot schedule repeating reminders.")
 		}
 		if len(n.Actions) > 0 && c.Capabilities[CapabilityNotificationActions] != SupportAvailable {

@@ -416,6 +416,31 @@ struct MobileNotificationAttachmentStore {
     }
 }
 
+enum MobileNotificationRepeat: String, Equatable {
+    case every24Hours = "every-24-hours"
+    case every7Days = "every-7-days"
+
+    /// iOS UNTimeIntervalNotificationTrigger enforces a 60-second floor for repeating triggers.
+    static let minimumTimeInterval: TimeInterval = 60
+
+    var intervalSeconds: TimeInterval {
+        switch self {
+        case .every24Hours: return 24 * 60 * 60
+        case .every7Days: return 7 * 24 * 60 * 60
+        }
+    }
+
+    var isValidTimeInterval: Bool {
+        intervalSeconds >= Self.minimumTimeInterval
+    }
+}
+
+enum MobileNotificationTriggerError: Error, Equatable {
+    case invalidSchedule
+    case unsupportedRepeat
+    case delayedRepeatingStart
+}
+
 enum MobileNotificationBuilder {
     typealias AttachmentFactory = (String, URL, [AnyHashable: Any]?) throws -> UNNotificationAttachment
 
@@ -425,6 +450,57 @@ enum MobileNotificationBuilder {
 
     static func attachmentOptions(for format: MobileNotificationAttachment.Format) -> [AnyHashable: Any] {
         [UNNotificationAttachmentOptionsTypeHintKey: format.typeIdentifier]
+    }
+
+    static func trigger(for request: MobileNotificationRequest,
+                        now: Date,
+                        timeZone: TimeZone) throws -> UNCalendarNotificationTrigger {
+        let date: Date
+        do {
+            date = try request.scheduledDate(now: now, timeZone: timeZone)
+        } catch {
+            throw MobileNotificationTriggerError.invalidSchedule
+        }
+        let repeatInterval: MobileNotificationRepeat?
+        do {
+            repeatInterval = try request.repeatInterval()
+        } catch {
+            throw MobileNotificationTriggerError.unsupportedRepeat
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        guard let repeatInterval else {
+            var components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+            components.calendar = calendar
+            components.timeZone = timeZone
+            return UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+        }
+        guard repeatInterval.isValidTimeInterval else {
+            throw MobileNotificationTriggerError.unsupportedRepeat
+        }
+        let componentSet: Set<Calendar.Component>
+        switch repeatInterval {
+        case .every24Hours:
+            componentSet = [.hour, .minute, .second]
+        case .every7Days:
+            componentSet = [.weekday, .hour, .minute, .second]
+        }
+        var components = calendar.dateComponents(componentSet, from: date)
+        components.second = 0
+        var match = components
+        match.calendar = nil
+        match.timeZone = nil
+        guard let firstFire = calendar.nextDate(
+            after: now,
+            matching: match,
+            matchingPolicy: .nextTime,
+            repeatedTimePolicy: .first
+        ), abs(firstFire.timeIntervalSince(date)) < 1 else {
+            throw MobileNotificationTriggerError.delayedRepeatingStart
+        }
+        components.calendar = calendar
+        components.timeZone = timeZone
+        return UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
     }
 
     static func categoryIdentifier(for reminderID: String) -> String {
@@ -662,15 +738,35 @@ struct MobileNotificationReplyStore {
     private struct Snapshot: Codable {
         var activeOrder: [String] = []
         var activeTokens: [String: String] = [:]
+        var activeRepeating: [String] = []
         var claimed: [String] = []
 
-        mutating func setActive(identifier: String, token: String) {
+        private enum CodingKeys: String, CodingKey {
+            case activeOrder, activeTokens, activeRepeating, claimed
+        }
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            activeOrder = try container.decode([String].self, forKey: .activeOrder)
+            activeTokens = try container.decode([String: String].self, forKey: .activeTokens)
+            activeRepeating = try container.decodeIfPresent([String].self, forKey: .activeRepeating) ?? []
+            claimed = try container.decode([String].self, forKey: .claimed)
+        }
+
+        mutating func setActive(identifier: String, token: String, repeating: Bool = false) {
             activeOrder.removeAll { $0 == identifier }
             activeOrder.append(identifier)
             activeTokens[identifier] = token
+            activeRepeating.removeAll { $0 == identifier }
+            if repeating {
+                activeRepeating.append(identifier)
+            }
             while activeOrder.count > MobileNotificationBounds.maxActiveTokens {
                 let evicted = activeOrder.removeFirst()
                 activeTokens.removeValue(forKey: evicted)
+                activeRepeating.removeAll { $0 == evicted }
             }
         }
 
@@ -679,6 +775,7 @@ struct MobileNotificationReplyStore {
             if let matchingToken, existing != matchingToken { return false }
             activeTokens.removeValue(forKey: identifier)
             activeOrder.removeAll { $0 == identifier }
+            activeRepeating.removeAll { $0 == identifier }
             return true
         }
 
@@ -699,14 +796,14 @@ struct MobileNotificationReplyStore {
 
     /// The coordinator holds its mutation slot until the caller commits or
     /// invokes the undo, which also restores any token evicted at capacity.
-    func stageActive(identifier: String, token: String) throws -> () throws -> Void {
+    func stageActive(identifier: String, token: String, repeating: Bool = false) throws -> () throws -> Void {
         guard MobileNotificationBounds.validToken(identifier, maxBytes: MobileNotificationBounds.maxIdentifierBytes),
               MobileNotificationBounds.validToken(token, maxBytes: MobileNotificationBounds.maxIdentifierBytes) else {
             throw MobileServiceFailure.invalid
         }
         let previous = try read()
         var snapshot = previous
-        snapshot.setActive(identifier: identifier, token: token)
+        snapshot.setActive(identifier: identifier, token: token, repeating: repeating)
         try write(snapshot)
         return {
             guard try self.read().activeTokens[identifier] == token else { return }
@@ -723,10 +820,11 @@ struct MobileNotificationReplyStore {
         try write(snapshot)
     }
 
-    func claimDelivery(identifier: String, token: String, claimKey: String) -> ClaimOutcome {
+    func claimDelivery(identifier: String, token: String, claimKey: String, deliveryKey: String? = nil) -> ClaimOutcome {
         guard MobileNotificationBounds.validToken(identifier, maxBytes: MobileNotificationBounds.maxIdentifierBytes),
               MobileNotificationBounds.validToken(token, maxBytes: MobileNotificationBounds.maxIdentifierBytes),
-              MobileNotificationBounds.validClaimKey(claimKey) else {
+              MobileNotificationBounds.validClaimKey(claimKey),
+              deliveryKey.map(MobileNotificationBounds.validClaimKey) ?? true else {
             return .staleOrDuplicate
         }
         var snapshot: Snapshot
@@ -735,11 +833,15 @@ struct MobileNotificationReplyStore {
         } catch {
             return .storageFailed(matchedActive: false)
         }
-        guard snapshot.activeTokens[identifier] == token, !snapshot.claimed.contains(claimKey) else {
+        let isRepeating = snapshot.activeRepeating.contains(identifier)
+        let effectiveKey = isRepeating ? (deliveryKey ?? claimKey) : claimKey
+        guard snapshot.activeTokens[identifier] == token, !snapshot.claimed.contains(effectiveKey) else {
             return .staleOrDuplicate
         }
-        _ = snapshot.removeActive(identifier: identifier, matchingToken: token)
-        snapshot.rememberClaim(claimKey)
+        if !isRepeating {
+            _ = snapshot.removeActive(identifier: identifier, matchingToken: token)
+        }
+        snapshot.rememberClaim(effectiveKey)
         do {
             try write(snapshot)
             return .claimed
@@ -761,6 +863,12 @@ struct MobileNotificationReplyStore {
         let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
         guard snapshot.activeOrder.count <= MobileNotificationBounds.maxActiveTokens,
               snapshot.activeTokens.count <= MobileNotificationBounds.maxActiveTokens,
+              snapshot.activeRepeating.count <= MobileNotificationBounds.maxActiveTokens,
+              Set(snapshot.activeRepeating).count == snapshot.activeRepeating.count,
+              snapshot.activeRepeating.allSatisfy({
+                  MobileNotificationBounds.validToken($0, maxBytes: MobileNotificationBounds.maxIdentifierBytes) &&
+                  snapshot.activeTokens[$0] != nil
+              }),
               snapshot.claimed.count <= MobileNotificationBounds.maxClaimedDeliveries,
               snapshot.claimed.allSatisfy(MobileNotificationBounds.validClaimKey),
               snapshot.activeTokens.allSatisfy({
@@ -899,6 +1007,31 @@ final class MobileNotificationCoordinator {
         }
     }
 
+    private static func triggerFailureResult(_ error: MobileNotificationTriggerError,
+                                             identifier: String,
+                                             afterAuthorization: Bool) -> MobileServiceResult {
+        switch error {
+        case .invalidSchedule:
+            return MobileServiceResult(
+                status: "failed",
+                message: afterAuthorization ? "The chosen local time is no longer in the future." : "Choose a valid future local date and time.",
+                identifier: identifier
+            )
+        case .unsupportedRepeat:
+            return MobileServiceResult(
+                status: "unsupported",
+                message: "Unsupported reminder repeat interval.",
+                identifier: identifier
+            )
+        case .delayedRepeatingStart:
+            return MobileServiceResult(
+                status: "unsupported",
+                message: "Repeating reminders on iOS must start at the next matching local occurrence.",
+                identifier: identifier
+            )
+        }
+    }
+
     func schedule(_ request: MobileNotificationRequest,
                   requestBadgeAuthorization: Bool = true,
                   beginCommit: @escaping () -> Void = {},
@@ -906,9 +1039,12 @@ final class MobileNotificationCoordinator {
                   now: @escaping () -> Date = Date.init,
                   timeZone: TimeZone = .current,
                   completion: @escaping (MobileServiceResult) -> Void) {
-        do { _ = try request.scheduledDate(now: now(), timeZone: timeZone) }
-        catch {
-            completion(MobileServiceResult(status: "failed", message: "Choose a valid future local date and time."))
+        do { _ = try MobileNotificationBuilder.trigger(for: request, now: now(), timeZone: timeZone) }
+        catch let error as MobileNotificationTriggerError {
+            completion(Self.triggerFailureResult(error, identifier: request.identifier, afterAuthorization: false))
+            return
+        } catch {
+            completion(MobileServiceResult(status: "failed", message: "Choose a valid future local date and time.", identifier: request.identifier))
             return
         }
         let startAuthorization: (MobileNotificationAttachment.Validated?) -> Void = { validatedAttachment in
@@ -935,26 +1071,24 @@ final class MobileNotificationCoordinator {
                             completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: request.identifier))
                             return
                         }
-                        let date: Date
-                        do { date = try request.scheduledDate(now: now(), timeZone: timeZone) }
-                        catch {
-                            completion(MobileServiceResult(status: "failed", message: "The chosen local time is no longer in the future."))
+                        let trigger: UNCalendarNotificationTrigger
+                        do { trigger = try MobileNotificationBuilder.trigger(for: request, now: now(), timeZone: timeZone) }
+                        catch let error as MobileNotificationTriggerError {
+                            completion(Self.triggerFailureResult(error, identifier: request.identifier, afterAuthorization: true))
+                            return
+                        } catch {
+                            completion(MobileServiceResult(status: "failed", message: "The chosen local time is no longer in the future.", identifier: request.identifier))
                             return
                         }
                         let deliveryToken = self.tokenFactory()
                         let category = MobileNotificationBuilder.category(for: request)
-                        var calendar = Calendar(identifier: .gregorian)
-                        calendar.timeZone = timeZone
-                        var components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-                        components.calendar = calendar
-                        components.timeZone = timeZone
-                        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
                         beginCommit()
                         self.commitSchedule(
                             request: request,
                             deliveryToken: deliveryToken,
                             category: category,
                             trigger: trigger,
+                            repeating: trigger.repeats,
                             validatedAttachment: validatedAttachment,
                             badgeDisabledMessage: badgeDisabledMessage,
                             cancellation: cancellation,
@@ -1001,6 +1135,7 @@ final class MobileNotificationCoordinator {
                                 deliveryToken: String,
                                 category: UNNotificationCategory?,
                                 trigger: UNNotificationTrigger,
+                                repeating: Bool,
                                 validatedAttachment: MobileNotificationAttachment.Validated?,
                                 badgeDisabledMessage: String?,
                                 cancellation: MobileNotificationScheduleCancellation,
@@ -1058,7 +1193,7 @@ final class MobileNotificationCoordinator {
                     }
                     let undo: () throws -> Void
                     do {
-                        undo = try self.store.stageActive(identifier: reminderID, token: deliveryToken)
+                        undo = try self.store.stageActive(identifier: reminderID, token: deliveryToken, repeating: repeating)
                     } catch {
                         cleanupStaged()
                         settle(MobileServiceResult(status: "failed", message: "The reminder state could not be saved.", identifier: reminderID))
@@ -1174,10 +1309,16 @@ final class MobileNotificationCoordinator {
             token: token,
             actionID: actionID
         )
+        let deliveryKey = MobileNotificationReplyStore.claimKey(
+            requestIdentifier: requestIdentifier,
+            deliveryDate: deliveryDate,
+            token: token,
+            actionID: ""
+        )
         mutationQueue.enqueue { done in
             self.claimQueue.async {
                 defer { done() }
-                let claimed = self.store.claimDelivery(identifier: reminderID, token: token, claimKey: claimKey)
+                let claimed = self.store.claimDelivery(identifier: reminderID, token: token, claimKey: claimKey, deliveryKey: deliveryKey)
                 switch claimed {
                 case .staleOrDuplicate:
                     DispatchQueue.main.async { completion(.staleOrDuplicate) }

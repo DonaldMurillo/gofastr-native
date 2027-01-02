@@ -71,10 +71,10 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   `open`/`render-media` on the required operation (`play-local` or
   `play-stream`, plus `seek` when `InitialPositionMillis > 0`), while
   gracefully omitting `allowPictureInPicture` on renderers that do not
-  advertise `picture-in-picture`. Native Android advertises `video/v1` with
-  `play-local`, `play-stream`, and `seek`, plus opt-in `picture-in-picture`
-  when built with `--picture-in-picture` on API 26+ devices supporting PiP. See
-  [foreground video playback](../video.md).
+  advertise `picture-in-picture`. Native Android and UIKit advertise `video/v1`
+  with `play-local`, `play-stream`, and `seek`; Android also advertises opt-in
+  `picture-in-picture` when built with `--picture-in-picture` on API 26+ devices
+  supporting PiP. See [foreground video playback](../video.md).
 
 JSON names are lower camel case, including `required`, `disabled`, `options`,
 `filters`, `selection`, `maximum`, `paging`, `leadingActions`, `trailingActions`,

@@ -116,3 +116,12 @@ unmetered-only network constraints, and can coexist with `--background-refresh`.
 See [named background jobs](../../docs/background-refresh.md#named-jobs-on-ios).
 
 
+## Media controls
+
+On renderers advertising `media-controls/v1` (UIKit, Android with
+`--android-background-audio`, Win32, and Windows GPU), open **Media controls**
+(`/features/media-controls`) to publish playing/paused Now Playing metadata and
+clear the session. On iOS, foreground sessions clear when the app enters the
+background unless `UIBackgroundModes` includes `audio`. See
+[UIKit media controls](../../render/ios/docs/services.md#media-controls) and
+[Android background audio and media controls](../../docs/android.md#background-audio-and-media-controls).

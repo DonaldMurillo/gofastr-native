@@ -13,5 +13,7 @@ public interface IAP {
     default void perform(JSONObject operation, BooleanSupplier ownsAction, Consumer<JSONObject> reply) {
         perform(operation, reply);
     }
+    /** Called when the hosting activity stops or loses the active screen. */
+    default void hostStopped() {}
     void close();
 }

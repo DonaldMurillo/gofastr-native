@@ -97,7 +97,8 @@ func buildOneIOSExtension(r *runner, a app, f iosExtensionFeature, work, appDir,
 	ext := a
 	ext.ID, ext.Exe = a.ID+"."+f.name, f.name
 	ext.AppLinkHosts, ext.IOSPasskeysRPIDs, ext.IOSBackgroundJobs = nil, nil, nil
-	ext.SecureStorage, ext.SignInWithApple, ext.Calendar, ext.Push, ext.BackgroundRefresh = false, false, false, false, false
+	ext.SecureStorage, ext.SignInWithApple, ext.Calendar, ext.Push, ext.BackgroundRefresh, ext.IOSNFC = false, false, false, false, false, false
+	ext.IOSNFCUsage = ""
 	directory, bundle := filepath.Join(work, "ios-"+f.name), filepath.Join(appDir, "PlugIns", f.name+".appex")
 	if err := prepareIOSExtensionBundle(r, ext, f, directory, bundle, signer == nil); err != nil {
 		return err

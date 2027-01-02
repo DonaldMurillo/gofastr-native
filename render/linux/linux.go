@@ -38,16 +38,31 @@ const RendererName = "gtk"
 // and presentations modal dialogs. Screens can show progress bars, and
 // the controller watches a live list's data and reads it again when it
 // changes.
-var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", MediaComponent: media.Name, FileDrop: true, Capabilities: nativeframe.DesktopCapabilities()}
+var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", MediaComponent: media.Name, FileDrop: true, MultiFilePick: true, FolderPick: true, Capabilities: nativeframe.DesktopCapabilities()}
 
 // rendererFor returns the renderer declaration with files/v1 included only
 // when a native file chooser binding is available.
 func rendererFor(filesAvailable bool) nativeframe.Renderer {
+	return rendererForCapabilities(filesAvailable, filesAvailable, filesAvailable)
+}
+
+// rendererForCapabilities returns the renderer declaration gated on the
+// resolved GTK file chooser, multi-file, and folder chooser symbols.
+func rendererForCapabilities(filesAvailable, multiAvailable, folderAvailable bool) nativeframe.Renderer {
 	r := renderer
 	r.Capabilities = maps.Clone(renderer.Capabilities)
 	if !filesAvailable {
 		r.FileDrop = false
+		r.MultiFilePick = false
+		r.FolderPick = false
 		delete(r.Capabilities, nativeui.CapabilityFiles)
+		return r
+	}
+	if !multiAvailable {
+		r.MultiFilePick = false
+	}
+	if !folderAvailable {
+		r.FolderPick = false
 	}
 	return r
 }

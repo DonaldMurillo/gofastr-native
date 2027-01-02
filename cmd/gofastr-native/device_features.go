@@ -27,7 +27,6 @@ func validateDeviceFeatures(a app, platform string) error {
 		{a.AndroidScreenShare, "--android-screen-share"},
 		{a.PictureInPicture, "--picture-in-picture"},
 		{a.ARCoreAAR != "", "--arcore-aar"},
-		{a.BluetoothLE, "--bluetooth-le"},
 		{a.AndroidLocalNetwork, "--android-local-network"},
 		{a.AndroidNFC, "--android-nfc"},
 		{a.AndroidSteps, "--android-steps"},
@@ -57,15 +56,20 @@ func validateDeviceFeatures(a app, platform string) error {
 			return errors.New(c.flag + " requires --location and nonempty --location-usage")
 		}
 	}
-	return cmdflags.FirstCheckErr(
+	return cmdflags.FirstCheckErr(append(a.bluetoothLECheckRules(isIOS, isAndroid),
 		cmdflags.CheckRule{Bad: (a.Location || a.LocationUsage != "") && !isIOS && !isAndroid, Msg: "--location is supported only on iOS and Android"},
 		cmdflags.CheckRule{Bad: (a.Location || a.LocationUsage != "") && a.Renderer != "native" && !(a.Renderer == "webview" && isIOS), Msg: "location flags require --renderer native"},
 		cmdflags.CheckRule{Bad: !uitext.Plain(a.LocationUsage, 512), Msg: "--location-usage must be at most 512 UTF-8 bytes without control characters"},
 		cmdflags.CheckRule{Bad: a.LocationUsage != "" && !a.Location, Msg: "--location-usage requires --location"},
 		cmdflags.CheckRule{Bad: a.Location && strings.HasPrefix(platform, "ios") && strings.TrimSpace(a.LocationUsage) == "", Msg: "iOS location requires --location-usage for when-in-use authorization"},
 		cmdflags.CheckRule{Bad: a.SignInWithApple && notIOSNative, Msg: "--sign-in-with-apple requires the native iOS renderer"},
+		cmdflags.CheckRule{Bad: a.iosMotionUsageNeedsIOS(notIOSNative), Msg: "--ios-motion-usage requires iOS and --renderer native"},
 		cmdflags.CheckRule{Bad: len(a.IOSPasskeysRPIDs) > 0 && notIOSNative, Msg: "--ios-passkeys-rp-id requires the native iOS renderer"},
 		cmdflags.CheckRule{Bad: a.iosBackgroundJobsNeedsIOS(notIOSNative), Msg: "--ios-background-jobs requires the native iOS renderer"},
+		cmdflags.CheckRule{Bad: a.iosNFCNeedsNative(notIOSNative), Msg: "--ios-nfc requires the native iOS renderer"},
+		cmdflags.CheckRule{Bad: a.iosNFCUsageWithoutFlag(), Msg: "--ios-nfc-usage requires --ios-nfc"},
+		cmdflags.CheckRule{Bad: a.iosNFCUsageInvalid(), Msg: "--ios-nfc-usage must be at most 512 UTF-8 bytes without control characters"},
+		cmdflags.CheckRule{Bad: a.iosNFCMissingUsage(), Msg: "--ios-nfc requires a plain nonempty --ios-nfc-usage of at most 512 bytes"},
 		cmdflags.CheckRule{Bad: a.Push && notIOSNative, Msg: "--push requires the iOS native renderer"},
 		cmdflags.CheckRule{Bad: a.liveActivitiesNeedsIOS(notIOSNative), Msg: "--live-activities requires the iOS native renderer"},
 		cmdflags.CheckRule{Bad: a.liveActivitiesNeedsScheme(), Msg: "--live-activities requires --url-scheme for Live Activity navigation"},
@@ -82,7 +86,17 @@ func validateDeviceFeatures(a app, platform string) error {
 		cmdflags.CheckRule{Bad: !uitext.Plain(a.BiometricUsage, 512), Msg: "--biometric-usage must be at most 512 UTF-8 bytes without control characters"},
 		cmdflags.CheckRule{Bad: a.BiometricUsage != "" && !a.SecureStorage, Msg: "--biometric-usage requires --secure-storage"},
 		cmdflags.CheckRule{Bad: platform == "ios-sim" && a.SecureStorage && a.BiometricUsage == "", Msg: "iOS secure storage requires --biometric-usage for Face ID authentication"},
-	)
+	)...)
+}
+
+func (a app) bluetoothLECheckRules(isIOS, isAndroid bool) []cmdflags.CheckRule {
+	return []cmdflags.CheckRule{
+		{Bad: (a.BluetoothLE || a.BluetoothUsage != "") && !isIOS && !isAndroid, Msg: "--bluetooth-le is supported only on iOS and Android"},
+		{Bad: (a.BluetoothLE || a.BluetoothUsage != "") && a.Renderer != "native", Msg: "--bluetooth-le requires --renderer native"},
+		{Bad: !uitext.Plain(a.BluetoothUsage, 512), Msg: "--bluetooth-usage must be at most 512 UTF-8 bytes without control characters"},
+		{Bad: a.BluetoothUsage != "" && !a.BluetoothLE, Msg: "--bluetooth-usage requires --bluetooth-le"},
+		{Bad: a.BluetoothLE && isIOS && strings.TrimSpace(a.BluetoothUsage) == "", Msg: "iOS Bluetooth LE requires --bluetooth-usage for NSBluetoothAlwaysUsageDescription"},
+	}
 }
 
 func (a app) hasIOSWidgetExtension() bool { return a.Widgets || a.LiveActivities || a.IOSControls }
@@ -91,6 +105,20 @@ func (a app) iosBackgroundJobsNeedsIOS(notIOSNative bool) bool {
 	return len(a.IOSBackgroundJobs) > 0 && notIOSNative
 }
 
+func (a app) iosMotionUsageNeedsIOS(notIOSNative bool) bool {
+	return a.IOSMotionUsage != "" && notIOSNative
+}
+
 func (a app) liveActivitiesNeedsIOS(notIOSNative bool) bool { return a.LiveActivities && notIOSNative }
 
 func (a app) liveActivitiesNeedsScheme() bool { return a.LiveActivities && a.URLScheme == "" }
+
+func (a app) iosNFCNeedsNative(notIOSNative bool) bool {
+	return (a.IOSNFC || a.IOSNFCUsage != "") && notIOSNative
+}
+
+func (a app) iosNFCUsageWithoutFlag() bool { return a.IOSNFCUsage != "" && !a.IOSNFC }
+
+func (a app) iosNFCUsageInvalid() bool { return !uitext.Plain(a.IOSNFCUsage, 512) }
+
+func (a app) iosNFCMissingUsage() bool { return a.IOSNFC && strings.TrimSpace(a.IOSNFCUsage) == "" }
