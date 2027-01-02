@@ -15,35 +15,51 @@ import java.util.function.Consumer;
 
 import static dev.gofastr.nativeui.PlayPurchaseFlow.*;
 
-/** Adapts Play's one-time product and auto-renewable subscription APIs. Receipts and tokens stay in this provider. */
+/** Adapts Play's one-time product (non-consumable and consumable) and auto-renewable subscription APIs. Receipts and tokens stay in this provider. */
 public final class PlayBilling implements IAP {
     private static final String INAPP = BillingClient.ProductType.INAPP;
     private static final String SUBS = BillingClient.ProductType.SUBS;
     private static final List<String> OPERATIONS = Collections.unmodifiableList(
-            Arrays.asList("products", "purchase", "entitlements", "subscriptionStatus", "finish"));
+            Arrays.asList("products", "purchase", "entitlements", "updates", "subscriptionStatus", "finish"));
     private final GofastrActivity host;
     private final String packageName;
     private final PublicKey key;
     private final Set<String> nonConsumables;
+    private final Set<String> consumables;
     private final Set<String> subscriptionIDs;
     private final PlayPurchaseFlow flow;
 
     public static IAP create(GofastrActivity host, String licenseKey, List<String> nonConsumables, List<String> subscriptions) {
+        return create(host, licenseKey, nonConsumables, subscriptions, Collections.emptyList());
+    }
+
+    public static IAP create(GofastrActivity host, String licenseKey, List<String> nonConsumables, List<String> subscriptions, List<String> consumables) {
         Intent lookup = new Intent("com.android.vending.billing.InAppBillingService.BIND").setPackage("com.android.vending");
         if (host.getPackageManager().resolveService(lookup, 0) == null) return null;
+        Set<String> nonConsumableSet = nonConsumables == null ? Collections.emptySet() : new HashSet<>(nonConsumables);
+        Set<String> subscriptionSet = subscriptions == null ? Collections.emptySet() : new HashSet<>(subscriptions);
+        Set<String> consumableSet = consumables == null ? Collections.emptySet() : new HashSet<>(consumables);
+        int total = nonConsumableSet.size() + subscriptionSet.size() + consumableSet.size();
+        if (total == 0) return null;
+        Set<String> combined = new HashSet<>(total);
+        combined.addAll(nonConsumableSet);
+        combined.addAll(subscriptionSet);
+        combined.addAll(consumableSet);
+        if (combined.size() != total) return null;
         try {
             PublicKey key = KeyFactory.getInstance("RSA").generatePublic(
                     new X509EncodedKeySpec(Base64.decode(licenseKey, Base64.NO_WRAP)));
-            return new PlayBilling(host, key, nonConsumables, subscriptions);
+            return new PlayBilling(host, key, nonConsumableSet, subscriptionSet, consumableSet);
         } catch (java.security.GeneralSecurityException | IllegalArgumentException invalidKey) {
             return null;
         }
     }
 
-    private PlayBilling(GofastrActivity host, PublicKey key, List<String> nonConsumables, List<String> subscriptions) {
+    private PlayBilling(GofastrActivity host, PublicKey key, Set<String> nonConsumables, Set<String> subscriptions, Set<String> consumables) {
         this.host=host; this.packageName=host.getPackageName(); this.key=key;
-        this.nonConsumables=new HashSet<>(nonConsumables);
-        this.subscriptionIDs=new HashSet<>(subscriptions);
+        this.nonConsumables=nonConsumables;
+        this.subscriptionIDs=subscriptions;
+        this.consumables=consumables;
         this.flow=new PlayPurchaseFlow(ClientAdapter::new, (millis, action) -> {
             host.main.postDelayed(action, millis);
             return () -> host.main.removeCallbacks(action);
@@ -74,6 +90,10 @@ public final class PlayBilling implements IAP {
             reply.accept(JSON.object("status", "completed", "iap", JSON.object()));
             return;
         }
+        if ("entitlements".equals(op) && nonConsumables.isEmpty() && subscriptionIDs.isEmpty()) {
+            reply.accept(JSON.object("status", "completed", "iap", JSON.object("transactions", new JSONArray())));
+            return;
+        }
         if ("subscriptionStatus".equals(op) && !subscriptionIDs.contains(product)) {
             reply.accept(JSON.object("status", "completed", "iap", JSON.object("subscriptions", new JSONArray())));
             return;
@@ -88,8 +108,20 @@ public final class PlayBilling implements IAP {
 
     @Override public void close() { flow.close(); }
 
+    @Override public void hostStopped() { flow.hostStopped(); }
+
     private boolean configured(String id) {
-        return nonConsumables.contains(id) || subscriptionIDs.contains(id);
+        return nonConsumables.contains(id) || consumables.contains(id) || subscriptionIDs.contains(id);
+    }
+
+    private ProductType inappType(String id) {
+        if (consumables.contains(id)) return ProductType.CONSUMABLE;
+        if (nonConsumables.contains(id)) return ProductType.NON_CONSUMABLE;
+        return null;
+    }
+
+    private boolean hasInApp() {
+        return !nonConsumables.isEmpty() || !consumables.isEmpty();
     }
 
     private static JSONObject wire(Result result) {
@@ -126,7 +158,7 @@ public final class PlayBilling implements IAP {
                 "type", item.type.wire, "purchasedAt", item.time);
     }
 
-    private List<Owned> purchases(Code code, List<Purchase> purchases, ProductType type) {
+    private List<Owned> purchases(Code code, List<Purchase> purchases, String storeType) {
         if (code != Code.OK) return Collections.emptyList();
         if (purchases == null || purchases.size() > 1_000) throw new IllegalArgumentException("Unexpected Play response");
         List<Owned> records = new ArrayList<>();
@@ -137,10 +169,20 @@ public final class PlayBilling implements IAP {
             for (Purchase.Product product : products) {
                 if (product == null) continue;
                 String id = product.getProductId();
-                boolean listed = type == null ? configured(id)
-                        : (type == ProductType.NON_CONSUMABLE ? nonConsumables : subscriptionIDs).contains(id);
-                if (!listed) continue;
-                records.add(owned(purchase, product, products.size() == 1, type));
+                ProductType recordType;
+                if (storeType == null) {
+                    if (!configured(id)) continue;
+                    recordType = null;
+                } else if (INAPP.equals(storeType)) {
+                    recordType = inappType(id);
+                    if (recordType == null) continue;
+                } else if (SUBS.equals(storeType)) {
+                    if (!subscriptionIDs.contains(id)) continue;
+                    recordType = ProductType.AUTO_RENEWABLE;
+                } else {
+                    continue;
+                }
+                records.add(owned(purchase, product, products.size() == 1, recordType));
             }
         }
         return records;
@@ -150,9 +192,10 @@ public final class PlayBilling implements IAP {
         String product = line.getProductId();
         String token = purchase.getPurchaseToken();
         boolean autoRenewing = Boolean.TRUE.equals(line.isAutoRenewing());
+        boolean oneTime = type == ProductType.NON_CONSUMABLE || type == ProductType.CONSUMABLE || inappType(product) != null;
         boolean matches = singleProduct && packageName.equals(purchase.getPackageName())
                 && line.getQuantity() == 1
-                && (type != ProductType.NON_CONSUMABLE || !autoRenewing)
+                && (!oneTime || !autoRenewing)
                 && token != null && !token.isEmpty() && token.length() <= 4096;
         if (matches && purchase.getPurchaseState() == Purchase.PurchaseState.PENDING) {
             return new Owned(product, type, State.PENDING, PlayPurchaseVerifier.id(packageName, token), "", 0, false, autoRenewing);
@@ -181,6 +224,8 @@ public final class PlayBilling implements IAP {
             case BillingClient.BillingResponseCode.BILLING_UNAVAILABLE:
             case BillingClient.BillingResponseCode.FEATURE_NOT_SUPPORTED: return Code.UNAVAILABLE;
             case BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED: return Code.ALREADY_OWNED;
+            case BillingClient.BillingResponseCode.ITEM_NOT_OWNED: return Code.NOT_OWNED;
+            case BillingClient.BillingResponseCode.SERVICE_DISCONNECTED: return Code.DISCONNECTED;
             default: return Code.FAILED;
         }
     }
@@ -193,6 +238,7 @@ public final class PlayBilling implements IAP {
             client = BillingClient.newBuilder(host)
                     .setListener((result, purchases) -> receivePurchases(result, purchases, null, updates))
                     .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
+                    .enableAutoServiceReconnection()
                     .build();
         }
 
@@ -200,11 +246,11 @@ public final class PlayBilling implements IAP {
             host.main.post(() -> { if (!closed) callback.run(); });
         }
 
-        private void receivePurchases(BillingResult result, List<Purchase> purchases, ProductType type, BiConsumer<Code,List<Owned>> reply) {
+        private void receivePurchases(BillingResult result, List<Purchase> purchases, String storeType, BiConsumer<Code,List<Owned>> reply) {
             post(() -> {
                 Code code = response(result);
                 List<Owned> records;
-                try { records = purchases(code, purchases, type); }
+                try { records = purchases(code, purchases, storeType); }
                 catch (RuntimeException invalid) { reply.accept(Code.FAILED, Collections.emptyList()); return; }
                 reply.accept(code, records);
             });
@@ -213,7 +259,7 @@ public final class PlayBilling implements IAP {
         @Override public void connect(Consumer<Code> reply) {
             client.startConnection(new BillingClientStateListener() {
                 public void onBillingSetupFinished(BillingResult result) { post(() -> reply.accept(response(result))); }
-                public void onBillingServiceDisconnected() { post(() -> reply.accept(Code.FAILED)); }
+                public void onBillingServiceDisconnected() { post(() -> reply.accept(Code.DISCONNECTED)); }
             });
         }
 
@@ -221,7 +267,7 @@ public final class PlayBilling implements IAP {
             List<String> inappIDs = new ArrayList<>();
             List<String> subsIDs = new ArrayList<>();
             for (String id : ids) {
-                if (nonConsumables.contains(id)) inappIDs.add(id);
+                if (inappType(id) != null) inappIDs.add(id);
                 if (subscriptionIDs.contains(id)) subsIDs.add(id);
             }
             if (inappIDs.isEmpty()) { queryProducts(subsIDs, SUBS, reply); return; }
@@ -278,17 +324,23 @@ public final class PlayBilling implements IAP {
             String owner = details.getPackageName();
             String type = details.getProductType();
             String name = details.getName();
-            Set<String> listed = INAPP.equals(expectedType) ? nonConsumables : subscriptionIDs;
-            if (!expectedType.equals(type) || !listed.contains(details.getProductId())
+            if (!expectedType.equals(type)
                     || (owner != null && !owner.isEmpty() && !packageName.equals(owner))
                     || name == null || name.trim().isEmpty()) return null;
             String description = details.getDescription() == null ? "" : details.getDescription();
-            if (INAPP.equals(type)) return oneTimeProduct(details, name, description);
-            if (SUBS.equals(type)) return subscriptionProduct(details, name, description);
+            if (INAPP.equals(type)) {
+                ProductType kind = inappType(details.getProductId());
+                if (kind == null) return null;
+                return oneTimeProduct(details, kind, name, description);
+            }
+            if (SUBS.equals(type)) {
+                if (!subscriptionIDs.contains(details.getProductId())) return null;
+                return subscriptionProduct(details, name, description);
+            }
             return null;
         }
 
-        private Product oneTimeProduct(ProductDetails details, String name, String description) {
+        private Product oneTimeProduct(ProductDetails details, ProductType kind, String name, String description) {
             List<ProductDetails.OneTimePurchaseOfferDetails> options = details.getOneTimePurchaseOfferDetailsList();
             if (options == null || options.isEmpty()) {
                 ProductDetails.OneTimePurchaseOfferDetails legacy = details.getOneTimePurchaseOfferDetails();
@@ -301,7 +353,7 @@ public final class PlayBilling implements IAP {
             if (offer == null || offer.getRentalDetails() != null || offer.getPreorderDetails() != null
                     || (offer.getOfferId() != null && !offer.getOfferId().isEmpty())
                     || price == null || price.trim().isEmpty()) return null;
-            return new Product(details.getProductId(), ProductType.NON_CONSUMABLE, name, description,
+            return new Product(details.getProductId(), kind, name, description,
                     price, () -> launchOneTime(details, offer));
         }
 
@@ -378,13 +430,13 @@ public final class PlayBilling implements IAP {
         }
 
         @Override public void owned(String product, BiConsumer<Code,List<Owned>> reply) {
-            // Checkout knows the product. Recovery and finish must search all configured types.
-            if (nonConsumables.isEmpty() || subscriptionIDs.contains(product)) { subscriptions(reply); return; }
-            if (subscriptionIDs.isEmpty() || nonConsumables.contains(product)) {
-                queryOwned(INAPP, ProductType.NON_CONSUMABLE, reply);
+            // Checkout knows the product. Recovery, updates and finish must search all configured types.
+            if (!hasInApp() || subscriptionIDs.contains(product)) { subscriptions(reply); return; }
+            if (subscriptionIDs.isEmpty() || inappType(product) != null) {
+                queryOwned(INAPP, reply);
                 return;
             }
-            queryOwned(INAPP, ProductType.NON_CONSUMABLE, (inappCode, inappRecords) -> {
+            queryOwned(INAPP, (inappCode, inappRecords) -> {
                 if (inappCode != Code.OK) {
                     reply.accept(inappCode, Collections.emptyList());
                     return;
@@ -403,13 +455,13 @@ public final class PlayBilling implements IAP {
         }
 
         @Override public void subscriptions(BiConsumer<Code,List<Owned>> reply) {
-            queryOwned(SUBS, ProductType.AUTO_RENEWABLE, reply);
+            queryOwned(SUBS, reply);
         }
 
-        private void queryOwned(String productType, ProductType kind, BiConsumer<Code,List<Owned>> reply) {
+        private void queryOwned(String productType, BiConsumer<Code,List<Owned>> reply) {
             boolean[] done = {false};
             client.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(productType).build(),
-                    (result, purchases) -> receivePurchases(result, purchases, kind, (code, records) -> {
+                    (result, purchases) -> receivePurchases(result, purchases, productType, (code, records) -> {
                         if (done[0]) return;
                         done[0] = true;
                         reply.accept(code, records);
@@ -419,6 +471,11 @@ public final class PlayBilling implements IAP {
         @Override public void acknowledge(String token, Consumer<Code> reply) {
             client.acknowledgePurchase(AcknowledgePurchaseParams.newBuilder().setPurchaseToken(token).build(),
                     result -> post(() -> reply.accept(response(result))));
+        }
+
+        @Override public void consume(String token, Consumer<Code> reply) {
+            client.consumeAsync(ConsumeParams.newBuilder().setPurchaseToken(token).build(),
+                    (result, outToken) -> post(() -> reply.accept(response(result))));
         }
 
         @Override public void close() { closed = true; client.endConnection(); }
