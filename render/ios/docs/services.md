@@ -113,14 +113,18 @@ auto-brightness) remains pending real hardware (`VerifyRealDevice`).
 
 ## Bluetooth LE
 
-Check `contract.OperationSupport(nativeui.CapabilityBluetoothLE, bluetoothle.Scan)`
-for `nativeui.SupportAvailable`. Build native iOS apps with
-`--bluetooth-le --bluetooth-usage "Describe why your app scans for accessories."`
+Check `contract.OperationSupport(nativeui.CapabilityBluetoothLE, operation)` for
+`nativeui.SupportAvailable` (`bluetoothle.Scan`, `bluetoothle.Connect`,
+`bluetoothle.Disconnect`, `bluetoothle.Read`, `bluetoothle.Write`,
+`bluetoothle.ReadNotifications`). GATT requires both peers to negotiate
+`bluetooth-le-gatt/v1`; an older Go runtime that rejects `bluetooth-le-gatt/v1`
+downgrades cleanly to `scan`-only under `bluetooth-le/v1`. Build native iOS apps
+with `--bluetooth-le --bluetooth-usage "Describe why your app connects to accessories."`
 to emit `NSBluetoothAlwaysUsageDescription` in `Info.plist`. Without a nonempty
 `NSBluetoothAlwaysUsageDescription`, UIKit advertises `bluetooth-le/v1` as
 `unavailable`, refuses Bluetooth LE requests as `unsupported`, and never
 instantiates `CBCentralManager`. The iOS WebView bridge never advertises or
-executes `bluetooth-le/v1`.
+executes `bluetooth-le/v1` or `bluetooth-le-gatt/v1`.
 
 Capability discovery inspects `Info.plist` only and does not trigger a Bluetooth
 permission prompt. On an explicit, non-committing foreground screen action:
@@ -131,19 +135,38 @@ permission prompt. On an explicit, non-committing foreground screen action:
 - `CBCentralManager` initializes with `CBCentralManagerOptionShowPowerAlertKey: false`
   so powered-off radios return a structured `failed` outcome. A first-use system
   permission alert is preserved across transient scene inactivity and starts
-  scanning once the app returns to the active foreground.
+  once the app returns to the active foreground.
 - Scans filter by the requested 1 to 8 full lowercase 128-bit `serviceUUIDs`
   (expanding CoreBluetooth's 16-bit and 32-bit `CBUUID` strings to full 128-bit
   lowercase form), bound results by `durationMillis` (1–15,000 ms) and
   `maxResults` (1–32), drop out-of-range RSSI values (including CoreBluetooth's
   `127` sentinel), and deduplicate peripherals under process-scoped opaque
   HMAC-SHA256 `ble-...` IDs derived from `peripheral.identifier`.
-- Timeout, cancellation, leaving the screen, entering the background,
-  termination, or stopping the renderer immediately calls `stopScan()` and
-  releases active timers.
+- `connect` opens a bounded foreground GATT session (`CBPeripheral`) to a known
+  scanned `deviceID` with a `timeoutMillis` cap (default/max 15,000 ms), performs
+  two-phase CoreBluetooth service and characteristic discovery (optionally
+  filtered by up to 8 `serviceUUIDs`, capped at 16 services and 32
+  characteristics per service), and returns a process-scoped opaque `sessionID`
+  (`bles-...`). At most 4 GATT sessions may remain open at once; unknown or
+  stale session IDs fail cleanly.
+- `read` and `write` transfer single bounded characteristic values (up to 512
+  bytes) with timeout enforcement (`withoutResponse: true` checks
+  `maximumWriteValueLength(for: .withoutResponse)` and waits on
+  `peripheralIsReady(toSendWriteWithoutResponse:)` when backpressured). A timed-out
+  or cancelled read/write closes its session so late callbacks cannot settle a
+  retry.
+- `read-notifications` enables notifications/indications via `setNotifyValue(true, for:)`,
+  collects up to `maxNotifications` (1–32) packets of at most 512 bytes with
+  monotonic `timestampNanos` within `durationMillis` (1–15,000 ms), and waits up
+  to 5 seconds for `setNotifyValue(false, for:)` confirmation before returning
+  (closing the session if cleanup cannot be confirmed).
+- `disconnect` explicitly closes an active `sessionID` and calls
+  `cancelPeripheralConnection`. Leaving the screen, entering the background,
+  central radio loss, termination, or stopping the renderer stops scanning and
+  disconnects all active GATT sessions.
 
-Physical-device BLE radio, permission-prompt, and peripheral discovery
-verification remains pending real hardware (`VerifyRealDevice`).
+Physical-device BLE radio, permission-prompt, peripheral discovery, and GATT
+transfer verification remains pending real hardware (`VerifyRealDevice`).
 
 ## Foreground video playback
 

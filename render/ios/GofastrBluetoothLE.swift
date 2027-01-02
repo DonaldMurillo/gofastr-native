@@ -11,6 +11,15 @@ enum MobileBluetoothLEBounds {
     static let maxKnownDevices = 64
     static let minRSSI = -127
     static let maxRSSI = 126
+    static let defaultTimeoutMillis = 15_000
+    static let maxTimeoutMillis = 15_000
+    static let maxSessions = 4
+    static let maxServices = 16
+    static let maxCharacteristics = 32
+    static let maxValueBytes = 512
+    static let maxNotificationMillis = 15_000
+    static let maxNotifications = 32
+    static let notificationCleanupTimeoutMillis = 5_000
 }
 
 enum MobileBluetoothLEUUID {
@@ -99,16 +108,110 @@ struct MobileBluetoothLERequest: Codable, Equatable {
                   let serviceUUIDs, (1...MobileBluetoothLEBounds.maxServiceUUIDs).contains(serviceUUIDs.count) else {
                 throw MobileServiceFailure.invalid
             }
-            var seen = Set<String>()
-            for uuid in serviceUUIDs {
-                guard MobileBluetoothLEUUID.isValid128Bit(uuid), seen.insert(uuid).inserted else {
+            try Self.validateUniqueUUIDs(serviceUUIDs)
+
+        case "connect":
+            guard (durationMillis ?? 0) == 0,
+                  (maxResults ?? 0) == 0,
+                  (sessionID ?? "").isEmpty,
+                  (serviceUUID ?? "").isEmpty,
+                  (characteristicUUID ?? "").isEmpty,
+                  (data ?? "").isEmpty,
+                  withoutResponse != true,
+                  (maxNotifications ?? 0) == 0 else {
+                throw MobileServiceFailure.invalid
+            }
+            guard let deviceID, MobileBluetoothLEUUID.isValidDeviceID(deviceID),
+                  (0...MobileBluetoothLEBounds.maxTimeoutMillis).contains(timeoutMillis ?? 0) else {
+                throw MobileServiceFailure.invalid
+            }
+            if let serviceUUIDs {
+                guard serviceUUIDs.count <= MobileBluetoothLEBounds.maxServiceUUIDs else {
                     throw MobileServiceFailure.invalid
                 }
+                try Self.validateUniqueUUIDs(serviceUUIDs)
             }
-        case "connect", "disconnect", "read", "write", "read-notifications":
-            throw MobileServiceFailure.unsupported
+
+        case "disconnect":
+            guard (serviceUUIDs ?? []).isEmpty,
+                  (durationMillis ?? 0) == 0,
+                  (maxResults ?? 0) == 0,
+                  (deviceID ?? "").isEmpty,
+                  (serviceUUID ?? "").isEmpty,
+                  (characteristicUUID ?? "").isEmpty,
+                  (data ?? "").isEmpty,
+                  withoutResponse != true,
+                  (timeoutMillis ?? 0) == 0,
+                  (maxNotifications ?? 0) == 0 else {
+                throw MobileServiceFailure.invalid
+            }
+            guard let sessionID, MobileBluetoothLEUUID.isValidSessionID(sessionID) else {
+                throw MobileServiceFailure.invalid
+            }
+
+        case "read":
+            guard (serviceUUIDs ?? []).isEmpty,
+                  (durationMillis ?? 0) == 0,
+                  (maxResults ?? 0) == 0,
+                  (deviceID ?? "").isEmpty,
+                  (data ?? "").isEmpty,
+                  withoutResponse != true,
+                  (maxNotifications ?? 0) == 0 else {
+                throw MobileServiceFailure.invalid
+            }
+            guard let sessionID, MobileBluetoothLEUUID.isValidSessionID(sessionID),
+                  let serviceUUID, MobileBluetoothLEUUID.isValid128Bit(serviceUUID),
+                  let characteristicUUID, MobileBluetoothLEUUID.isValid128Bit(characteristicUUID),
+                  (0...MobileBluetoothLEBounds.maxTimeoutMillis).contains(timeoutMillis ?? 0) else {
+                throw MobileServiceFailure.invalid
+            }
+
+        case "write":
+            guard (serviceUUIDs ?? []).isEmpty,
+                  (durationMillis ?? 0) == 0,
+                  (maxResults ?? 0) == 0,
+                  (deviceID ?? "").isEmpty,
+                  (maxNotifications ?? 0) == 0 else {
+                throw MobileServiceFailure.invalid
+            }
+            guard let sessionID, MobileBluetoothLEUUID.isValidSessionID(sessionID),
+                  let serviceUUID, MobileBluetoothLEUUID.isValid128Bit(serviceUUID),
+                  let characteristicUUID, MobileBluetoothLEUUID.isValid128Bit(characteristicUUID),
+                  let data, !data.isEmpty,
+                  let decoded = Data(base64Encoded: data),
+                  (1...MobileBluetoothLEBounds.maxValueBytes).contains(decoded.count),
+                  (0...MobileBluetoothLEBounds.maxTimeoutMillis).contains(timeoutMillis ?? 0) else {
+                throw MobileServiceFailure.invalid
+            }
+
+        case "read-notifications":
+            guard (serviceUUIDs ?? []).isEmpty,
+                  (maxResults ?? 0) == 0,
+                  (deviceID ?? "").isEmpty,
+                  (data ?? "").isEmpty,
+                  withoutResponse != true,
+                  (timeoutMillis ?? 0) == 0 else {
+                throw MobileServiceFailure.invalid
+            }
+            guard let sessionID, MobileBluetoothLEUUID.isValidSessionID(sessionID),
+                  let serviceUUID, MobileBluetoothLEUUID.isValid128Bit(serviceUUID),
+                  let characteristicUUID, MobileBluetoothLEUUID.isValid128Bit(characteristicUUID),
+                  let durationMillis, (1...MobileBluetoothLEBounds.maxNotificationMillis).contains(durationMillis),
+                  let maxNotifications, (1...MobileBluetoothLEBounds.maxNotifications).contains(maxNotifications) else {
+                throw MobileServiceFailure.invalid
+            }
+
         default:
             throw MobileServiceFailure.invalid
+        }
+    }
+
+    private static func validateUniqueUUIDs(_ uuids: [String]) throws {
+        var seen = Set<String>()
+        for uuid in uuids {
+            guard MobileBluetoothLEUUID.isValid128Bit(uuid), seen.insert(uuid).inserted else {
+                throw MobileServiceFailure.invalid
+            }
         }
     }
 }
@@ -127,13 +230,53 @@ struct MobileBluetoothLEDevice: Codable, Equatable {
     }
 }
 
+struct MobileBluetoothLEService: Codable, Equatable {
+    let uuid: String
+    let characteristicUUIDs: [String]
+
+    var wire: [String: Any] {
+        [
+            "uuid": uuid,
+            "characteristicUUIDs": characteristicUUIDs
+        ]
+    }
+}
+
+struct MobileBluetoothLENotification: Codable, Equatable {
+    let data: String
+    let timestampNanos: Int64
+
+    var wire: [String: Any] {
+        [
+            "data": data,
+            "timestampNanos": timestampNanos
+        ]
+    }
+}
+
 struct MobileBluetoothLEResult: Codable, Equatable {
     var devices: [MobileBluetoothLEDevice]? = nil
+    var sessionID: String? = nil
+    var services: [MobileBluetoothLEService]? = nil
+    var data: String? = nil
+    var notifications: [MobileBluetoothLENotification]? = nil
 
     var wire: [String: Any] {
         var value: [String: Any] = [:]
         if let devices {
             value["devices"] = devices.map(\.wire)
+        }
+        if let sessionID {
+            value["sessionID"] = sessionID
+        }
+        if let services {
+            value["services"] = services.map(\.wire)
+        }
+        if let data {
+            value["data"] = data
+        }
+        if let notifications {
+            value["notifications"] = notifications.map(\.wire)
         }
         return value
     }
@@ -155,13 +298,55 @@ enum MobileBluetoothAuthorization: Equatable {
     case allowedAlways
 }
 
+struct MobileBluetoothCharacteristicProperties: OptionSet {
+    let rawValue: UInt
+    static let read = MobileBluetoothCharacteristicProperties(rawValue: 1 << 0)
+    static let write = MobileBluetoothCharacteristicProperties(rawValue: 1 << 1)
+    static let writeWithoutResponse = MobileBluetoothCharacteristicProperties(rawValue: 1 << 2)
+    static let notify = MobileBluetoothCharacteristicProperties(rawValue: 1 << 3)
+    static let indicate = MobileBluetoothCharacteristicProperties(rawValue: 1 << 4)
+}
+
+protocol MobileBluetoothCharacteristic: AnyObject {
+    var uuidString: String { get }
+    var serviceUUIDString: String { get }
+    var properties: MobileBluetoothCharacteristicProperties { get }
+    var value: Data? { get }
+    var isNotifying: Bool { get }
+}
+
+protocol MobileBluetoothService: AnyObject {
+    var uuidString: String { get }
+    var characteristics: [MobileBluetoothCharacteristic] { get }
+}
+
+protocol MobileBluetoothPeripheral: AnyObject {
+    var identifier: UUID { get }
+    var isDisconnected: Bool { get }
+    var services: [MobileBluetoothService] { get }
+    var canSendWriteWithoutResponse: Bool { get }
+    var onDiscoverServices: ((Error?) -> Void)? { get set }
+    var onDiscoverCharacteristics: ((MobileBluetoothService, Error?) -> Void)? { get set }
+    var onUpdateValue: ((MobileBluetoothCharacteristic, Data?, Error?) -> Void)? { get set }
+    var onWriteValue: ((MobileBluetoothCharacteristic, Error?) -> Void)? { get set }
+    var onUpdateNotificationState: ((MobileBluetoothCharacteristic, Bool, Error?) -> Void)? { get set }
+    var onReadyToSendWriteWithoutResponse: (() -> Void)? { get set }
+    func maximumWriteValueLength(withoutResponse: Bool) -> Int
+    func discoverServices(_ serviceUUIDs: [String]?)
+    func discoverCharacteristics(for service: MobileBluetoothService)
+    func readValue(for characteristic: MobileBluetoothCharacteristic)
+    func writeValue(_ data: Data, for characteristic: MobileBluetoothCharacteristic, withoutResponse: Bool)
+    func setNotifyValue(_ enabled: Bool, for characteristic: MobileBluetoothCharacteristic)
+    func detachDelegate()
+}
+
 struct MobileBluetoothAdvertisement {
     let peripheralID: UUID
     let serviceUUIDs: [String]
     let rssi: Int
-    let peripheral: AnyObject?
+    let peripheral: MobileBluetoothPeripheral?
 
-    init(peripheralID: UUID, serviceUUIDs: [String], rssi: Int, peripheral: AnyObject? = nil) {
+    init(peripheralID: UUID, serviceUUIDs: [String], rssi: Int, peripheral: MobileBluetoothPeripheral? = nil) {
         self.peripheralID = peripheralID
         self.serviceUUIDs = serviceUUIDs
         self.rssi = rssi
@@ -201,13 +386,22 @@ protocol MobileBluetoothCentralProvider: AnyObject {
     var authorization: MobileBluetoothAuthorization { get }
     var onStateChange: ((MobileBluetoothCentralState) -> Void)? { get set }
     var onDiscover: ((MobileBluetoothAdvertisement) -> Void)? { get set }
+    var onConnect: ((MobileBluetoothPeripheral) -> Void)? { get set }
+    var onFailToConnect: ((MobileBluetoothPeripheral, Error?) -> Void)? { get set }
+    var onDisconnect: ((MobileBluetoothPeripheral, Error?) -> Void)? { get set }
     func startScan(serviceUUIDs: [String])
     func stopScan()
+    func retrievePeripheral(identifier: UUID) -> MobileBluetoothPeripheral?
+    func connect(_ peripheral: MobileBluetoothPeripheral)
+    @discardableResult
+    func cancelConnection(_ peripheral: MobileBluetoothPeripheral) -> Bool
+    func releaseStaleConnection(identifier: UUID)
     func dispose()
 }
 
 enum MobileBluetoothLEEnvironment {
     static let usageDescriptionKey = "NSBluetoothAlwaysUsageDescription"
+    static let allOperations = ["scan", "connect", "disconnect", "read", "write", "read-notifications"]
 
     static func hasUsageDescription(_ value: String?) -> Bool {
         value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -230,7 +424,7 @@ enum MobileBluetoothLEEnvironment {
     }
 
     static func advertisedOperations(enabled: Bool) -> [String] {
-        enabled ? ["scan"] : []
+        enabled ? allOperations : []
     }
 
     static var advertisedOperations: [String] {
@@ -254,7 +448,8 @@ enum MobileBluetoothLEEnvironment {
     }
 }
 
-/// Manages foreground Bluetooth LE discovery on the main thread.
+/// Manages foreground Bluetooth LE discovery and bounded GATT sessions on the
+/// main thread.
 ///
 /// Capability discovery never instantiates `CBCentralManager` or prompts for
 /// permission; `NSBluetoothAlwaysUsageDescription` is verified before any
@@ -294,12 +489,14 @@ final class MobileBluetoothLEController {
     private let authorizationCheck: () -> MobileBluetoothAuthorization
     private let providerFactory: () -> MobileBluetoothCentralProvider?
     private let scheduleTimer: MobileBluetoothTimerScheduler
+    private let nowNanos: () -> Int64
     private let idKey = SymmetricKey(size: .bits256)
 
     private var provider: MobileBluetoothCentralProvider?
     private var activeScan: ScanTask?
     private var knownDeviceOrder: [String] = []
-    private var knownDevicesByID: [String: UUID] = [:]
+    private var knownDevicesByID: [String: (UUID, MobileBluetoothPeripheral?)] = [:]
+    private var gatt: MobileBluetoothLEGattCoordinator!
 
     init(
         hasUsageDescription: @escaping () -> Bool = { MobileBluetoothLEEnvironment.bundleHasUsageDescription },
@@ -307,12 +504,28 @@ final class MobileBluetoothLEController {
         providerFactory: @escaping () -> MobileBluetoothCentralProvider? = { MobileBluetoothLEEnvironment.makeDefaultProvider() },
         scheduleTimer: @escaping MobileBluetoothTimerScheduler = { interval, fire in
             MobileBluetoothRunLoopTimer(interval: interval, fire: fire)
+        },
+        nowNanos: @escaping () -> Int64 = {
+            Int64(min(DispatchTime.now().uptimeNanoseconds, UInt64(Int64.max)))
         }
     ) {
         self.hasUsageDescription = hasUsageDescription
         self.authorizationCheck = authorizationCheck
         self.providerFactory = providerFactory
         self.scheduleTimer = scheduleTimer
+        self.nowNanos = nowNanos
+        self.gatt = MobileBluetoothLEGattCoordinator(
+            authorizationCheck: authorizationCheck,
+            lookupPeripheral: { [weak self] id in self?.knownDevicesByID[id] },
+            scheduleTimer: scheduleTimer,
+            nowNanos: nowNanos,
+            connectPeripheral: { [weak self] peripheral in self?.provider?.connect(peripheral) },
+            cancelPeripheralConnection: { [weak self] peripheral in self?.provider?.cancelConnection(peripheral) ?? false },
+            releaseStaleConnection: { [weak self] id in self?.provider?.releaseStaleConnection(identifier: id) },
+            retrievePeripheral: { [weak self] uuid in self?.provider?.retrievePeripheral(identifier: uuid) },
+            currentCentralState: { [weak self] in self?.provider?.state ?? .unknown },
+            currentCentralAuth: { [weak self] in self?.provider?.authorization ?? .restricted }
+        )
     }
 
     deinit {
@@ -320,11 +533,16 @@ final class MobileBluetoothLEController {
     }
 
     var isScanning: Bool { activeScan?.scanning == true }
-    var hasActiveOperation: Bool { activeScan != nil }
+    var hasActiveOperation: Bool { activeScan != nil || gatt.isBusy }
     var knownDeviceCount: Int { knownDevicesByID.count }
+    var activeSessionCount: Int { gatt.activeSessionCount }
 
     func knownPeripheralID(for opaqueID: String) -> UUID? {
-        knownDevicesByID[opaqueID]
+        knownDevicesByID[opaqueID]?.0
+    }
+
+    func hasSession(_ sessionID: String) -> Bool {
+        gatt.hasSession(sessionID)
     }
 
     func opaqueDeviceID(for peripheralID: UUID) -> String {
@@ -357,14 +575,14 @@ final class MobileBluetoothLEController {
             completion(MobileServiceResult(status: status, message: error.localizedDescription))
             return nil
         } catch {
-            completion(MobileServiceResult(status: "failed", message: "The Bluetooth scan filters or limits are invalid."))
+            completion(MobileServiceResult(status: "failed", message: "The Bluetooth operation or parameters are invalid."))
             return nil
         }
         guard canApply, isForeground() else {
             completion(Self.cancelled())
             return nil
         }
-        guard activeScan == nil else {
+        guard activeScan == nil && !gatt.isBusy else {
             completion(MobileServiceResult(status: "failed", message: "A Bluetooth operation is already running."))
             return nil
         }
@@ -377,7 +595,17 @@ final class MobileBluetoothLEController {
             completion(Self.unsupported())
             return nil
         }
-        guard let serviceUUIDs = request.serviceUUIDs,
+        if MobileBluetoothLEGattCoordinator.handles(request.operation) {
+            return gatt.perform(
+                request,
+                owner: owner,
+                awaitingPermission: auth == .notDetermined,
+                isForeground: isForeground,
+                completion: completion
+            )
+        }
+        guard request.operation == "scan",
+              let serviceUUIDs = request.serviceUUIDs,
               let durationMillis = request.durationMillis,
               let maxResults = request.maxResults else {
             completion(MobileServiceResult(status: "failed", message: "The Bluetooth scan filters or limits are invalid."))
@@ -398,31 +626,37 @@ final class MobileBluetoothLEController {
     }
 
     func resume() {
-        guard let task = activeScan, !task.settled, !task.scanning, let provider else { return }
-        if provider.state == .poweredOn {
+        if let task = activeScan, !task.settled, !task.scanning, let provider, provider.state == .poweredOn {
             advance(task, with: provider)
         }
+        gatt.resume()
     }
 
     func suspend(preservePermissionPrompt: Bool) {
-        guard let task = activeScan, !task.settled else { return }
-        if preservePermissionPrompt && task.awaitingPermission && !task.scanning {
-            return
+        if let task = activeScan, !task.settled {
+            if !(preservePermissionPrompt && task.awaitingPermission && !task.scanning) {
+                finish(task, outcome: Self.cancelled())
+            }
         }
-        finish(task, outcome: Self.cancelled())
+        gatt.suspend(preservePermissionPrompt: preservePermissionPrompt)
     }
 
     @discardableResult
     func cancel(token: UUID? = nil) -> Bool {
-        guard let task = activeScan, !task.settled else { return false }
-        if let token, task.token != token { return false }
-        finish(task, outcome: Self.cancelled())
-        return true
+        var cancelledScan = false
+        if let task = activeScan, !task.settled, token == nil || task.token == token {
+            finish(task, outcome: Self.cancelled())
+            cancelledScan = true
+        }
+        let cancelledGatt = gatt.cancel(token: token)
+        return cancelledScan || cancelledGatt
     }
 
     func ownerLost(_ owner: AnyHashable) {
-        guard let task = activeScan, !task.settled, task.owner == owner else { return }
-        finish(task, outcome: Self.cancelled())
+        if let task = activeScan, !task.settled, task.owner == owner {
+            finish(task, outcome: Self.cancelled())
+        }
+        gatt.ownerLost(owner)
     }
 
     func dispose() {
@@ -433,10 +667,14 @@ final class MobileBluetoothLEController {
                 task.completion(Self.cancelled())
             }
         }
+        gatt.dispose()
         knownDeviceOrder.removeAll()
         knownDevicesByID.removeAll()
         provider?.onStateChange = nil
         provider?.onDiscover = nil
+        provider?.onConnect = nil
+        provider?.onFailToConnect = nil
+        provider?.onDisconnect = nil
         provider?.dispose()
         provider = nil
     }
@@ -449,6 +687,15 @@ final class MobileBluetoothLEController {
         }
         created.onDiscover = { [weak self] ad in
             self?.handleDiscovery(ad)
+        }
+        created.onConnect = { [weak self] peripheral in
+            self?.gatt.handleConnect(peripheral)
+        }
+        created.onFailToConnect = { [weak self] peripheral, error in
+            self?.gatt.handleFailToConnect(peripheral, error: error)
+        }
+        created.onDisconnect = { [weak self] peripheral, error in
+            self?.gatt.handleDisconnect(peripheral, error: error)
         }
         provider = created
         return created
@@ -496,30 +743,32 @@ final class MobileBluetoothLEController {
     }
 
     private func handleStateChange(_ state: MobileBluetoothCentralState) {
-        guard let task = activeScan, !task.settled, let provider else { return }
-        if state != .unknown {
-            task.awaitingPermission = false
-        }
-        switch state {
-        case .unsupported:
-            finish(task, outcome: Self.unsupported())
-        case .unauthorized:
-            finish(task, outcome: Self.denied())
-        case .poweredOff:
-            finish(task, outcome: Self.unavailable())
-        case .resetting:
-            if task.scanning {
+        if let task = activeScan, !task.settled, let provider {
+            if state != .unknown {
+                task.awaitingPermission = false
+            }
+            switch state {
+            case .unsupported:
+                finish(task, outcome: Self.unsupported())
+            case .unauthorized:
+                finish(task, outcome: Self.denied())
+            case .poweredOff:
                 finish(task, outcome: Self.unavailable())
-            } else {
-                advance(task, with: provider)
-            }
-        case .unknown:
-            break
-        case .poweredOn:
-            if !task.scanning {
-                advance(task, with: provider)
+            case .resetting:
+                if task.scanning {
+                    finish(task, outcome: Self.unavailable())
+                } else {
+                    advance(task, with: provider)
+                }
+            case .unknown:
+                break
+            case .poweredOn:
+                if !task.scanning {
+                    advance(task, with: provider)
+                }
             }
         }
+        gatt.handleStateChange(state)
     }
 
     private func handleDiscovery(_ ad: MobileBluetoothAdvertisement) {
@@ -537,7 +786,7 @@ final class MobileBluetoothLEController {
         guard !matched.isEmpty else { return }
 
         let id = opaqueDeviceID(for: ad.peripheralID)
-        rememberKnownDevice(id: id, peripheralID: ad.peripheralID)
+        rememberKnownDevice(id: id, peripheralID: ad.peripheralID, peripheral: ad.peripheral)
 
         if let existing = task.devicesByID[id] {
             let union = Set(existing.serviceUUIDs).union(matched)
@@ -552,12 +801,13 @@ final class MobileBluetoothLEController {
         }
     }
 
-    private func rememberKnownDevice(id: String, peripheralID: UUID) {
+    private func rememberKnownDevice(id: String, peripheralID: UUID, peripheral: MobileBluetoothPeripheral?) {
+        let existingPeripheral = knownDevicesByID[id]?.1
         if let existingIdx = knownDeviceOrder.firstIndex(of: id) {
             knownDeviceOrder.remove(at: existingIdx)
         }
         knownDeviceOrder.append(id)
-        knownDevicesByID[id] = peripheralID
+        knownDevicesByID[id] = (peripheralID, peripheral ?? existingPeripheral)
         while knownDeviceOrder.count > MobileBluetoothLEBounds.maxKnownDevices {
             let evicted = knownDeviceOrder.removeFirst()
             knownDevicesByID.removeValue(forKey: evicted)
@@ -665,10 +915,147 @@ private func mapAuthorization(_ auth: CBManagerAuthorization) -> MobileBluetooth
     }
 }
 
+private func mapCharacteristicProperties(_ props: CBCharacteristicProperties) -> MobileBluetoothCharacteristicProperties {
+    var out: MobileBluetoothCharacteristicProperties = []
+    if props.contains(.read) { out.insert(.read) }
+    if props.contains(.write) { out.insert(.write) }
+    if props.contains(.writeWithoutResponse) { out.insert(.writeWithoutResponse) }
+    if props.contains(.notify) { out.insert(.notify) }
+    if props.contains(.indicate) { out.insert(.indicate) }
+    return out
+}
+
+final class CoreBluetoothCharacteristicAdapter: MobileBluetoothCharacteristic {
+    let raw: CBCharacteristic
+
+    init(_ raw: CBCharacteristic) {
+        self.raw = raw
+    }
+
+    var uuidString: String { raw.uuid.uuidString }
+    var serviceUUIDString: String { raw.service?.uuid.uuidString ?? "" }
+    var properties: MobileBluetoothCharacteristicProperties { mapCharacteristicProperties(raw.properties) }
+    var value: Data? { raw.value }
+    var isNotifying: Bool { raw.isNotifying }
+}
+
+final class CoreBluetoothServiceAdapter: MobileBluetoothService {
+    let raw: CBService
+
+    init(_ raw: CBService) {
+        self.raw = raw
+    }
+
+    var uuidString: String { raw.uuid.uuidString }
+    var characteristics: [MobileBluetoothCharacteristic] {
+        (raw.characteristics ?? []).map(CoreBluetoothCharacteristicAdapter.init)
+    }
+}
+
+final class CoreBluetoothPeripheralAdapter: NSObject, MobileBluetoothPeripheral, CBPeripheralDelegate {
+    let raw: CBPeripheral
+    var onDiscoverServices: ((Error?) -> Void)?
+    var onDiscoverCharacteristics: ((MobileBluetoothService, Error?) -> Void)?
+    var onUpdateValue: ((MobileBluetoothCharacteristic, Data?, Error?) -> Void)?
+    var onWriteValue: ((MobileBluetoothCharacteristic, Error?) -> Void)?
+    var onUpdateNotificationState: ((MobileBluetoothCharacteristic, Bool, Error?) -> Void)?
+    var onReadyToSendWriteWithoutResponse: (() -> Void)?
+
+    init(_ raw: CBPeripheral) {
+        self.raw = raw
+        super.init()
+    }
+
+    var identifier: UUID { raw.identifier }
+    var isDisconnected: Bool { raw.state == .disconnected }
+    var services: [MobileBluetoothService] {
+        (raw.services ?? []).map(CoreBluetoothServiceAdapter.init)
+    }
+    var canSendWriteWithoutResponse: Bool { raw.canSendWriteWithoutResponse }
+
+    func maximumWriteValueLength(withoutResponse: Bool) -> Int {
+        raw.maximumWriteValueLength(for: withoutResponse ? .withoutResponse : .withResponse)
+    }
+
+    func discoverServices(_ serviceUUIDs: [String]?) {
+        raw.delegate = self
+        let cbuuids = serviceUUIDs?.map { CBUUID(string: $0) }
+        raw.discoverServices(cbuuids)
+    }
+
+    func discoverCharacteristics(for service: MobileBluetoothService) {
+        guard let adapted = service as? CoreBluetoothServiceAdapter else { return }
+        raw.delegate = self
+        raw.discoverCharacteristics(nil, for: adapted.raw)
+    }
+
+    func readValue(for characteristic: MobileBluetoothCharacteristic) {
+        guard let adapted = characteristic as? CoreBluetoothCharacteristicAdapter else { return }
+        raw.delegate = self
+        raw.readValue(for: adapted.raw)
+    }
+
+    func writeValue(_ data: Data, for characteristic: MobileBluetoothCharacteristic, withoutResponse: Bool) {
+        guard let adapted = characteristic as? CoreBluetoothCharacteristicAdapter else { return }
+        raw.delegate = self
+        raw.writeValue(data, for: adapted.raw, type: withoutResponse ? .withoutResponse : .withResponse)
+    }
+
+    func setNotifyValue(_ enabled: Bool, for characteristic: MobileBluetoothCharacteristic) {
+        guard let adapted = characteristic as? CoreBluetoothCharacteristicAdapter else { return }
+        raw.delegate = self
+        raw.setNotifyValue(enabled, for: adapted.raw)
+    }
+
+    func detachDelegate() {
+        raw.delegate = nil
+        onDiscoverServices = nil
+        onDiscoverCharacteristics = nil
+        onUpdateValue = nil
+        onWriteValue = nil
+        onUpdateNotificationState = nil
+        onReadyToSendWriteWithoutResponse = nil
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        onDiscoverServices?(error)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        onDiscoverCharacteristics?(CoreBluetoothServiceAdapter(service), error)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        onUpdateValue?(CoreBluetoothCharacteristicAdapter(characteristic), characteristic.value, error)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        onWriteValue?(CoreBluetoothCharacteristicAdapter(characteristic), error)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        onUpdateNotificationState?(CoreBluetoothCharacteristicAdapter(characteristic), characteristic.isNotifying, error)
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        onReadyToSendWriteWithoutResponse?()
+    }
+}
+
 final class CoreBluetoothCentralProvider: NSObject, MobileBluetoothCentralProvider, CBCentralManagerDelegate {
+    private final class WeakPeripheralAdapter {
+        weak var value: CoreBluetoothPeripheralAdapter?
+        init(_ value: CoreBluetoothPeripheralAdapter) { self.value = value }
+    }
+
     private var central: CBCentralManager!
+    private var adapters: [UUID: WeakPeripheralAdapter] = [:]
+    private var activeConnections: [UUID: CoreBluetoothPeripheralAdapter] = [:]
     var onStateChange: ((MobileBluetoothCentralState) -> Void)?
     var onDiscover: ((MobileBluetoothAdvertisement) -> Void)?
+    var onConnect: ((MobileBluetoothPeripheral) -> Void)?
+    var onFailToConnect: ((MobileBluetoothPeripheral, Error?) -> Void)?
+    var onDisconnect: ((MobileBluetoothPeripheral, Error?) -> Void)?
 
     override init() {
         super.init()
@@ -687,6 +1074,21 @@ final class CoreBluetoothCentralProvider: NSObject, MobileBluetoothCentralProvid
         mapAuthorization(CBManager.authorization)
     }
 
+    private func wrap(_ peripheral: CBPeripheral) -> CoreBluetoothPeripheralAdapter {
+        if let active = activeConnections[peripheral.identifier], active.raw === peripheral {
+            return active
+        }
+        if let existing = adapters[peripheral.identifier]?.value, existing.raw === peripheral {
+            return existing
+        }
+        if adapters.count >= MobileBluetoothLEBounds.maxKnownDevices {
+            adapters = adapters.filter { $0.value.value != nil }
+        }
+        let adapter = CoreBluetoothPeripheralAdapter(peripheral)
+        adapters[peripheral.identifier] = WeakPeripheralAdapter(adapter)
+        return adapter
+    }
+
     func startScan(serviceUUIDs: [String]) {
         let services = serviceUUIDs.map { CBUUID(string: $0) }
         central.scanForPeripherals(
@@ -701,15 +1103,63 @@ final class CoreBluetoothCentralProvider: NSObject, MobileBluetoothCentralProvid
         }
     }
 
+    func retrievePeripheral(identifier: UUID) -> MobileBluetoothPeripheral? {
+        guard let peripheral = central.retrievePeripherals(withIdentifiers: [identifier]).first else {
+            return nil
+        }
+        return wrap(peripheral)
+    }
+
+    func connect(_ peripheral: MobileBluetoothPeripheral) {
+        guard let adapted = peripheral as? CoreBluetoothPeripheralAdapter else { return }
+        activeConnections[adapted.identifier] = adapted
+        adapters[adapted.identifier] = WeakPeripheralAdapter(adapted)
+        central.connect(adapted.raw, options: nil)
+    }
+
+    @discardableResult
+    func cancelConnection(_ peripheral: MobileBluetoothPeripheral) -> Bool {
+        guard let adapted = peripheral as? CoreBluetoothPeripheralAdapter else { return false }
+        let wasConnected = adapted.raw.state == .connected
+        if central.state == .poweredOn && adapted.raw.state != .disconnected {
+            central.cancelPeripheralConnection(adapted.raw)
+            if adapted.raw.state == .disconnecting || (wasConnected && adapted.raw.state != .disconnected) {
+                activeConnections[adapted.identifier] = adapted
+                return true
+            }
+        }
+        activeConnections.removeValue(forKey: adapted.identifier)
+        return false
+    }
+
+    func releaseStaleConnection(identifier: UUID) {
+        activeConnections.removeValue(forKey: identifier)
+    }
+
     func dispose() {
         stopScan()
+        for adapter in activeConnections.values {
+            adapter.detachDelegate()
+            if central.state == .poweredOn && adapter.raw.state != .disconnected {
+                central.cancelPeripheralConnection(adapter.raw)
+            }
+        }
+        activeConnections.removeAll()
+        adapters.removeAll()
         central.delegate = nil
         onStateChange = nil
         onDiscover = nil
+        onConnect = nil
+        onFailToConnect = nil
+        onDisconnect = nil
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        onStateChange?(mapCentralState(central.state))
+        let mapped = mapCentralState(central.state)
+        if mapped != .poweredOn && mapped != .unknown {
+            activeConnections.removeAll()
+        }
+        onStateChange?(mapped)
     }
 
     func centralManager(_ central: CBCentralManager,
@@ -727,8 +1177,24 @@ final class CoreBluetoothCentralProvider: NSObject, MobileBluetoothCentralProvid
             peripheralID: peripheral.identifier,
             serviceUUIDs: advertised,
             rssi: RSSI.intValue,
-            peripheral: peripheral
+            peripheral: wrap(peripheral)
         ))
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        let adapter = wrap(peripheral)
+        activeConnections[peripheral.identifier] = adapter
+        onConnect?(adapter)
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        let adapter = activeConnections.removeValue(forKey: peripheral.identifier) ?? wrap(peripheral)
+        onFailToConnect?(adapter, error)
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        let adapter = activeConnections.removeValue(forKey: peripheral.identifier) ?? wrap(peripheral)
+        onDisconnect?(adapter, error)
     }
 }
 #endif
