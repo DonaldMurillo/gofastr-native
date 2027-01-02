@@ -738,82 +738,93 @@ enum MobileNFCCodec {
             || b == 0x5E || b == 0x5F || b == 0x2E || b == 0x2B || b == 0x2D
     }
 
-    private static func isRFC2045TokenChar(_ b: UInt8) -> Bool {
-        guard b > 0x20 && b < 0x7F else { return false }
+    private static func isTSpecial(_ b: UInt8) -> Bool {
         switch b {
         case 0x28, 0x29, 0x3C, 0x3E, 0x40, 0x2C, 0x3B, 0x3A, 0x5C, 0x22, 0x2F, 0x5B, 0x5D, 0x3F, 0x3D:
-            // tspecials: ( ) < > @ , ; : \ " / [ ] ? =
-            return false
-        default:
+            // ( ) < > @ , ; : \ " / [ ] ? =
             return true
+        default:
+            return false
         }
     }
 
-    private static func splitMIMEParameters(_ s: String) -> [String]? {
-        var parts: [String] = []
-        var current = ""
-        var inQuotes = false
-        var escaped = false
-        for ch in s {
-            if inQuotes {
-                current.append(ch)
-                if escaped {
-                    escaped = false
-                } else if ch == "\\" {
-                    escaped = true
-                } else if ch == "\"" {
-                    inQuotes = false
-                }
-            } else if ch == "\"" {
-                inQuotes = true
-                current.append(ch)
-            } else if ch == ";" {
-                parts.append(current)
-                current = ""
-            } else {
-                current.append(ch)
-            }
+    private static func isRFC2045TokenChar(_ b: UInt8) -> Bool {
+        b > 0x20 && b < 0x7F && !isTSpecial(b)
+    }
+
+    private static func isMIMESpace(_ b: UInt8) -> Bool {
+        b == 0x20 || b == 0x09
+    }
+
+    private static func consumeMIMEToken(_ bytes: ArraySlice<UInt8>) -> (String, ArraySlice<UInt8>) {
+        var idx = bytes.startIndex
+        while idx < bytes.endIndex && isRFC2045TokenChar(bytes[idx]) {
+            idx += 1
         }
-        guard !inQuotes && !escaped else { return nil }
-        parts.append(current)
-        return parts
+        guard idx > bytes.startIndex, let token = String(bytes: bytes[bytes.startIndex..<idx], encoding: .ascii) else {
+            return ("", bytes)
+        }
+        return (token, bytes[idx...])
+    }
+
+    private static func consumeMIMEValue(_ bytes: ArraySlice<UInt8>) -> (String, ArraySlice<UInt8>)? {
+        guard let first = bytes.first else { return nil }
+        if first != 0x22 {
+            let (token, rest) = consumeMIMEToken(bytes)
+            return token.isEmpty ? nil : (token, rest)
+        }
+        var out: [UInt8] = []
+        var idx = bytes.startIndex + 1
+        while idx < bytes.endIndex {
+            let b = bytes[idx]
+            if b == 0x22 {
+                guard let decoded = String(bytes: out, encoding: .ascii) else { return nil }
+                return (decoded, bytes[(idx + 1)...])
+            }
+            if b == 0x5C && idx + 1 < bytes.endIndex && isTSpecial(bytes[idx + 1]) {
+                out.append(bytes[idx + 1])
+                idx += 2
+                continue
+            }
+            if b == 0x0D || b == 0x0A { return nil }
+            out.append(b)
+            idx += 1
+        }
+        return nil
     }
 
     /// Matches Go's device/nfc mimeTypePattern AND mime.ParseMediaType parameter rules.
     static func isValidMIMEType(_ s: String) -> Bool {
-        guard let parts = splitMIMEParameters(s), let mediaPart = parts.first else { return false }
-        let slashes = mediaPart.split(separator: "/", omittingEmptySubsequences: false)
-        guard slashes.count == 2, !slashes[0].isEmpty, !slashes[1].isEmpty,
-              slashes[0].utf8.allSatisfy(isMIMETypeChar),
-              slashes[1].utf8.allSatisfy(isMIMETypeChar) else { return false }
-        if parts.count == 1 { return true }
-        var seenKeys = Set<String>()
-        for rawParam in parts.dropFirst() {
-            let trimmed = rawParam.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-            if trimmed.isEmpty { continue }
-            guard let eq = trimmed.firstIndex(of: "=") else { return false }
-            let key = String(trimmed[..<eq]).lowercased()
-            let val = String(trimmed[trimmed.index(after: eq)...])
-            guard !key.isEmpty, !val.isEmpty,
-                  key.utf8.allSatisfy(isRFC2045TokenChar),
-                  seenKeys.insert(key).inserted else { return false }
-            if val.hasPrefix("\"") {
-                guard val.count >= 2, val.hasSuffix("\"") else { return false }
-                let inner = val.dropFirst().dropLast()
-                var escaped = false
-                for ch in inner {
-                    if escaped {
-                        escaped = false
-                    } else if ch == "\\" {
-                        escaped = true
-                    } else if ch == "\"" {
-                        return false
-                    }
-                }
-                if escaped { return false }
-            } else {
-                guard val.utf8.allSatisfy(isRFC2045TokenChar) else { return false }
-            }
+        let allBytes = Array(s.utf8)
+        guard !allBytes.isEmpty else { return false }
+        let semiIndex = allBytes.firstIndex(of: 0x3B) ?? allBytes.endIndex
+        let baseSlice = allBytes[..<semiIndex]
+        let slashIndices = baseSlice.indices.filter { baseSlice[$0] == 0x2F }
+        guard slashIndices.count == 1 else { return false }
+        let slash = slashIndices[0]
+        let typePart = baseSlice[..<slash]
+        let subtypePart = baseSlice[(slash + 1)...]
+        guard !typePart.isEmpty, !subtypePart.isEmpty,
+              typePart.allSatisfy(isMIMETypeChar),
+              subtypePart.allSatisfy(isMIMETypeChar) else { return false }
+        var rest = allBytes[semiIndex...]
+        var seen: [String: String] = [:]
+        while !rest.isEmpty {
+            rest = rest.drop(while: isMIMESpace)
+            if rest.isEmpty { break }
+            guard rest.first == 0x3B else { return false }
+            let afterSemi = rest.dropFirst().drop(while: isMIMESpace)
+            if afterSemi.isEmpty { break }
+            let (rawKey, afterKey) = consumeMIMEToken(afterSemi)
+            guard !rawKey.isEmpty else { return false }
+            let key = rawKey.lowercased()
+            let afterKeySpace = afterKey.drop(while: isMIMESpace)
+            guard afterKeySpace.first == 0x3D else { return false }
+            let afterEq = afterKeySpace.dropFirst().drop(while: isMIMESpace)
+            guard let (value, nextRest) = consumeMIMEValue(afterEq) else { return false }
+            if let existing = seen[key], existing != value { return false }
+            seen[key] = value
+            rest = nextRest
         }
         return true
     }

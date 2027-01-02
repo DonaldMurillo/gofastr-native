@@ -2902,12 +2902,15 @@ enum NFCChecks {
         precondition(roundTripped == writeReq.nfc!.records!)
 
         let quotedSemi = [
-            MobileNFCRecord(kind: "mime", mimeType: #"text/plain; name="a;b"; charset=utf-8"#, payload: Data("ok".utf8).base64EncodedString()),
-            MobileNFCRecord(kind: "mime", mimeType: "text/plain; filename*=utf-8''report%20one.txt", payload: Data("ok".utf8).base64EncodedString())
+            MobileNFCRecord(kind: "mime", mimeType: #"text/plain; name="a;b"; charset = utf-8"#, payload: Data("ok".utf8).base64EncodedString()),
+            MobileNFCRecord(kind: "mime", mimeType: "text/plain; filename*= utf-8''report%20one.txt", payload: Data("ok".utf8).base64EncodedString()),
+            MobileNFCRecord(kind: "mime", mimeType: #"text/plain; note=""; charset=utf-8;"#, payload: Data("ok".utf8).base64EncodedString())
         ]
         let preparedSemi = try MobileNFCCodec.encodeWriteMessage(quotedSemi)
         precondition(try MobileNFCCodec.decodeReadMessage(preparedSemi.records, maxRecords: 4, maxRecordBytes: 128) == quotedSemi)
-        precondition(!MobileNFCCodec.isValidMIMEType(#"text/plain; name="unterminated"#))
+        for badMIME in [#"text/plain; name="unterminated"#, "text/plain; ;a=1", "text/plain; boundary=", #"text/plain; a="1" b="2""#, "text/plain; charset=utf-8; CHARSET=latin1"] {
+            precondition(!MobileNFCCodec.isValidMIMEType(badMIME), "expected invalid MIME \(badMIME)")
+        }
 
         var utf16Payload = Data([0x82, 0x65, 0x6E, 0xFF, 0xFE, 0x48, 0x00, 0x69, 0x00])
         let padded = Data([0xAA, 0xBB]) + utf16Payload
