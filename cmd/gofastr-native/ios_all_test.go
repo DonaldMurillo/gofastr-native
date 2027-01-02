@@ -729,6 +729,7 @@ func TestIOSDeviceDryRunPlan(t *testing.T) {
 	}
 	plan := planText(stdout)
 	checkIOSSigningPlan(t, plan, 3, false)
+	checkSwiftHostOptimization(t, plan, "-Onone")
 	assertContainsAll(t, "plan", plan, "-target=ios ", "--sdk iphoneos", "arm64-apple-ios", "embedded.mobileprovision", ".ipa", "--sign "+appProf.sha1(), "codesign --verify --deep --strict")
 	assertNotContainsAny(t, "plan", plan, "iphonesimulator", "--sign -")
 	s, w, a := strings.Index(plan, "sign the Share extension with the owner identity"), strings.Index(plan, "sign the Widget extension with the owner identity"), strings.Index(plan, "sign the app with the owner identity")
@@ -747,6 +748,7 @@ func TestIOSDeviceDryRunPlan(t *testing.T) {
 	}
 	stdout, _ = assertCLI(t, 0, "", append(args, "--profile", "release", "--build-number", "4")...)
 	checkIOSSigningPlan(t, planText(stdout), 3, false)
+	checkSwiftHostOptimization(t, planText(stdout), "-O")
 
 	wildcard := newFakeProfile("*")
 	wildcardPath := filepath.Join(t.TempDir(), "wildcard.mobileprovision")

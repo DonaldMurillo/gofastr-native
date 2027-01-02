@@ -17,28 +17,88 @@ concurrency:
 env:
   GOWORK: "off"
   GOFLAGS: -mod=readonly
+  GOTOOLCHAIN: local
 
 jobs:
   security:
     name: Dependency integrity and vulnerabilities
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Fetch pull request base
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags --depth=1 origin "$GOFASTR_AFFECTED_BASE"
+
+      - name: Check whether Go dependencies or sources changed
+        id: check
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run_vuln=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$GOFASTR_AFFECTED_BASE" HEAD -- '*.go' 'go.mod' 'go.sum' '**/go.mod' '**/go.sum' 'Makefile')
+          if [ -n "$changed" ]; then
+            echo "run_vuln=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_vuln=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No Go sources or module files changed; skipping mod-verify and govulncheck (secret-scan still runs)."
+          fi
+
+      - name: Go module cache (restore)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
-      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
-      - run: make security
+
+      - name: Go toolchain version
+        id: go-ver
+        if: steps.check.outputs.run_vuln == 'true'
+        run: echo "key=$(go version | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      - name: govulncheck binary cache (restore)
+        id: vuln-cache
+        if: steps.check.outputs.run_vuln == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/bin/govulncheck
+          key: govulncheck-v1.7.0-${{ runner.os }}-${{ steps.go-ver.outputs.key }}
+
+      - name: Install govulncheck
+        if: steps.check.outputs.run_vuln == 'true' && steps.vuln-cache.outputs.cache-hit != 'true'
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
+
+      - name: Save govulncheck binary cache (main only)
+        if: steps.check.outputs.run_vuln == 'true' && github.ref == 'refs/heads/main' && steps.vuln-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/bin/govulncheck
+          key: govulncheck-v1.7.0-${{ runner.os }}-${{ steps.go-ver.outputs.key }}
+
+      - name: Secret scan
+        run: make secret-scan
+
+      - name: Module verification and vulnerability scan
+        if: steps.check.outputs.run_vuln == 'true'
+        run: make mod-verify vulncheck
 
   scope:
     # Computes the affected Go package closure once on pull requests so heavy
-    # downstream jobs skip before restoring caches or spinning up runners when
-    # a change does not reach them. On push to main, merge_group, and
-    # workflow_dispatch every job runs in full without git/go setup here.
+    # downstream jobs skip at job level without booting runners when a change
+    # does not reach them. On push to main, merge_group, and workflow_dispatch
+    # every job runs in full without git/go setup here.
     name: scope
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -65,16 +125,14 @@ jobs:
         if: github.event_name == 'pull_request'
         run: git fetch --no-tags --depth=1 origin "$GOFASTR_AFFECTED_BASE"
 
-      - name: Go cache (restore only)
+      - name: Go module cache (restore only)
         if: github.event_name == 'pull_request'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-lint-${{ runner.os }}-${{ github.sha }}
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-lint-${{ runner.os }}-
+            gomod-v1-${{ runner.os }}-
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: github.event_name == 'pull_request'
@@ -107,10 +165,9 @@ jobs:
           pid_darwin=$!
           wait "$pid_linux"
           wait "$pid_darwin"
-          all_pkgs=$(sort -u "$RUNNER_TEMP/linux_pkgs.txt" "$RUNNER_TEMP/darwin_pkgs.txt")
 
           has_match() {
-            printf '%s\n' "$all_pkgs" | grep -Eq -- "$1" && echo "true" || echo "false"
+            grep -Eq -- "$2" "$1" && echo "true" || echo "false"
           }
 
           # The instrument lives in a nested module outside the root package graph.
@@ -118,14 +175,14 @@ jobs:
           if [[ -n "$(git diff --name-only "$GOFASTR_AFFECTED_BASE" HEAD -- examples/chordharp)" ]]; then
             chordharp=true
           fi
-          cli=$(has_match 'gofastr-native/cmd/gofastr-native$')
-          extensions=$(has_match 'gofastr-native/extension(/|$)')
-          simtest=$(has_match 'gofastr-native/internal/simtest$')
-          macos_desktop=$(has_match 'gofastr-native/(internal/swiftcheck|render/(desktop|macos)(/.*)?)$')
-          macos_uikit=$(has_match 'gofastr-native/render/ios$')
-          macos_canvas=$(has_match 'gofastr-native/extension/canvas$')
-          macos_blockeditor=$(has_match 'gofastr-native/extension/blockeditor$')
-          macos_extensions=$(has_match 'gofastr-native/(cmd/gofastr-native|extension/(camera|canvas|medialibrary|wallet|transfers|health|watch|car|blockeditor|rtc))$')
+          cli=$(has_match "$RUNNER_TEMP/linux_pkgs.txt" 'gofastr-native/cmd/gofastr-native$')
+          extensions=$(has_match "$RUNNER_TEMP/linux_pkgs.txt" 'gofastr-native/extension(/|$)')
+          simtest=$(has_match "$RUNNER_TEMP/linux_pkgs.txt" 'gofastr-native/internal/simtest$')
+          macos_desktop=$(has_match "$RUNNER_TEMP/darwin_pkgs.txt" 'gofastr-native/(internal/swiftcheck|render/(desktop|macos)(/.*)?)$')
+          macos_uikit=$(has_match "$RUNNER_TEMP/darwin_pkgs.txt" 'gofastr-native/render/ios$')
+          macos_canvas=$(has_match "$RUNNER_TEMP/darwin_pkgs.txt" 'gofastr-native/extension/canvas$')
+          macos_blockeditor=$(has_match "$RUNNER_TEMP/darwin_pkgs.txt" 'gofastr-native/extension/blockeditor$')
+          macos_extensions=$(has_match "$RUNNER_TEMP/darwin_pkgs.txt" 'gofastr-native/(cmd/gofastr-native|extension/(camera|canvas|medialibrary|wallet|transfers|health|watch|car|blockeditor|rtc))$')
 
           {
             echo "all=false"
@@ -139,7 +196,7 @@ jobs:
             echo "macos_blockeditor=$macos_blockeditor"
             echo "macos_extensions=$macos_extensions"
           } >> "$GITHUB_OUTPUT"
-          echo "affected: $(printf '%s\n' "$all_pkgs" | grep -c . || true) pkg(s) (cli=$cli ext=$extensions simtest=$simtest mac_desktop=$macos_desktop mac_uikit=$macos_uikit mac_canvas=$macos_canvas mac_blockeditor=$macos_blockeditor mac_ext=$macos_extensions)"
+          echo "affected: linux=$(grep -c . "$RUNNER_TEMP/linux_pkgs.txt" || true) darwin=$(grep -c . "$RUNNER_TEMP/darwin_pkgs.txt" || true) (cli=$cli ext=$extensions simtest=$simtest mac_desktop=$macos_desktop mac_uikit=$macos_uikit mac_canvas=$macos_canvas mac_blockeditor=$macos_blockeditor mac_ext=$macos_extensions)"
 
   chordharp:
     name: Chord Harp · ${{ matrix.platform }}
@@ -162,13 +219,41 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Go module cache (restore)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: examples/chordharp/go.mod
-          cache-dependency-path: examples/chordharp/go.sum
+          cache: false
+
+      - name: Swift toolchain version (ios-sim)
+        id: swift-ver
+        if: matrix.platform == 'ios-sim'
+        run: |
+          ver=$( (xcrun swiftc --version; xcrun --sdk iphonesimulator --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
+          echo "key=$ver" >> "$GITHUB_OUTPUT"
+          echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
+
+      - name: Swift SDK module cache (restore)
+        if: matrix.platform == 'ios-sim'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gofastr-swift/module-cache/iphonesimulator
+          key: swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.key }}
+          restore-keys: |
+            swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.key }}-partial-
+
       - name: Prepare Kotlin for the Android adapter
         if: matrix.platform == 'android-emu'
         run: go tool gofastr-native kotlin-toolchain
+
       - name: Compile the instrument with the generated Go bindings
         run: |
           go tool gofastr-native build --platform "${{ matrix.platform }}" --renderer native \
@@ -189,16 +274,23 @@ jobs:
         if: github.event_name == 'pull_request'
         run: git fetch --no-tags --depth=1 origin "$GOFASTR_AFFECTED_BASE"
 
-      - name: Go cache (restore)
+      - name: Go module cache (restore)
+        id: gomod-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-
+
+      - name: Go build cache (restore)
         id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-lint-${{ runner.os }}-${{ github.sha }}
+          path: ~/.cache/go-build
+          key: gobuild-lint-v1-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
-            go-lint-${{ runner.os }}-
+            gobuild-lint-v1-${{ runner.os }}-
 
       - name: Age restored Go cache (main only)
         if: github.ref == 'refs/heads/main'
@@ -243,18 +335,23 @@ jobs:
             (cd "$mod" && go vet ./... && go test -count=1 ./...)
           done
 
-      - name: Prune Go cache (main only)
+      - name: Save Go module cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.gomod-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+
+      - name: Prune Go build cache (main only)
         if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         run: scripts/go-cache-prune.sh prune ~/.cache/go-build
 
-      - name: Save Go cache (main only)
+      - name: Save Go build cache (main only)
         if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-lint-${{ runner.os }}-${{ github.sha }}
+          path: ~/.cache/go-build
+          key: gobuild-lint-v1-${{ runner.os }}-${{ github.sha }}
 
   cross-vet:
     # Vets the affected package closure on macOS and Windows (CGO_ENABLED=0) on
@@ -274,16 +371,22 @@ jobs:
         if: github.event_name == 'pull_request'
         run: git fetch --no-tags --depth=1 origin "$GOFASTR_AFFECTED_BASE"
 
-      - name: Go cache (restore)
+      - name: Go module cache (restore)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-
+
+      - name: Go build cache (restore)
         id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-crossvet-${{ runner.os }}-${{ github.sha }}
+          path: ~/.cache/go-build
+          key: gobuild-crossvet-v1-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
-            go-crossvet-${{ runner.os }}-
+            gobuild-crossvet-v1-${{ runner.os }}-
 
       - name: Age restored Go cache (main only)
         if: github.ref == 'refs/heads/main'
@@ -304,18 +407,16 @@ jobs:
           wait "$pid_darwin"
           wait "$pid_windows"
 
-      - name: Prune Go cache (main only)
+      - name: Prune Go build cache (main only)
         if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         run: scripts/go-cache-prune.sh prune ~/.cache/go-build
 
-      - name: Save Go cache (main only)
+      - name: Save Go build cache (main only)
         if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-crossvet-${{ runner.os }}-${{ github.sha }}
+          path: ~/.cache/go-build
+          key: gobuild-crossvet-v1-${{ runner.os }}-${{ github.sha }}
 
   test:
     name: test · core & race (linux)
@@ -332,16 +433,35 @@ jobs:
         if: github.event_name == 'pull_request'
         run: git fetch --no-tags --depth=1 origin "$GOFASTR_AFFECTED_BASE"
 
-      - name: Go cache (restore)
+      - name: Go module cache (restore)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-
+
+      - name: Go build cache (restore)
         id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-test-${{ runner.os }}-${{ github.sha }}
+          path: ~/.cache/go-build
+          key: gobuild-test-v1-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
-            go-test-${{ runner.os }}-
+            gobuild-test-v1-${{ runner.os }}-
+
+      - name: Java and Android SDK version
+        id: java-ver
+        run: |
+          ver=$( (javac -version 2>&1; ls -1 "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/platforms" 2>/dev/null | sort) | sha256sum | cut -c1-12 )
+          echo "key=$ver" >> "$GITHUB_OUTPUT"
+          echo "GOFASTR_JAVA_CACHE=$RUNNER_TEMP/gofastr-java" >> "$GITHUB_ENV"
+
+      - name: Java renderer cache (restore)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gofastr-java/renderer
+          key: java-renderer-v2-${{ runner.os }}-${{ steps.java-ver.outputs.key }}-${{ hashFiles('render/android/*.java') }}
 
       - name: Age restored Go cache (main only)
         if: github.ref == 'refs/heads/main'
@@ -374,24 +494,22 @@ jobs:
       - name: Race detector (runtime, drafts, controller, audio and transfers)
         run: make test-race AFFECTED="$RUNNER_TEMP/affected"
 
-      - name: Prune Go cache (main only)
+      - name: Prune Go build cache (main only)
         if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         run: scripts/go-cache-prune.sh prune ~/.cache/go-build
 
-      - name: Save Go cache (main only)
+      - name: Save Go build cache (main only)
         if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-test-${{ runner.os }}-${{ github.sha }}
+          path: ~/.cache/go-build
+          key: gobuild-test-v1-${{ runner.os }}-${{ github.sha }}
 
   test-extensions:
     # Runs all extension/* Go + Android JVM suites in parallel with core tests.
     name: test · extensions (linux)
     needs: scope
-    if: ${{ !cancelled() }}
+    if: needs.scope.outputs.extensions == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -399,78 +517,54 @@ jobs:
       GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
       GOFASTR_AFFECTED_DIFF_BASE: "1"
     steps:
-      - name: Check scope
-        id: gate
-        env:
-          SCOPE: ${{ needs.scope.result }}
-          RUN: ${{ needs.scope.outputs.extensions }}
-        run: |
-          if [ "$SCOPE" != success ]; then
-            echo "::error::scope job did not succeed ($SCOPE)"
-            exit 1
-          fi
-          case "$RUN" in
-            true)
-              echo "run=true" >> "$GITHUB_OUTPUT"
-              echo "GOFASTR_JAVA_CACHE=$RUNNER_TEMP/gofastr-java" >> "$GITHUB_ENV"
-              ;;
-            false)
-              echo "run=false" >> "$GITHUB_OUTPUT"
-              echo "::notice::extension/... packages are outside this change's import-graph closure; skipped (runs on main)."
-              ;;
-            *)
-              echo "::error::unexpected scope output RUN='$RUN'"
-              exit 1
-              ;;
-          esac
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.gate.outputs.run == 'true'
 
       - name: Fetch pull request base
-        if: steps.gate.outputs.run == 'true' && github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request'
         run: git fetch --no-tags --depth=1 origin "$GOFASTR_AFFECTED_BASE"
 
-      - name: Go cache (restore)
-        id: go-cache
-        if: steps.gate.outputs.run == 'true'
+      - name: Go module cache (restore)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-ext-${{ runner.os }}-${{ github.sha }}
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-ext-${{ runner.os }}-
-            go-test-${{ runner.os }}-
+            gomod-v1-${{ runner.os }}-
+
+      - name: Go build cache (restore)
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-ext-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gobuild-ext-v1-${{ runner.os }}-
+            gobuild-test-v1-${{ runner.os }}-
 
       - name: Java and Android SDK version
         id: java-ver
-        if: steps.gate.outputs.run == 'true'
         run: |
           ver=$( (javac -version 2>&1; ls -1 "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/platforms" 2>/dev/null | sort) | sha256sum | cut -c1-12 )
           echo "key=$ver" >> "$GITHUB_OUTPUT"
+          echo "GOFASTR_JAVA_CACHE=$RUNNER_TEMP/gofastr-java" >> "$GITHUB_ENV"
 
       - name: Java renderer cache (restore)
         id: java-cache
-        if: steps.gate.outputs.run == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-java/renderer
           key: java-renderer-v2-${{ runner.os }}-${{ steps.java-ver.outputs.key }}-${{ hashFiles('render/android/*.java') }}
 
       - name: Age restored Go cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main'
         run: scripts/go-cache-prune.sh age ~/.cache/go-build
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
           cache: false
 
       - name: go test (extension/...)
-        if: steps.gate.outputs.run == 'true'
         run: |
           go build -buildvcs=false -o "$RUNNER_TEMP/affected" ./cmd/affected
           COVER_OUT="$RUNNER_TEMP/extension.out" COVER_SCOPE=extension "$RUNNER_TEMP/affected" -match 'gofastr-native/extension(/|$)' -- scripts/coverage-floors.sh
@@ -484,25 +578,23 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Prune Go cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+      - name: Prune Go build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         run: scripts/go-cache-prune.sh prune ~/.cache/go-build
 
-      - name: Save Go cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+      - name: Save Go build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-ext-${{ runner.os }}-${{ github.sha }}
+          path: ~/.cache/go-build
+          key: gobuild-ext-v1-${{ runner.os }}-${{ github.sha }}
 
       - name: Clean temporary Java cache entries
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.java-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.java-cache.outputs.cache-hit != 'true'
         run: rm -rf "${RUNNER_TEMP}/gofastr-java/renderer/"*.tmp.* "${RUNNER_TEMP}/gofastr-java/renderer/"*.lock
 
       - name: Save Java renderer cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.java-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.java-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-java/renderer
@@ -511,11 +603,11 @@ jobs:
   test-cli:
     # cmd/gofastr-native carries ~500 tests (~200 JVM/codegen); with memoized
     # gobind outputs, cached multi-scenario Java fixtures, and parallel JVM
-    # subtests, 2 shards keep Linux wall clock around ~2.3 minutes while saving
-    # a full runner VM.
+    # subtests, 2 shards keep Linux wall clock low while restoring the shared
+    # Java renderer and Go caches.
     name: test · cli (${{ matrix.shard }}/2)
     needs: scope
-    if: ${{ !cancelled() }}
+    if: needs.scope.outputs.cli == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -523,56 +615,48 @@ jobs:
       matrix:
         shard: [0, 1]
     steps:
-      - name: Check scope
-        id: gate
-        env:
-          SCOPE: ${{ needs.scope.result }}
-          RUN: ${{ needs.scope.outputs.cli }}
-        run: |
-          if [ "$SCOPE" != success ]; then
-            echo "::error::scope job did not succeed ($SCOPE)"
-            exit 1
-          fi
-          case "$RUN" in
-            true)
-              echo "run=true" >> "$GITHUB_OUTPUT"
-              ;;
-            false)
-              echo "run=false" >> "$GITHUB_OUTPUT"
-              echo "::notice::cmd/gofastr-native is outside this change's import-graph closure; skipped (runs on main)."
-              ;;
-            *)
-              echo "::error::unexpected scope output RUN='$RUN'"
-              exit 1
-              ;;
-          esac
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.gate.outputs.run == 'true'
 
-      - name: Go cache (restore only)
-        if: steps.gate.outputs.run == 'true'
+      - name: Go module cache (restore)
+        id: gomod-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-test-${{ runner.os }}-${{ github.sha }}
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-test-${{ runner.os }}-
+            gomod-v1-${{ runner.os }}-
+
+      - name: Go build cache (restore only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-test-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gobuild-test-v1-${{ runner.os }}-
+
+      - name: Java and Android SDK version
+        id: java-ver
+        run: |
+          ver=$( (javac -version 2>&1; ls -1 "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/platforms" 2>/dev/null | sort) | sha256sum | cut -c1-12 )
+          echo "key=$ver" >> "$GITHUB_OUTPUT"
+          echo "GOFASTR_JAVA_CACHE=$RUNNER_TEMP/gofastr-java" >> "$GITHUB_ENV"
+
+      - name: Java renderer cache (restore)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gofastr-java/renderer
+          key: java-renderer-v2-${{ runner.os }}-${{ steps.java-ver.outputs.key }}-${{ hashFiles('render/android/*.java') }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
           cache: false
 
-      - name: Ensure module cache is populated for offline scaffold/overlay tests
-        if: steps.gate.outputs.run == 'true'
+      - name: Populate module cache on miss for offline scaffold/overlay tests
+        if: steps.gomod-cache.outputs.cache-hit != 'true'
         run: go mod download
 
       - name: go test shard (cmd/gofastr-native)
-        if: steps.gate.outputs.run == 'true'
         run: scripts/go-test-shard.sh "${{ matrix.shard }}/2" ./cmd/gofastr-native -count=1 -timeout=12m
 
   simtest:
@@ -580,127 +664,84 @@ jobs:
     # parallel with `test` so they never contend with javac CPU load.
     name: browser simtest
     needs: scope
-    if: ${{ !cancelled() }}
+    if: needs.scope.outputs.simtest == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Check scope
-        id: gate
-        env:
-          SCOPE: ${{ needs.scope.result }}
-          RUN: ${{ needs.scope.outputs.simtest }}
-        run: |
-          if [ "$SCOPE" != success ]; then
-            echo "::error::scope job did not succeed ($SCOPE)"
-            exit 1
-          fi
-          case "$RUN" in
-            true)
-              echo "run=true" >> "$GITHUB_OUTPUT"
-              ;;
-            false)
-              echo "run=false" >> "$GITHUB_OUTPUT"
-              echo "::notice::internal/simtest is outside this change's import-graph closure; skipped (runs on main)."
-              ;;
-            *)
-              echo "::error::unexpected scope output RUN='$RUN'"
-              exit 1
-              ;;
-          esac
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.gate.outputs.run == 'true'
 
-      - name: Go cache (restore only)
-        if: steps.gate.outputs.run == 'true'
+      - name: Go module cache (restore only)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-test-${{ runner.os }}-${{ github.sha }}
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-test-${{ runner.os }}-
+            gomod-v1-${{ runner.os }}-
+
+      - name: Go build cache (restore only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-test-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gobuild-test-v1-${{ runner.os }}-
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
           cache: false
 
       - name: go test (internal/simtest)
-        if: steps.gate.outputs.run == 'true'
-        run: go test -count=1 -timeout=12m ./internal/simtest
+        run: go test -count=1 -parallel=4 -timeout=12m ./internal/simtest
 
   macos:
     # Runs the macOS desktop & AppKit renderer tests using the shared
     # content-addressed Swift object cache.
     name: macOS desktop
     needs: scope
-    if: ${{ !cancelled() }}
+    if: needs.scope.outputs.macos_desktop == 'true'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
-      - name: Check scope
-        id: gate
-        env:
-          SCOPE: ${{ needs.scope.result }}
-          RUN: ${{ needs.scope.outputs.macos_desktop }}
-        run: |
-          if [ "$SCOPE" != success ]; then
-            echo "::error::scope job did not succeed ($SCOPE)"
-            exit 1
-          fi
-          case "$RUN" in
-            true)
-              echo "run=true" >> "$GITHUB_OUTPUT"
-              echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
-              ;;
-            false)
-              echo "run=false" >> "$GITHUB_OUTPUT"
-              echo "::notice::render/desktop and render/macos are outside this change's closure; skipped (runs on main)."
-              ;;
-            *)
-              echo "::error::unexpected scope output RUN='$RUN'"
-              exit 1
-              ;;
-          esac
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.gate.outputs.run == 'true'
 
-      - name: Go cache (restore)
-        id: go-cache
-        if: steps.gate.outputs.run == 'true'
+      - name: Go module cache (restore)
+        id: gomod-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/Library/Caches/go-build
-          key: go-macos-desktop-${{ runner.os }}-${{ github.sha }}
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-macos-desktop-${{ runner.os }}-
+            gomod-v1-${{ runner.os }}-
+
+      - name: Go build cache (restore)
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/go-build
+          key: gobuild-macos-desktop-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gobuild-macos-desktop-v1-${{ runner.os }}-
 
       - name: Swift toolchain version
         id: swift-ver
-        if: steps.gate.outputs.run == 'true'
         run: |
           ver=$( (xcrun swiftc --version; xcrun --sdk macosx --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
           echo "key=$ver" >> "$GITHUB_OUTPUT"
+          echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
 
       - name: Swift object cache (restore)
         id: swift-cache
-        if: steps.gate.outputs.run == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-macos-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/macos/*.swift') }}
           restore-keys: |
             swift-obj-macos-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/macos/*.swift') }}-partial-
+            swift-obj-macos-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-
 
       - name: Swift SDK module cache (restore)
         id: swift-modcache
-        if: steps.gate.outputs.run == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/macosx
@@ -709,40 +750,35 @@ jobs:
             swift-modcache-v1-${{ runner.os }}-macosx-${{ steps.swift-ver.outputs.key }}-partial-
 
       - name: Age restored Go cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main'
         run: scripts/go-cache-prune.sh age ~/Library/Caches/go-build
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
           cache: false
 
       - name: go vet (macOS desktop packages)
-        if: steps.gate.outputs.run == 'true'
         run: go vet ./internal/swiftcheck/... ./render/desktop/... ./render/macos/...
 
       - name: Desktop and AppKit renderer tests
         id: test
-        if: steps.gate.outputs.run == 'true'
         run: go test -count=1 -timeout=12m ./internal/swiftcheck ./render/desktop/... ./render/macos/...
 
-      - name: Prune Go cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+      - name: Prune Go build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         run: scripts/go-cache-prune.sh prune ~/Library/Caches/go-build
 
-      - name: Save Go cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+      - name: Save Go build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/Library/Caches/go-build
-          key: go-macos-desktop-${{ runner.os }}-${{ github.sha }}
+          path: ~/Library/Caches/go-build
+          key: gobuild-macos-desktop-v1-${{ runner.os }}-${{ github.sha }}
 
       - name: Prepare Swift caches for save (main only)
         id: swift-save
-        if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
         env:
           TEST_OUTCOME: ${{ steps.test.outcome }}
         run: |
@@ -777,188 +813,57 @@ jobs:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/macosx
           key: swift-modcache-v1-${{ runner.os }}-macosx-${{ steps.swift-ver.outputs.key }}${{ steps.swift-save.outputs.key_suffix }}
 
-  macos-uikit-opt:
-    # Runs both optimized UIKit simulator compiles (dylib + WMO object check)
-    # in parallel with a cached iphonesimulator SDK module cache.
-    name: macOS UIKit (optimized)
-    needs: scope
-    if: ${{ !cancelled() }}
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - name: Check scope
-        id: gate
-        env:
-          SCOPE: ${{ needs.scope.result }}
-          RUN: ${{ needs.scope.outputs.macos_uikit }}
-        run: |
-          if [ "$SCOPE" != success ]; then
-            echo "::error::scope job did not succeed ($SCOPE)"
-            exit 1
-          fi
-          case "$RUN" in
-            true)
-              echo "run=true" >> "$GITHUB_OUTPUT"
-              echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
-              ;;
-            false)
-              echo "run=false" >> "$GITHUB_OUTPUT"
-              echo "::notice::render/ios is outside this change's import-graph closure; skipped (runs on main)."
-              ;;
-            *)
-              echo "::error::unexpected scope output RUN='$RUN'"
-              exit 1
-              ;;
-          esac
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.gate.outputs.run == 'true'
-
-      - name: Go cache (restore only)
-        if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/Library/Caches/go-build
-          key: go-macos-uikit-${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            go-macos-uikit-${{ runner.os }}-
-
-      - name: Swift toolchain version
-        id: swift-ver
-        if: steps.gate.outputs.run == 'true'
-        run: |
-          ver=$( (xcrun swiftc --version; xcrun --sdk iphonesimulator --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
-          echo "key=$ver" >> "$GITHUB_OUTPUT"
-
-      - name: Swift SDK module cache (restore)
-        id: swift-modcache
-        if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/gofastr-swift/module-cache/iphonesimulator
-          key: swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.key }}
-          restore-keys: |
-            swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.key }}-partial-
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.gate.outputs.run == 'true'
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Optimized UIKit simulator library and WMO compiles
-        id: test
-        if: steps.gate.outputs.run == 'true'
-        run: >-
-          go test -v -count=1 -timeout=12m ./render/ios
-          -run '^(TestComponentsUIKitOptimizedCompiles|TestFileStreamsUIKitSimulatorCompile)$'
-
-      - name: Prepare Swift caches for save (main only)
-        id: swift-save
-        if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
-        env:
-          TEST_OUTCOME: ${{ steps.test.outcome }}
-        run: |
-          has_mod=false
-          if [ -d "${RUNNER_TEMP}/gofastr-swift/module-cache/iphonesimulator" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/module-cache/iphonesimulator" -type f -print -quit)" ]; then
-            has_mod=true
-          fi
-          key_suffix=""
-          if [ "$TEST_OUTCOME" != success ]; then
-            key_suffix="-partial-${GITHUB_SHA}"
-          fi
-          echo "has_mod=$has_mod" >> "$GITHUB_OUTPUT"
-          echo "key_suffix=$key_suffix" >> "$GITHUB_OUTPUT"
-
-      - name: Save Swift SDK module cache (main only)
-        if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/gofastr-swift/module-cache/iphonesimulator
-          key: swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.key }}${{ steps.swift-save.outputs.key_suffix }}
-
   macos-uikit:
-    # Runs all render/ios Mac Catalyst runtime/contract checks alongside canvas
-    # accessibility and blockeditor UIKit checks so every Mac Catalyst suite
-    # shares one warm Swift base object and SDK module cache.
+    # Runs render/ios Mac Catalyst runtime/contract checks, optimized UIKit
+    # simulator WMO library compile, canvas accessibility, and blockeditor UIKit
+    # checks on one macOS runner sharing warm Swift object and SDK module caches.
     name: macOS UIKit
     needs: scope
-    if: ${{ !cancelled() }}
+    if: needs.scope.outputs.macos_uikit == 'true' || needs.scope.outputs.macos_canvas == 'true' || needs.scope.outputs.macos_blockeditor == 'true'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
-      - name: Check scope
-        id: gate
-        env:
-          SCOPE: ${{ needs.scope.result }}
-          RUN_UIKIT: ${{ needs.scope.outputs.macos_uikit }}
-          RUN_CANVAS: ${{ needs.scope.outputs.macos_canvas }}
-          RUN_BLOCKEDITOR: ${{ needs.scope.outputs.macos_blockeditor }}
-        run: |
-          if [ "$SCOPE" != success ]; then
-            echo "::error::scope job did not succeed ($SCOPE)"
-            exit 1
-          fi
-          for v in "$RUN_UIKIT" "$RUN_CANVAS" "$RUN_BLOCKEDITOR"; do
-            case "$v" in
-              true|false) ;;
-              *)
-                echo "::error::unexpected scope output '$v'"
-                exit 1
-                ;;
-            esac
-          done
-          if [ "$RUN_UIKIT" = true ] || [ "$RUN_CANVAS" = true ] || [ "$RUN_BLOCKEDITOR" = true ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "run_uikit=$RUN_UIKIT" >> "$GITHUB_OUTPUT"
-            echo "run_canvas=$RUN_CANVAS" >> "$GITHUB_OUTPUT"
-            echo "run_blockeditor=$RUN_BLOCKEDITOR" >> "$GITHUB_OUTPUT"
-            echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "run_uikit=false" >> "$GITHUB_OUTPUT"
-            echo "run_canvas=false" >> "$GITHUB_OUTPUT"
-            echo "run_blockeditor=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::render/ios, extension/canvas, and extension/blockeditor are outside this change's closure; skipped (runs on main)."
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.gate.outputs.run == 'true'
 
-      - name: Go cache (restore)
-        id: go-cache
-        if: steps.gate.outputs.run == 'true'
+      - name: Go module cache (restore)
+        id: gomod-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/Library/Caches/go-build
-          key: go-macos-uikit-${{ runner.os }}-${{ github.sha }}
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-macos-uikit-${{ runner.os }}-
+            gomod-v1-${{ runner.os }}-
 
-      - name: Swift toolchain version
+      - name: Go build cache (restore)
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/go-build
+          key: gobuild-macos-uikit-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gobuild-macos-uikit-v1-${{ runner.os }}-
+
+      - name: Swift toolchain versions
         id: swift-ver
-        if: steps.gate.outputs.run == 'true'
         run: |
-          ver=$( (xcrun swiftc --version; xcrun --sdk macosx --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
-          echo "key=$ver" >> "$GITHUB_OUTPUT"
+          mac_ver=$( (xcrun swiftc --version; xcrun --sdk macosx --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
+          sim_ver=$( (xcrun swiftc --version; xcrun --sdk iphonesimulator --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
+          echo "key=$mac_ver" >> "$GITHUB_OUTPUT"
+          echo "sim_key=$sim_ver" >> "$GITHUB_OUTPUT"
+          echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
 
       - name: Swift object cache (restore)
         id: swift-cache
-        if: steps.gate.outputs.run == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
           restore-keys: |
             swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}-partial-
+            swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-
 
-      - name: Swift SDK module cache (restore)
-        id: swift-modcache
-        if: steps.gate.outputs.run == 'true'
+      - name: Swift SDK module cache · maccatalyst (restore)
+        id: swift-modcache-cat
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/maccatalyst
@@ -966,66 +871,97 @@ jobs:
           restore-keys: |
             swift-modcache-v1-${{ runner.os }}-maccatalyst-${{ steps.swift-ver.outputs.key }}-partial-
 
+      - name: Swift SDK module cache · macosx (restore)
+        id: swift-modcache-mac
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gofastr-swift/module-cache/macosx
+          key: swift-modcache-v1-${{ runner.os }}-macosx-${{ steps.swift-ver.outputs.key }}
+          restore-keys: |
+            swift-modcache-v1-${{ runner.os }}-macosx-${{ steps.swift-ver.outputs.key }}-partial-
+
+      - name: Swift SDK module cache · iphonesimulator (restore)
+        id: swift-modcache-sim
+        if: needs.scope.outputs.macos_uikit == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gofastr-swift/module-cache/iphonesimulator
+          key: swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.sim_key }}
+          restore-keys: |
+            swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.sim_key }}-partial-
+
       - name: Age restored Go cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main'
         run: scripts/go-cache-prune.sh age ~/Library/Caches/go-build
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
           cache: false
 
       - name: UIKit Mac Catalyst runtime, canvas, and blockeditor checks
         id: test
-        if: steps.gate.outputs.run == 'true'
         env:
-          RUN_UIKIT: ${{ steps.gate.outputs.run_uikit }}
-          RUN_CANVAS: ${{ steps.gate.outputs.run_canvas }}
-          RUN_BLOCKEDITOR: ${{ steps.gate.outputs.run_blockeditor }}
+          RUN_UIKIT: ${{ needs.scope.outputs.macos_uikit }}
+          RUN_CANVAS: ${{ needs.scope.outputs.macos_canvas }}
+          RUN_BLOCKEDITOR: ${{ needs.scope.outputs.macos_blockeditor }}
         run: |
+          set -euo pipefail
           pkgs=()
-          if [ "$RUN_UIKIT" = true ]; then pkgs+=(./render/ios); fi
-          if [ "$RUN_CANVAS" = true ]; then pkgs+=(./extension/canvas); fi
-          if [ "$RUN_BLOCKEDITOR" = true ]; then pkgs+=(./extension/blockeditor); fi
-          go test -v -count=1 -p 2 -timeout=15m "${pkgs[@]}" \
-            -run '^(TestFileStreamsSwiftContracts|TestStreamedFilePickerLifecycle|TestClipboardImageSwiftExecutableFixtures|TestClipboardImageUIKitRendererLifecycle|TestPushInboxSwiftCallbacks|TestFormAndProgressControlsSwiftContracts|TestUIKitFormAndProgressRuntime|TestUIKitRefusedActionShowsFieldErrors|TestSystemHandoffSwiftContracts|TestKeepAwakeSwiftContracts|TestScreenOrientationSwiftContracts|TestStatusBarSwiftContracts|TestWindowBrightnessSwiftContracts|TestBackgroundJobsSwiftContracts|TestBluetoothLESwiftContracts|TestBluetoothLEGattSwiftContracts|TestNFCSwiftContracts|TestRepeatingNotificationsSwiftContracts|TestMotionSwiftContracts|TestMediaControlsSwiftContracts|TestVideoPlayerSwiftContracts|TestVideoPlayerUIKitRuntime|TestUIKitLiveReadsResumeAfterADialog|TestUIKitSecureSettlementAndNegotiatedPreflight|TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission|TestUIKitGridDisposalAndRefreshOwnership|TestUIKitScanARAdmissionGate|TestSectionedListAndReorderSwiftContracts|TestUIKitReorderKeepsBackOnPushedList|TestUIKitViewAccessibilityContracts|TestViewportSwiftContract|TestUIKitIAPJWSOverlayAndDynamicTypeContracts|TestUIKitViewLocalStateAndSequences|TestUIKitViewPrimitiveControls|TestUIKitViewNodeDeepDecodeOn512KBStackAndCOW|TestUIKitViewPrimitivePatchRoundTrip|TestUIKitViewPatchAndMotionRoundTrip|TestUIKitComposerRuntime|TestCanvasUIKitAccessibility|TestCanvasAccessibilitySourceContracts|TestUIKitEditor.*)$'
+          test_files=()
+          if [ "$RUN_UIKIT" = true ]; then pkgs+=(./render/ios); test_files+=(render/ios/*_test.go); fi
+          if [ "$RUN_CANVAS" = true ]; then pkgs+=(./extension/canvas); test_files+=(extension/canvas/*_test.go); fi
+          if [ "$RUN_BLOCKEDITOR" = true ]; then pkgs+=(./extension/blockeditor); test_files+=(extension/blockeditor/*_test.go); fi
+          pattern=$(scripts/marked-tests.sh ci-uikit "${test_files[@]}")
+          go test -v -count=1 -p 2 -timeout=15m "${pkgs[@]}" -run "$pattern"
 
-      - name: Prune Go cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
-        run: scripts/go-cache-prune.sh prune ~/Library/Caches/go-build
+      - name: Optimized UIKit simulator library and WMO compiles
+        id: test-opt
+        if: needs.scope.outputs.macos_uikit == 'true'
+        run: |
+          pattern=$(scripts/marked-tests.sh ci-uikit-optimized render/ios/*_test.go)
+          go test -v -count=1 -timeout=12m ./render/ios -run "$pattern"
 
-      - name: Save Go cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+      - name: Save Go module cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.gomod-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/Library/Caches/go-build
-          key: go-macos-uikit-${{ runner.os }}-${{ github.sha }}
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+
+      - name: Prune Go build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        run: scripts/go-cache-prune.sh prune ~/Library/Caches/go-build
+
+      - name: Save Go build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/go-build
+          key: gobuild-macos-uikit-v1-${{ runner.os }}-${{ github.sha }}
 
       - name: Prepare Swift caches for save (main only)
         id: swift-save
-        if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
         env:
           TEST_OUTCOME: ${{ steps.test.outcome }}
+          OPT_OUTCOME: ${{ steps.test-opt.outcome }}
         run: |
           rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.stale.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
-          has_obj=false
-          if [ -d "${RUNNER_TEMP}/gofastr-swift/objects" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/objects" -type f -print -quit)" ]; then
-            has_obj=true
-          fi
-          has_mod=false
-          if [ -d "${RUNNER_TEMP}/gofastr-swift/module-cache/maccatalyst" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/module-cache/maccatalyst" -type f -print -quit)" ]; then
-            has_mod=true
-          fi
+          has_files() {
+            [ -d "$1" ] && [ -n "$(find "$1" -type f -print -quit)" ] && echo "true" || echo "false"
+          }
           key_suffix=""
-          if [ "$TEST_OUTCOME" != success ]; then
+          if [ "$TEST_OUTCOME" != success ] || { [ "$OPT_OUTCOME" != success ] && [ "$OPT_OUTCOME" != skipped ]; }; then
             key_suffix="-partial-${GITHUB_SHA}"
           fi
-          echo "has_obj=$has_obj" >> "$GITHUB_OUTPUT"
-          echo "has_mod=$has_mod" >> "$GITHUB_OUTPUT"
-          echo "key_suffix=$key_suffix" >> "$GITHUB_OUTPUT"
+          {
+            echo "has_obj=$(has_files "${RUNNER_TEMP}/gofastr-swift/objects")"
+            echo "has_cat=$(has_files "${RUNNER_TEMP}/gofastr-swift/module-cache/maccatalyst")"
+            echo "has_mac=$(has_files "${RUNNER_TEMP}/gofastr-swift/module-cache/macosx")"
+            echo "has_sim=$(has_files "${RUNNER_TEMP}/gofastr-swift/module-cache/iphonesimulator")"
+            echo "key_suffix=$key_suffix"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Save Swift object cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_obj == 'true' && steps.swift-cache.outputs.cache-hit != 'true' }}
@@ -1034,12 +970,26 @@ jobs:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}${{ steps.swift-save.outputs.key_suffix }}
 
-      - name: Save Swift SDK module cache (main only)
-        if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
+      - name: Save Swift SDK module cache · maccatalyst (main only)
+        if: ${{ !cancelled() && steps.swift-save.outputs.has_cat == 'true' && steps.swift-modcache-cat.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/maccatalyst
           key: swift-modcache-v1-${{ runner.os }}-maccatalyst-${{ steps.swift-ver.outputs.key }}${{ steps.swift-save.outputs.key_suffix }}
+
+      - name: Save Swift SDK module cache · macosx (main only)
+        if: ${{ !cancelled() && steps.swift-save.outputs.has_mac == 'true' && steps.swift-modcache-mac.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gofastr-swift/module-cache/macosx
+          key: swift-modcache-v1-${{ runner.os }}-macosx-${{ steps.swift-ver.outputs.key }}${{ steps.swift-save.outputs.key_suffix }}
+
+      - name: Save Swift SDK module cache · iphonesimulator (main only)
+        if: ${{ !cancelled() && steps.swift-save.outputs.has_sim == 'true' && steps.swift-modcache-sim.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gofastr-swift/module-cache/iphonesimulator
+          key: swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.sim_key }}${{ steps.swift-save.outputs.key_suffix }}
 
   macos-extensions:
     # Runs the iOS extension SDK compiles, independent-component UIKit check,
@@ -1047,7 +997,7 @@ jobs:
     # Swift object and module caches. PR runs filter to affected packages.
     name: macOS iOS extensions
     needs: scope
-    if: ${{ !cancelled() }}
+    if: needs.scope.outputs.macos_extensions == 'true'
     runs-on: macos-latest
     timeout-minutes: 20
     env:
@@ -1055,71 +1005,49 @@ jobs:
       GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
       GOFASTR_AFFECTED_DIFF_BASE: "1"
     steps:
-      - name: Check scope
-        id: gate
-        env:
-          SCOPE: ${{ needs.scope.result }}
-          RUN_EXT: ${{ needs.scope.outputs.macos_extensions }}
-        run: |
-          if [ "$SCOPE" != success ]; then
-            echo "::error::scope job did not succeed ($SCOPE)"
-            exit 1
-          fi
-          case "$RUN_EXT" in
-            true)
-              echo "run=true" >> "$GITHUB_OUTPUT"
-              echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
-              ;;
-            false)
-              echo "run=false" >> "$GITHUB_OUTPUT"
-              echo "::notice::iOS extension packages are outside this change's closure; skipped (runs on main)."
-              ;;
-            *)
-              echo "::error::unexpected scope output '$RUN_EXT'"
-              exit 1
-              ;;
-          esac
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.gate.outputs.run == 'true'
 
       - name: Fetch pull request base
-        if: steps.gate.outputs.run == 'true' && github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request'
         run: git fetch --no-tags --depth=1 origin "$GOFASTR_AFFECTED_BASE"
 
-      - name: Go cache (restore)
-        id: go-cache
-        if: steps.gate.outputs.run == 'true'
+      - name: Go module cache (restore)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/Library/Caches/go-build
-          key: go-macos-ext-${{ runner.os }}-${{ github.sha }}
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-macos-ext-${{ runner.os }}-
-            go-macos-uikit-${{ runner.os }}-
+            gomod-v1-${{ runner.os }}-
+
+      - name: Go build cache (restore)
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/go-build
+          key: gobuild-macos-ext-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gobuild-macos-ext-v1-${{ runner.os }}-
+            gobuild-macos-uikit-v1-${{ runner.os }}-
 
       - name: Swift toolchain version
         id: swift-ver
-        if: steps.gate.outputs.run == 'true'
         run: |
           ver=$( (xcrun swiftc --version; xcrun --sdk iphoneos --show-sdk-build-version; xcrun --sdk iphonesimulator --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
           echo "key=$ver" >> "$GITHUB_OUTPUT"
+          echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
 
       - name: Swift object cache (restore)
         id: swift-cache
-        if: steps.gate.outputs.run == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-ext-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
           restore-keys: |
             swift-obj-ext-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}-partial-
+            swift-obj-ext-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-
 
       - name: Swift SDK module cache (restore)
         id: swift-modcache
-        if: steps.gate.outputs.run == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache
@@ -1128,18 +1056,16 @@ jobs:
             swift-modcache-v1-${{ runner.os }}-ios-${{ steps.swift-ver.outputs.key }}-partial-
 
       - name: Age restored Go cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main'
         run: scripts/go-cache-prune.sh age ~/Library/Caches/go-build
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
           cache: false
 
       - name: Extension, independent-component, and App Store bundle checks
         id: test
-        if: steps.gate.outputs.run == 'true'
         run: |
           set -euo pipefail
           all_ext_pkgs=(
@@ -1193,22 +1119,20 @@ jobs:
           done
           exit "$rc"
 
-      - name: Prune Go cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+      - name: Prune Go build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         run: scripts/go-cache-prune.sh prune ~/Library/Caches/go-build
 
-      - name: Save Go cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+      - name: Save Go build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/Library/Caches/go-build
-          key: go-macos-ext-${{ runner.os }}-${{ github.sha }}
+          path: ~/Library/Caches/go-build
+          key: gobuild-macos-ext-v1-${{ runner.os }}-${{ github.sha }}
 
       - name: Prepare Swift caches for save (main only)
         id: swift-save
-        if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
         env:
           TEST_OUTCOME: ${{ steps.test.outcome }}
         run: |
@@ -1242,3 +1166,70 @@ jobs:
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache
           key: swift-modcache-v1-${{ runner.os }}-ios-${{ steps.swift-ver.outputs.key }}${{ steps.swift-save.outputs.key_suffix }}
+
+  ci-gate:
+    # Fail-closed summary check so job-level skips never mask a failed scope or
+    # cancelled downstream job.
+    name: CI gate
+    needs:
+      - security
+      - scope
+      - lint
+      - cross-vet
+      - test
+      - test-extensions
+      - test-cli
+      - simtest
+      - chordharp
+      - macos
+      - macos-uikit
+      - macos-extensions
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all jobs succeeded or were legitimately skipped
+        env:
+          RES_SECURITY: ${{ needs.security.result }}
+          RES_SCOPE: ${{ needs.scope.result }}
+          RES_LINT: ${{ needs.lint.result }}
+          RES_CROSSVET: ${{ needs.cross-vet.result }}
+          RES_TEST: ${{ needs.test.result }}
+          RES_EXT: ${{ needs.test-extensions.result }}
+          RES_CLI: ${{ needs.test-cli.result }}
+          RES_SIMTEST: ${{ needs.simtest.result }}
+          RES_CHORDHARP: ${{ needs.chordharp.result }}
+          RES_MACOS: ${{ needs.macos.result }}
+          RES_MACOS_UIKIT: ${{ needs.macos-uikit.result }}
+          RES_MACOS_EXT: ${{ needs.macos-extensions.result }}
+        run: |
+          rc=0
+          for pair in \
+            "security:$RES_SECURITY" \
+            "scope:$RES_SCOPE" \
+            "lint:$RES_LINT" \
+            "cross-vet:$RES_CROSSVET" \
+            "test:$RES_TEST"; do
+            name="${pair%%:*}"
+            res="${pair#*:}"
+            if [ "$res" != "success" ]; then
+              echo "::error::required job $name did not succeed ($res)"
+              rc=1
+            fi
+          done
+          for pair in \
+            "test-extensions:$RES_EXT" \
+            "test-cli:$RES_CLI" \
+            "simtest:$RES_SIMTEST" \
+            "chordharp:$RES_CHORDHARP" \
+            "macos:$RES_MACOS" \
+            "macos-uikit:$RES_MACOS_UIKIT" \
+            "macos-extensions:$RES_MACOS_EXT"; do
+            name="${pair%%:*}"
+            res="${pair#*:}"
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "::error::scoped job $name ended with $res"
+              rc=1
+            fi
+          done
+          exit "$rc"

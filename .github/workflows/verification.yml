@@ -11,41 +11,222 @@ on:
 permissions:
   contents: read
 
+# Scheduled and manual runs carry the fuzz and test-reads audit that no push
+# repeats, so a push to main must never cancel them.
+concurrency:
+  group: verification-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   GOWORK: "off"
   GOFLAGS: -mod=readonly
+  GOTOOLCHAIN: local
 
 jobs:
   quality:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Fetch pull request base
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags --depth=1 origin "$GOFASTR_AFFECTED_BASE"
+
+      - name: Check whether Go or quality files changed
+        id: gate
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$GOFASTR_AFFECTED_BASE" HEAD -- '*.go' 'go.mod' 'go.sum' 'scripts/quality.py' 'scripts/dupl-baseline.txt' 'scripts/gocognit-baseline.txt' 'Makefile' '.github/workflows/verification.yml')
+          if [ -n "$changed" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No Go sources or quality config changed; skipping quality checks."
+          fi
+
+      - name: Go module cache (restore)
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-
+
+      - name: Go build cache (restore)
+        id: go-cache
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-quality-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gobuild-quality-v1-${{ runner.os }}-
+            gobuild-lint-v1-${{ runner.os }}-
+
+      - name: Age restored Go cache (main only)
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
+        run: scripts/go-cache-prune.sh age ~/.cache/go-build
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
           cache: false
-      - run: |
-          go install github.com/mibk/dupl@v1.1.0
-          go install github.com/uudashr/gocognit/cmd/gocognit@v1.3.0
-          make quality
+
+      - name: Go toolchain version
+        id: go-ver
+        if: steps.gate.outputs.run == 'true'
+        run: echo "key=$(go version | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      - name: Quality tool binaries cache (restore)
+        id: tools-cache
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/gofastr-quality-tools
+          key: quality-tools-v1-${{ runner.os }}-${{ steps.go-ver.outputs.key }}-${{ hashFiles('go.mod', 'go.sum') }}
+
+      - name: Install missing quality tools
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          tools_dir="$HOME/.cache/gofastr-quality-tools"
+          mkdir -p "$tools_dir"
+          if [ ! -x "$tools_dir/dupl" ]; then
+            GOBIN="$tools_dir" go install github.com/mibk/dupl@v1.1.0
+          fi
+          if [ ! -x "$tools_dir/gocognit" ]; then
+            GOBIN="$tools_dir" go install github.com/uudashr/gocognit/cmd/gocognit@v1.3.0
+          fi
+          if [ ! -x "$tools_dir/vettool" ]; then
+            go build -o "$tools_dir/vettool" github.com/DonaldMurillo/gofastr/cmd/vettool
+          fi
+          echo "$tools_dir" >> "$GITHUB_PATH"
+          echo "VETTOOL=$tools_dir/vettool" >> "$GITHUB_ENV"
+
+      - name: Run quality checks
+        if: steps.gate.outputs.run == 'true'
+        run: make quality
+
+      - name: Save quality tool binaries cache (main only)
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/gofastr-quality-tools
+          key: quality-tools-v1-${{ runner.os }}-${{ steps.go-ver.outputs.key }}-${{ hashFiles('go.mod', 'go.sum') }}
+
+      - name: Prune Go build cache (main only)
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        run: scripts/go-cache-prune.sh prune ~/.cache/go-build
+
+      - name: Save Go build cache (main only)
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-quality-v1-${{ runner.os }}-${{ github.sha }}
 
   windows:
     runs-on: windows-latest
     timeout-minutes: 25
+    env:
+      GOFASTR_TEST_ALL: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
+      GOFASTR_AFFECTED_DIFF_BASE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Fetch pull request base
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: git fetch --no-tags --depth=1 origin "$GOFASTR_AFFECTED_BASE"
+
+      - name: Go module cache (restore)
+        id: gomod-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-
+
+      - name: Go build cache (restore)
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/go-build
+          key: gobuild-windows-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gobuild-windows-v1-${{ runner.os }}-
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            examples/chordharp/go.sum
+          cache: false
+
       - name: Desktop, native controls, WebView2, file permissions and tray
-        run: go test -count=1 -timeout=15m ./render/windows ./render/desktop ./render/internal/winhost ./render/internal/wintray ./render/webview2 ./internal/privatefile ./examples/notes/cmd/notes-desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $targetRe = 'gofastr-native/(render/windows|render/desktop|render/internal/winhost|render/internal/wintray|render/webview2|internal/privatefile|examples/notes/cmd/notes-desktop)$'
+          if ($env:GOFASTR_TEST_ALL -eq '1') {
+            go test -count=1 -timeout=15m ./render/windows ./render/desktop ./render/internal/winhost ./render/internal/wintray ./render/webview2 ./internal/privatefile ./examples/notes/cmd/notes-desktop
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            $afBin = Join-Path $env:RUNNER_TEMP "affected.exe"
+            go build -buildvcs=false -o $afBin ./cmd/affected
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $pkgs = @(& $afBin -match $targetRe | Where-Object { $_ -and $_.Trim() -ne '' })
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($pkgs.Count -eq 0) {
+              Write-Host "::notice::No Windows desktop packages affected; skipped (runs on main)."
+              exit 0
+            }
+            go test -count=1 -timeout=15m @pkgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Windows audio
-        working-directory: examples/chordharp
-        run: go test -count=1 ./cmd/chordharp
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # The app is built on the tui module, and this is the only job that
+          # compiles tui for Windows.
+          $changed = @()
+          if ($env:GOFASTR_TEST_ALL -ne '1') {
+            $changed = @(git diff --name-only $env:GOFASTR_AFFECTED_BASE HEAD -- examples/chordharp tui .github/workflows/verification.yml | Where-Object { $_ -and $_.Trim() -ne '' })
+          }
+          if ($env:GOFASTR_TEST_ALL -eq '1' -or $changed.Count -gt 0) {
+            Push-Location examples/chordharp
+            try {
+              go test -count=1 ./cmd/chordharp
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+              Pop-Location
+            }
+          } else {
+            Write-Host "::notice::examples/chordharp and tui unchanged; skipping Windows audio test (runs on main)."
+          }
+
+      - name: Save Go module cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.gomod-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+
+      - name: Save Go build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/go-build
+          key: gobuild-windows-v1-${{ runner.os }}-${{ github.sha }}
 
   test-reads:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -55,29 +236,149 @@ jobs:
       GOFASTR_TEST_ALL: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Go module cache (restore)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-
+
+      - name: Go build cache (restore)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-test-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gobuild-test-v1-${{ runner.os }}-
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+
       - run: make test-reads-audit
 
   reliability:
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    env:
+      GOFASTR_TEST_ALL: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
+      GOFASTR_AFFECTED_DIFF_BASE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
+
+      - name: Fetch pull request base
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags --depth=1 origin "$GOFASTR_AFFECTED_BASE"
+
+      - name: Go module cache (restore)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-
+
+      - name: Go build cache (restore)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-test-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gobuild-test-v1-${{ runner.os }}-
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            examples/customcomponent/go.sum
-      - name: Exercise historical starters and run each benchmark once
-        run: make upgrade-fixtures bench-smoke
+          cache: false
+
+      - name: Compute reliability scope
+        id: scope
+        run: |
+          if [ "$GOFASTR_TEST_ALL" = 1 ] || \
+             [ -n "$(git diff --name-only "$GOFASTR_AFFECTED_BASE" HEAD -- .github/workflows/verification.yml Makefile)" ]; then
+            {
+              echo "run_upgrade=true"
+              echo "run_bench_root=true"
+              echo "run_bench_tui=true"
+              echo "run_bench_custom=true"
+              echo "run_mutate=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          go build -buildvcs=false -o "$RUNNER_TEMP/affected" ./cmd/affected
+          "$RUNNER_TEMP/affected" > "$RUNNER_TEMP/affected_pkgs.txt"
+
+          run_upgrade=false
+          if grep -Eq 'gofastr-native/examples/starter(/|$)' "$RUNNER_TEMP/affected_pkgs.txt" || \
+             [ -n "$(git diff --name-only "$GOFASTR_AFFECTED_BASE" HEAD -- scripts/upgrade-fixtures.sh)" ]; then
+            run_upgrade=true
+          fi
+
+          run_bench_root=false
+          if grep -Eq 'gofastr-native/(nativeui|render/nativeframe|examples/logexplorer)$' "$RUNNER_TEMP/affected_pkgs.txt"; then
+            run_bench_root=true
+          fi
+
+          run_bench_tui=false
+          if [ -n "$(git diff --name-only "$GOFASTR_AFFECTED_BASE" HEAD -- tui/)" ]; then
+            run_bench_tui=true
+          fi
+
+          run_bench_custom=false
+          if [ -n "$(git diff --name-only "$GOFASTR_AFFECTED_BASE" HEAD -- examples/customcomponent/)" ] || \
+             grep -Eq 'gofastr-native/(nativeui|extension)$' "$RUNNER_TEMP/affected_pkgs.txt"; then
+            run_bench_custom=true
+          fi
+
+          run_mutate=false
+          if [ -n "$(git diff --name-only "$GOFASTR_AFFECTED_BASE" HEAD -- 'nativeui/view_patch*.go' 'scripts/mutate.py')" ]; then
+            run_mutate=true
+          fi
+
+          {
+            echo "run_upgrade=$run_upgrade"
+            echo "run_bench_root=$run_bench_root"
+            echo "run_bench_tui=$run_bench_tui"
+            echo "run_bench_custom=$run_bench_custom"
+            echo "run_mutate=$run_mutate"
+          } >> "$GITHUB_OUTPUT"
+          echo "reliability scope: upgrade=$run_upgrade bench_root=$run_bench_root bench_tui=$run_bench_tui bench_custom=$run_bench_custom mutate=$run_mutate"
+
+      - name: Fetch historical fixture tags
+        if: steps.scope.outputs.run_upgrade == 'true'
+        run: git fetch --no-tags --depth=1 origin refs/tags/v0.16.0:refs/tags/v0.16.0 refs/tags/v0.17.0:refs/tags/v0.17.0
+
+      - name: Exercise historical starters
+        if: steps.scope.outputs.run_upgrade == 'true'
+        run: make upgrade-fixtures
+
+      - name: Run benchmark smoke checks
+        env:
+          RUN_ROOT: ${{ steps.scope.outputs.run_bench_root }}
+          RUN_TUI: ${{ steps.scope.outputs.run_bench_tui }}
+          RUN_CUSTOM: ${{ steps.scope.outputs.run_bench_custom }}
+        run: |
+          set -euo pipefail
+          if [ "$RUN_ROOT" = true ]; then
+            go test -run '^$' -bench . -benchtime=1x ./nativeui ./render/nativeframe ./examples/logexplorer
+          fi
+          if [ "$RUN_TUI" = true ]; then
+            (cd tui && go test -run '^$' -bench . -benchtime=1x ./cell ./uni)
+          fi
+          if [ "$RUN_CUSTOM" = true ]; then
+            (cd examples/customcomponent && go test -run '^$' -bench . -benchtime=1x ./chart)
+          fi
+
       - name: Check that view patch tests reject omitted updates
+        if: steps.scope.outputs.run_mutate == 'true'
         run: make mutate
+
       - name: Explore inputs across the runtime, tools and terminal
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: make fuzz

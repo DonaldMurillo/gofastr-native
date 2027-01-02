@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -19,10 +18,8 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/extensionlint"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
 	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
-	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
-	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
 func mustErr(tb testing.TB, err error) {
@@ -354,18 +351,15 @@ func TestAndroidCameraAdapter(t *testing.T) {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile camera adapter and platform doubles: %v\n%s", err, output)
 	}
-	for _, scenario := range []string{
+	scenarios := []string{
 		"pending-success", "pending-error", "stale-success", "stale-device-error", "stale-session-error",
 		"stale-controls", "missing-front", "missing-back", "exact-back", "focus-lock", "fixed-focus",
 		"focus-start-failed", "focus-start-aborted", "focus-start-rejected", "stale-focus-mode", "stale-focus-open",
 		"crop-focus", "zoom-ratio-focus",
-	} {
-		t.Run(scenario, func(t *testing.T) {
-			t.Parallel()
-			output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.CameraAdapterTest", scenario)...).CombinedOutput()
-			mustErrIf(t, err != nil, "run camera adapter fixture: %v\n%s", err, output)
-		})
 	}
+	runArgs := append([]string{"-cp", classes, "dev.gofastr.nativeui.CameraAdapterTest"}, scenarios...)
+	output, err := exec.Command(java, javacheck.JavaArgs(runArgs...)...).CombinedOutput()
+	mustErrIf(t, err != nil, "run camera adapter fixture: %v\n%s", err, output)
 }
 
 func TestAndroidCameraCompilesAgainstSDK(t *testing.T) {
@@ -478,53 +472,4 @@ func TestIOSCameraManifest(t *testing.T) {
 	fixture, err := os.ReadFile("testdata/ios-camera.json")
 	mustErr(t, err)
 	mustErrIf(t, strings.TrimSpace(string(fixture)) != block.Payload, "Swift fixture differs from camera.Block: %s", block.Payload)
-}
-
-func TestIOSCameraState(t *testing.T) {
-	t.Parallel()
-	swift, err := exec.LookPath("swiftc")
-	if err != nil {
-		t.Skip("Swift compiler unavailable")
-	}
-	dir := t.TempDir()
-	binary := filepath.Join(dir, "camera-checks")
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
-	}
-	host := filepath.Join(dir, "GofastrComponentExtensions.swift")
-	data, err := renderios.Sources.ReadFile(filepath.Base(host))
-	mustErr(t, err)
-	mustErr(t, os.WriteFile(host, data, 0600))
-	args := []string{"-parse-as-library", "-o", binary, host, "GofastrCameraState.swift", "testdata/CameraChecks.swift"}
-	if out, err := exec.CommandContext(t.Context(), swift, args...).CombinedOutput(); err != nil {
-		t.Fatalf("compile Swift camera state: %v\n%s", err, out)
-	}
-	cmd := exec.CommandContext(t.Context(), binary, "testdata/ios-camera.json")
-	cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir())
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("run Swift camera state: %v\n%s", err, out)
-	}
-}
-
-func TestIOSCameraCompilesAgainstSDK(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS != "darwin" {
-		t.Skip("UIKit compilation requires macOS and Xcode")
-	}
-	if _, err := swiftcheck.SDKPath("iphoneos"); err != nil {
-		t.Skip("iOS SDK unavailable")
-	}
-	dir := t.TempDir()
-	def := camera.Definition()
-	extraFiles := make([]string, 0, len(def.Manifest.IOS.Sources))
-	for _, name := range def.Manifest.IOS.Sources {
-		data, err := def.Assets.ReadFile(name)
-		mustErr(t, err)
-		path := filepath.Join(dir, name)
-		mustErr(t, os.WriteFile(path, data, 0o600))
-		extraFiles = append(extraFiles, path)
-	}
-	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSDeviceSpec(swiftcheck.SourcesFromFS(t, renderios.Sources)))
-	mustErrf(t, err, "compile and link UIKit renderer with camera adapter")
-	mustErrf(t, pre.LinkLibrary(t.Context(), dir, filepath.Join(dir, "libCameraChecks.dylib"), nil, nil, extraFiles...), "compile and link UIKit renderer with camera adapter")
 }

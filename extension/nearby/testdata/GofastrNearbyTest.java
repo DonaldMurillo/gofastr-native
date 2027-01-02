@@ -18,18 +18,20 @@ public final class GofastrNearbyTest {
     private static final String TYPE = "_gofastr._tcp.";
 
     public static void main(String[] args) throws Exception {
-        switch (args[0]) {
-            case "local-access": localAccess(); break;
-            case "queued-cancel": queuedCancel(); break;
-            case "stop-confirmation": stopConfirmation(); break;
-            case "async-stop-failure": asyncStopFailure(); break;
-            case "discovery-stop-failure": discoveryStopFailure(); break;
-            case "late-registration": lateRegistration(); break;
-            case "lost-service": lostService(); break;
-            case "subscription-retry": subscriptionRetry(); break;
-            case "expired-action": expiredAction(); break;
-            case "screen-departure": screenDeparture(); break;
-            default: throw new AssertionError(args[0]);
+        for (String scenario : args) {
+            switch (scenario) {
+                case "local-access": localAccess(); break;
+                case "queued-cancel": queuedCancel(); break;
+                case "stop-confirmation": stopConfirmation(); break;
+                case "async-stop-failure": asyncStopFailure(); break;
+                case "discovery-stop-failure": discoveryStopFailure(); break;
+                case "late-registration": lateRegistration(); break;
+                case "lost-service": lostService(); break;
+                case "subscription-retry": subscriptionRetry(); break;
+                case "expired-action": expiredAction(); break;
+                case "screen-departure": screenDeparture(); break;
+                default: throw new AssertionError(scenario);
+            }
         }
     }
 

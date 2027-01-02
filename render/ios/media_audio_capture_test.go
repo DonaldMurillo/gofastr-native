@@ -58,6 +58,7 @@ func TestMediaPickSourceContracts(t *testing.T) {
 		"PHPhotoLibrary", "loadObject(", "Data(contentsOf:", "UIImageWriteToSavedPhotosAlbum")
 }
 
+//gofastr:no-ci
 func TestMediaPickUIKitSimulatorZeroWarnings(t *testing.T) {
 	checkStrictFoundation(t, "macosx", "iOS media-picker Foundation sources failed macOS -warnings-as-errors typecheck",
 		"GofastrComponents.swift", "GofastrFiles.swift", "GofastrFileStreams.swift", "GofastrMediaPicker.swift")
@@ -66,6 +67,7 @@ func TestMediaPickUIKitSimulatorZeroWarnings(t *testing.T) {
 		"GofastrFileController.swift", "GofastrForeground.swift", "GofastrNative.swift", "GofastrComponents.swift")
 }
 
+//gofastr:no-ci
 func TestMediaPickSwiftPolicyAndNegotiation(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -85,6 +87,7 @@ func TestMediaPickSwiftPolicyAndNegotiation(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestMediaPickUIKitCatalystEndToEnd(t *testing.T) {
 	ctx := t.Context()
 	scratchRoot := t.TempDir()
@@ -262,6 +265,7 @@ func TestMediaPickUIKitCatalystEndToEnd(t *testing.T) {
 	_ = image.Pt(1, 1)
 }
 
+//gofastr:no-ci
 func TestAudioRouteSelectSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -272,7 +276,7 @@ func TestAudioRouteSelectSwiftContracts(t *testing.T) {
 	resultWithRoutePath, resultNoRoutePath := filepath.Join(dir, "result-with-route.json"), filepath.Join(dir, "result-no-route.json")
 	runFoundationChecks(t, "audio-route-select-checks", "", audioRouteSelectChecks,
 		"audio route selection checks do not compile", "audio route selection validation, hello downgrade, or settlement regression",
-		[]string{"-O"}, fixturePath, resultWithRoutePath, resultNoRoutePath)
+		nil, fixturePath, resultWithRoutePath, resultNoRoutePath)
 	for _, tc := range []struct {
 		name, path string
 		wantRoute  bool
@@ -303,6 +307,7 @@ func TestAudioRouteSelectSwiftContracts(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestAudioRouteSelectUIKitWiringAndSimulatorCompile(t *testing.T) {
 	requireTokenMap(t, map[string][]string{
 		"GofastrAudio.swift": {
@@ -356,6 +361,7 @@ func TestAudioRouteSelectUIKitWiringAndSimulatorCompile(t *testing.T) {
 		"GofastrNative.swift", "GofastrComponents.swift", "GofastrForeground.swift")
 }
 
+//gofastr:no-ci
 func TestAudioRouteSelectUIKitCatalystEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	var continuations int
@@ -414,6 +420,7 @@ func photoTestSources(t *testing.T) fstest.MapFS {
 	return library
 }
 
+//gofastr:no-ci
 func TestPhotosWireAndImageProcessing(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -428,6 +435,7 @@ func TestPhotosWireAndImageProcessing(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestPhotosUIKitTypechecks(t *testing.T) {
 	dir := t.TempDir()
 	args := append(uikitSimulatorArguments(t, dir, "-parse-as-library", "-typecheck", "-module-name", "GofastrPhotoChecks"), swiftDirectorySources(t, dir, photoTestSources(t))...)
@@ -539,6 +547,7 @@ func TestCaptureUIKitRendererWiring(t *testing.T) {
 	)
 }
 
+//gofastr:no-ci
 func TestDeviceSnapshotsAndSpeechSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -582,6 +591,7 @@ func TestDeviceSnapshotsAndSpeechSwiftContract(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestSpeechPolicyUIKit(t *testing.T) {
 	var snapshots []nativeui.ServiceResult
 	runUIKitCatalystCommandChecks(t, speechPolicyUIKitChecks, func(line string) (string, error) {
@@ -603,11 +613,12 @@ func TestSpeechPolicyUIKit(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestScannerSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
 	compileRunChecks(t, dir, "scanner-checks", scannerChecks, "scanner wire checks do not compile", "scanner validation regression",
-		append([]string{"-O"}, swiftSources(t, dir, Sources, rendererSourceFiles...)...), nil)
+		swiftSources(t, dir, Sources, rendererSourceFiles...), nil)
 }
 
 func TestScannerImageAcquisitionContract(t *testing.T) {
@@ -726,6 +737,7 @@ func TestUIKitScanARAdmissionSourceContract(t *testing.T) {
 
 const scanARRequiresAction = "cancelled: AR placement requires a user action."
 
+//gofastr:ci-uikit
 func TestUIKitScanARAdmissionGate(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -766,6 +778,7 @@ func TestUIKitScanARAdmissionGate(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestARServiceSwiftContract(t *testing.T) {
 	requireSwift(t)
 	wire := writeJSON(t, t.TempDir(), "ar-requests.json", []nativeui.ServiceRequest{
@@ -916,16 +929,18 @@ func TestARServicePrivacyAndSettlement(t *testing.T) {
 	}, "%s lost an AR privacy or settlement guard")
 }
 
+//gofastr:no-ci
 func TestARKitUIKitOptimizedCompiles(t *testing.T) {
 	compileExtUIKitLib(t, "GofastrARKitChecks", "../../extension/arkit/GofastrAR.swift",
 		"import UIKit\nfunc installARKitCatalog() {\n precondition(GofastrARComponent.name == \"gofastr.arkit/v1\")\n MobileComponentExtensions.install([GofastrARComponent.self])\n}\n",
 		"libARKit.dylib", "ARKit-enabled UIKit library must compile and link")
 }
 
+//gofastr:no-ci
 func TestARKitFoundationDecode(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
-	args := append(append([]string{"-O"}, swiftSources(t, dir, Sources, rendererSourceFiles...)...), copyExtSwift(t, dir, "../../extension/arkit/GofastrAR.swift"))
+	args := append(swiftSources(t, dir, Sources, rendererSourceFiles...), copyExtSwift(t, dir, "../../extension/arkit/GofastrAR.swift"))
 	compileRunChecks(t, dir, "arkit-checks", "import Foundation\n"+draftDTOs(t)+arkitFoundationChecks,
 		"ARKit wire executable must compile", "ARKit payload regression", args, nil)
 }
@@ -2899,6 +2914,7 @@ func TestVideoPlayerWiring(t *testing.T) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestVideoPlayerSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -2942,6 +2958,7 @@ func TestVideoPlayerSwiftContracts(t *testing.T) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestVideoPlayerUIKitRuntime(t *testing.T) {
 	runUIKitCatalystChecks(t, videoUIKitCatalystChecks)
 }

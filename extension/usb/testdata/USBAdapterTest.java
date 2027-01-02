@@ -15,18 +15,20 @@ import java.util.function.Consumer;
 /** Runs the Android adapter and extension dispatch with controlled platform callbacks. */
 public final class USBAdapterTest {
     public static void main(String[] args) throws Exception {
-        switch (args[0]) {
-            case "stalePermission": stalePermission(); break;
-            case "deviceExtra": deviceExtra(); break;
-            case "verifiedGrant": verifiedGrant(); break;
-            case "receiverProtection": receiverProtection(); break;
-            case "pendingIntentCleanup": pendingIntentCleanup(); break;
-            case "detachRebind": detachRebind(); break;
-            case "pauseDuringOpen": pauseDuringOpen(); break;
-            case "grantWaitsForOwner": grantWaitsForOwner(); break;
-            case "staleAdmission": staleAdmission(false); break;
-            case "staleAdmissionWithGrant": staleAdmission(true); break;
-            default: throw new AssertionError(args[0]);
+        for (String scenario : args) {
+            switch (scenario) {
+                case "stalePermission": stalePermission(); break;
+                case "deviceExtra": deviceExtra(); break;
+                case "verifiedGrant": verifiedGrant(); break;
+                case "receiverProtection": receiverProtection(); break;
+                case "pendingIntentCleanup": pendingIntentCleanup(); break;
+                case "detachRebind": detachRebind(); break;
+                case "pauseDuringOpen": pauseDuringOpen(); break;
+                case "grantWaitsForOwner": grantWaitsForOwner(); break;
+                case "staleAdmission": staleAdmission(false); break;
+                case "staleAdmissionWithGrant": staleAdmission(true); break;
+                default: throw new AssertionError(scenario);
+            }
         }
     }
 

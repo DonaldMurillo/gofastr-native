@@ -383,13 +383,11 @@ func TestAndroidUSBAdapterJVM(t *testing.T) {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile USB adapter fixture: %v\n%s", err, output)
 	}
-	for _, name := range []string{"stalePermission", "deviceExtra", "verifiedGrant", "receiverProtection", "pendingIntentCleanup", "detachRebind", "grantWaitsForOwner", "pauseDuringOpen", "staleAdmission", "staleAdmissionWithGrant"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if output, err := exec.Command(java, javacheck.JavaArgs("-cp", dir, "dev.gofastr.nativeui.USBAdapterTest", name)...).CombinedOutput(); err != nil {
-				t.Fatalf("USB adapter fixture: %v\n%s", err, output)
-			}
-		})
+	runArgs := []string{"-cp", dir, "dev.gofastr.nativeui.USBAdapterTest",
+		"stalePermission", "deviceExtra", "verifiedGrant", "receiverProtection", "pendingIntentCleanup",
+		"detachRebind", "grantWaitsForOwner", "pauseDuringOpen", "staleAdmission", "staleAdmissionWithGrant"}
+	if output, err := exec.Command(java, javacheck.JavaArgs(runArgs...)...).CombinedOutput(); err != nil {
+		t.Fatalf("USB adapter fixture: %v\n%s", err, output)
 	}
 }
 
@@ -407,17 +405,9 @@ func TestAndroidUSBPolicyJVM(t *testing.T) {
 	if output, err := exec.Command(javac, "--release", "11", "-encoding", "UTF-8", "-d", classes, "USBPolicy.java", filepath.Join("testdata", "USBPolicyTest.java")).CombinedOutput(); err != nil {
 		t.Fatalf("compile USBPolicy and JVM fixture: %v\n%s", err, output)
 	}
-	for _, name := range []string{"policy", "pauseClosesSessions", "grantWaitsForResume", "cancelledWorker"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			args := javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.USBPolicyTest")
-			if name != "policy" {
-				args = append(args, name)
-			}
-			if output, err := exec.Command(java, args...).CombinedOutput(); err != nil {
-				t.Fatalf("run USBPolicyTest: %v\n%s", err, output)
-			}
-		})
+	args := javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.USBPolicyTest", "policy", "pauseClosesSessions", "grantWaitsForResume", "cancelledWorker")
+	if output, err := exec.Command(java, args...).CombinedOutput(); err != nil {
+		t.Fatalf("run USBPolicyTest: %v\n%s", err, output)
 	}
 }
 

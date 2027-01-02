@@ -45,8 +45,10 @@ var alwaysAll = []string{
 	"go.work.sum",
 	"cmd/affected/",
 	".github/workflows/ci.yml",
+	".github/workflows/verification.yml",
 	"scripts/go-cache-prune.sh",
 	"scripts/go-test-shard.sh",
+	"scripts/marked-tests.sh",
 	"scripts/coverage-floors.sh",
 	"Makefile",
 }
@@ -230,15 +232,57 @@ func compute(o options) ([]string, error) {
 		return format(o, all, nil), nil
 	}
 
-	owners := ownerDirs(o.root, files, all)
-	affected := closure(all, owners, dirImportPaths(o.root, files, all))
-	named := namedImports(o.root, base, files, owners, all)
+	prodFiles, testFiles := splitTestFiles(files)
+	prodOwners := ownerDirs(o.root, prodFiles, all)
+	testOwners := ownerDirs(o.root, testFiles, all)
+	for _, f := range testFiles {
+		abs := filepath.Join(o.root, filepath.FromSlash(f))
+		for _, p := range all {
+			if embedsPatterns(p.Dir, p.EmbedPatterns, abs) {
+				prodOwners[p.Dir] = true
+			}
+		}
+	}
+	allOwners := unionMaps(prodOwners, testOwners)
+	affected := closure(all, prodOwners, dirImportPaths(o.root, prodFiles, all))
 	for _, p := range all {
-		if p.reads.matches(files, owners, all, named) {
+		if testOwners[p.Dir] {
+			affected[p.ImportPath] = true
+		}
+	}
+	named := namedImports(o.root, base, files, allOwners, all)
+	for _, p := range all {
+		if p.reads.matches(files, allOwners, all, named) {
 			affected[p.ImportPath] = true
 		}
 	}
 	return format(o, all, affected), nil
+}
+
+func splitTestFiles(files []string) (prod, test []string) {
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			test = append(test, f)
+		} else {
+			prod = append(prod, f)
+		}
+	}
+	return prod, test
+}
+
+func unionMaps(a, b map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(a)+len(b))
+	for k, v := range a {
+		if v {
+			out[k] = true
+		}
+	}
+	for k, v := range b {
+		if v {
+			out[k] = true
+		}
+	}
+	return out
 }
 
 func widensToAll(files []string, extra []string) string {
@@ -298,7 +342,11 @@ func dirImportPaths(root string, files []string, all []pkg) []string {
 }
 
 func embeds(p pkg, file string) bool {
-	rel, err := filepath.Rel(p.Dir, file)
+	return embedsPatterns(p.Dir, slices.Concat(p.EmbedPatterns, p.TestEmbedPatterns, p.XTestEmbedPatterns), file)
+}
+
+func embedsPatterns(pkgDir string, patterns []string, file string) bool {
+	rel, err := filepath.Rel(pkgDir, file)
 	if err != nil {
 		return false
 	}
@@ -306,7 +354,7 @@ func embeds(p pkg, file string) bool {
 	if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
 		return false
 	}
-	for _, pat := range slices.Concat(p.EmbedPatterns, p.TestEmbedPatterns, p.XTestEmbedPatterns) {
+	for _, pat := range patterns {
 		pat = strings.TrimPrefix(pat, "all:")
 		for at := rel; at != "."; at = path.Dir(at) {
 			if ok, _ := path.Match(pat, at); ok {

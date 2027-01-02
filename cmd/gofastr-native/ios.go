@@ -109,10 +109,12 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 	if err := r.do("create "+appDir, func() error { return projectfs.ResetDir(appDir) }); err != nil {
 		return "", err
 	}
-	args := []string{"--sdk", t.sdk, "swiftc", "-parse-as-library", "-O", "-module-name", "GofastrHost",
+	args := []string{"--sdk", t.sdk, "swiftc", "-parse-as-library"}
+	args = append(args, swiftCompileFlags(t.sdk, release, r.dryRun)...)
+	args = append(args, "-module-name", "GofastrHost",
 		"-target", t.triple, "-sdk", sdk, "-F", slice, "-framework", a.Prefix,
 		"-framework", "Contacts", "-framework", "ContactsUI", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-Xlinker", "-weak_framework", "-Xlinker", "ActivityKit", "-Xlinker", "-weak_framework", "-Xlinker", "CoreSpotlight", "-Xlinker", "-weak_framework", "-Xlinker", "CoreNFC", "-lresolv",
-		"-o", filepath.Join(appDir, a.Exe)}
+		"-o", filepath.Join(appDir, a.Exe))
 	args = append(append(args, iosFrameworkArgs(a.Extensions)...), sources...)
 	if a.IOSAppIntents != "" && !a.iosControlsOnly {
 		args = append(args, intentCompilerFlags(iosWork)...)
@@ -140,6 +142,23 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		return "", err
 	}
 	return appDir, nil
+}
+
+func swiftCompileFlags(sdk string, optimize, dryRun bool) []string {
+	jobs := strconv.Itoa(max(runtime.NumCPU(), 1))
+	flags := []string{"-j", jobs}
+	if optimize {
+		flags = append(flags, "-O")
+	} else {
+		flags = append(flags, "-Onone")
+	}
+	if cacheDir := strings.TrimSpace(os.Getenv("GOFASTR_SWIFT_CACHE")); cacheDir != "" {
+		modCache := filepath.Join(cacheDir, "module-cache", sdk)
+		if dryRun || os.MkdirAll(modCache, 0o700) == nil {
+			flags = append(flags, "-module-cache-path", modCache)
+		}
+	}
+	return flags
 }
 
 func appendSimulatorEntitlements(r *runner, a app, iosWork string, t iosTarget, args []string) ([]string, error) {

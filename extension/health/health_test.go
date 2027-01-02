@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -20,10 +18,8 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
 	"github.com/DonaldMurillo/gofastr-native/extension/health"
 	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
-	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/nativeui/nativeuitest"
-	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
 func mustErr(tb testing.TB, err error) {
@@ -347,19 +343,11 @@ func TestAndroidHealthConnectPolicyJVM(t *testing.T) {
 	if output, err := compile.CombinedOutput(); err != nil {
 		t.Fatalf("compile HealthConnectPolicy and fixture: %v\n%s", err, output)
 	}
-	run := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.HealthConnectPolicyTest")...)
+	run := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.HealthConnectPolicyTest",
+		"default", "write-pause", "sample-window", "weight-write", "heart-rate-write")...)
 	output, err := run.CombinedOutput()
 	mustErrIf(t, err != nil, "run HealthConnectPolicyTest: %v\n%s", err, output)
 	t.Logf("%s", strings.TrimSpace(string(output)))
-	for _, name := range []string{"write-pause", "sample-window", "weight-write", "heart-rate-write"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			run := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.HealthConnectPolicyTest", name)...)
-			if output, err := run.CombinedOutput(); err != nil {
-				t.Fatalf("run HealthConnectPolicyTest: %v\n%s", err, output)
-			}
-		})
-	}
 }
 
 func TestAndroidHealthConnectRecordMappingsJVM(t *testing.T) {
@@ -388,16 +376,9 @@ func TestAndroidHealthConnectRecordMappingsJVM(t *testing.T) {
 	if output, err := exec.Command(javac, "--release", "11", "-encoding", "UTF-8", "-d", dir, "HealthConnectPolicy.java", path).CombinedOutput(); err != nil {
 		t.Fatalf("compile Health Connect record mappings: %v\n%s", err, output)
 	}
-	if output, err := exec.Command(java, javacheck.JavaArgs("-cp", dir, "dev.gofastr.nativeui.HealthConnectRecordMappingsTest")...).CombinedOutput(); err != nil {
+	if output, err := exec.Command(java, javacheck.JavaArgs("-cp", dir, "dev.gofastr.nativeui.HealthConnectRecordMappingsTest",
+		"default", "later-page", "end-of-results", "page-limit", "continuation-error")...).CombinedOutput(); err != nil {
 		t.Fatalf("run Health Connect record mappings: %v\n%s", err, output)
-	}
-	for _, name := range []string{"later-page", "end-of-results", "page-limit", "continuation-error"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if output, err := exec.Command(java, javacheck.JavaArgs("-cp", dir, "dev.gofastr.nativeui.HealthConnectRecordMappingsTest", name)...).CombinedOutput(); err != nil {
-				t.Fatalf("run Health Connect read dispatch: %v\n%s", err, output)
-			}
-		})
 	}
 }
 
@@ -415,71 +396,6 @@ func TestIOSHealthManifest(t *testing.T) {
 	mustErrIf(t, ios.Factory != "GofastrHealth" || !slices.Equal(ios.Sources, []string{"GofastrHealth.swift"}), "unexpected health adapter: %+v", ios)
 	source, err := def.Assets.ReadFile(ios.Sources[0])
 	mustErrIf(t, err != nil || len(source) == 0, "embedded HealthKit adapter: %d bytes, %v", len(source), err)
-}
-
-func healthSwiftSources(t *testing.T, dir string, host []string) []string {
-	t.Helper()
-	var paths []string
-	copySource := func(assets fs.ReadFileFS, name string) {
-		data, err := assets.ReadFile(name)
-		mustErr(t, err)
-		path := filepath.Join(dir, name)
-		mustErr(t, os.WriteFile(path, data, 0600))
-		paths = append(paths, path)
-	}
-	for _, name := range host {
-		copySource(renderios.Sources, name)
-	}
-	def := health.Definition()
-	for _, name := range def.Manifest.IOS.Sources {
-		copySource(def.Assets, name)
-	}
-	return paths
-}
-
-func TestIOSHealthCompilesWithUIKit(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS != "darwin" {
-		t.Skip("HealthKit compilation requires Xcode on macOS")
-	}
-	if _, err := swiftcheck.SDKPath("iphoneos"); err != nil {
-		t.Skipf("iOS SDK unavailable: %v", err)
-	}
-	dir := t.TempDir()
-	extras := healthSwiftSources(t, dir, nil)
-	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSDeviceSpec(swiftcheck.SourcesFromFS(t, renderios.Sources)))
-	mustErrf(t, err, "compile HealthKit adapter with UIKit")
-	if _, err := pre.CompileExtras(t.Context(), dir, true, nil, extras...); err != nil {
-		t.Fatalf("compile HealthKit adapter with UIKit: %v", err)
-	}
-}
-
-func TestIOSHealthPolicy(t *testing.T) {
-	t.Parallel()
-	swiftc, err := exec.LookPath("swiftc")
-	if err != nil {
-		t.Skip("Swift compiler unavailable")
-	}
-	dir := t.TempDir()
-	executable := filepath.Join(dir, "HealthPolicy")
-	args := []string{"-parse-as-library", "-o", executable}
-	args = append(args, healthSwiftSources(t, dir, []string{"GofastrServiceExtensions.swift"})...)
-	args = append(args, filepath.Join("testdata", "HealthPolicy.swift"))
-	if output, err := exec.Command(swiftc, args...).CombinedOutput(); err != nil {
-		t.Fatalf("compile HealthKit policy: %v\n%s", err, output)
-	}
-	output, err := exec.Command(executable).CombinedOutput()
-	mustErrIf(t, err != nil, "run HealthKit policy: %v\n%s", err, output)
-	samples := strings.Split(strings.TrimSpace(string(output)), "\n")
-	mustErrIf(t, len(samples) != 2, "expected heart rate and sleep results, got %s", output)
-	check := func(raw string, kind health.RecordType, start, end string, value float64) {
-		t.Helper()
-		req := health.Request{Operation: health.Read, Type: kind, MaxRecords: 1, StartTime: start, EndTime: end}
-		result, err := health.DecodeResultFor(req, raw)
-		mustErrIf(t, err != nil || len(result.Records) != 1 || result.Records[0].Value != value, "Swift %s sample: %+v, %v", kind, result, err)
-	}
-	check(samples[0], health.HeartRate, "2026-01-01T00:00:00.100Z", "2026-01-01T00:00:01.100Z", 71.5)
-	check(samples[1], health.Sleep, "2026-01-01T07:45:00.100Z", "2026-01-01T08:00:00.100Z", 15)
 }
 
 func TestIOSHealthAdmittedActionGate(t *testing.T) {

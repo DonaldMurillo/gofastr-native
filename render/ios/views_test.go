@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -36,9 +35,7 @@ func swiftMethodBody(t *testing.T, source, signature string) string {
 
 func runSwiftComponentsDriver(t *testing.T, binName string, wireData []byte, driver, wantPass string, withCache bool) {
 	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("Swift host checks require macOS")
-	}
+	requireMac(t, "Swift host checks require macOS")
 	swiftc, err := exec.LookPath("swiftc")
 	if err != nil {
 		t.Skip("swiftc unavailable")
@@ -151,6 +148,7 @@ func TestUIKitViewRefreshSurvivesDisappear(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestUIKitViewTreeSwiftDecodeAndSwirl(t *testing.T) {
 	def := extension.Definition{
 		Manifest: extension.Manifest{
@@ -199,12 +197,14 @@ func TestUIKitViewTreeSwiftDecodeAndSwirl(t *testing.T) {
 	runSwiftComponentsDriver(t, "viewtest", []byte(wire), viewTreeSwirlDriver, "PASS: view/v1", false)
 }
 
+//gofastr:no-ci
 func TestUIKitViewTreeCompilesWithIOSSimulatorSDK(t *testing.T) {
 	dir := t.TempDir()
 	args := append(uikitSimulatorArguments(t, dir, "-typecheck"), swiftDirectorySources(t, dir, Sources)...)
 	requireXcrun(t, "iOS simulator swiftc typecheck failed", args...)
 }
 
+//gofastr:no-ci
 func TestMobileServiceResultExtensionWireRoundTrip(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -212,6 +212,7 @@ func TestMobileServiceResultExtensionWireRoundTrip(t *testing.T) {
 		"swift compile failed", "extension wire round-trip check failed", swiftSources(t, dir, Sources, rendererSourceFiles...), nil)
 }
 
+//gofastr:ci-uikit
 func TestUIKitViewPatchAndMotionRoundTrip(t *testing.T) {
 	t.Parallel()
 	makeMotion := func(initialSnap string) nativeui.ViewMotion {
@@ -325,6 +326,7 @@ func TestUIKitViewScrubSourceContracts(t *testing.T) {
 	}, "%s lost scrub/swipe contract")
 }
 
+//gofastr:ci-uikit
 func TestUIKitIAPJWSOverlayAndDynamicTypeContracts(t *testing.T) {
 	t.Parallel()
 	requireTokenMap(t, map[string][]string{
@@ -354,6 +356,7 @@ func TestUIKitIAPJWSOverlayAndDynamicTypeContracts(t *testing.T) {
 		"swift compile failed", "IAP JWS wire round-trip check failed", swiftSources(t, dir, Sources, rendererSourceFiles...), nil)
 }
 
+//gofastr:ci-uikit
 func TestUIKitViewNodeDeepDecodeOn512KBStackAndCOW(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -445,6 +448,7 @@ func TestUIKitViewNodeStorageFieldListCompleteness(t *testing.T) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestUIKitViewPrimitivePatchRoundTrip(t *testing.T) {
 	t.Parallel()
 	options := []nativeui.ViewPickerOption{{Value: "s", Label: "Small"}, {Value: "m", Label: "Medium"}}
@@ -485,6 +489,7 @@ func TestUIKitViewPrimitivePatchRoundTrip(t *testing.T) {
 	runSwiftComponentsDriver(t, "primitivepatch", payload, viewPrimitivePatchDriver, "PASS: view/v1 primitive patches", true)
 }
 
+//gofastr:ci-uikit
 func TestUIKitViewPrimitiveControls(t *testing.T) {
 	t.Parallel()
 	program := strings.NewReplacer("// TEXT-FIT-CASES", swiftTextFitCases(t), "IMAGE-DIR", uikitImageFixtures(t)).Replace(viewPrimitiveControlsChecks)
@@ -571,6 +576,7 @@ func uikitImageFixtures(t *testing.T) string {
 	return dir
 }
 
+//gofastr:ci-uikit
 func TestUIKitViewAccessibilityContracts(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, viewAccessibilityChecks)
@@ -608,11 +614,13 @@ func TestUIKitViewAccessibilitySourceContracts(t *testing.T) {
 		"completion: ((Bool) -> Void)? = nil) { if reducesMotion() { changes() completion?(true)")
 }
 
+//gofastr:ci-uikit
 func TestUIKitViewLocalStateAndSequences(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, viewLocalStateChecks)
 }
 
+//gofastr:no-ci
 func TestUIKitToastSpacerSwipeAndLargeTitleScroll(t *testing.T) {
 	t.Parallel()
 	rt := newTestRuntime(t, "/", nativeui.Route{
@@ -665,6 +673,7 @@ func TestUIKitToastSpacerSwipeAndLargeTitleScroll(t *testing.T) {
 	})
 }
 
+//gofastr:ci-uikit
 func TestViewportSwiftContract(t *testing.T) {
 	t.Parallel()
 	requireTokenMap(t, map[string][]string{
@@ -726,6 +735,7 @@ func TestViewportSwiftContract(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestScreenLocalizationSwiftContract(t *testing.T) {
 	t.Parallel()
 	requireTokenMap(t, map[string][]string{
@@ -787,6 +797,7 @@ print("LOCALIZATION_OK")
 	runSwiftComponentsDriver(t, "loc_check", wire, driver, "LOCALIZATION_OK", true)
 }
 
+//gofastr:no-ci
 func TestTabBadgeSwiftContract(t *testing.T) {
 	t.Parallel()
 	requireTokenMap(t, map[string][]string{

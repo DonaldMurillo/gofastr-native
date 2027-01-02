@@ -20,8 +20,10 @@ import (
 )
 
 func TestNotesDeviceServicesProtocolWebView(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []mobileui.Platform{mobileui.IOS, mobileui.Android} {
 		t.Run(string(platform), func(t *testing.T) {
+			t.Parallel()
 			ctx, service, userContext, traffic := deviceNotesBrowser(t, platform)
 			note, err := service.Save(userContext, "", "Device service fixture", "Saved baseline")
 			mustErr(t, err)
@@ -82,6 +84,7 @@ func TestNotesDeviceServicesProtocolWebView(t *testing.T) {
 }
 
 func TestNotesBrowserReminderUnsupported(t *testing.T) {
+	t.Parallel()
 	ctx, service, userContext, traffic := deviceNotesBrowser(t, mobileui.IOS)
 	note, err := service.Save(userContext, "", "Browser reminder", "Still only note metadata")
 	mustErr(t, err)
@@ -96,6 +99,7 @@ func TestNotesBrowserReminderUnsupported(t *testing.T) {
 }
 
 func TestNotesAudioRecordingBrowser(t *testing.T) {
+	t.Parallel()
 	ctx, service, userContext, traffic := deviceNotesBrowser(t, mobileui.IOS,
 		chromedp.Flag("use-fake-ui-for-media-stream", true), chromedp.Flag("use-fake-device-for-media-stream", true))
 	note, err := service.Save(userContext, "", "Browser audio fixture", "Chromium supplies a synthetic microphone.")
@@ -126,8 +130,10 @@ func assertDeviceTraffic(t *testing.T, traffic *stats) {
 }
 
 func TestNotesLivePagingWebView(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []mobileui.Platform{mobileui.IOS, mobileui.Android} {
 		t.Run(string(platform), func(t *testing.T) {
+			t.Parallel()
 			ctx, service, userContext, traffic := deviceNotesBrowser(t, platform)
 			for index := 0; index < 235; index++ {
 				if _, err := service.Save(userContext, "", fmt.Sprintf("Paged seed %03d", index), "Owner-scoped repository paging fixture"); err != nil {
@@ -199,6 +205,7 @@ func TestNotesLivePagingWebView(t *testing.T) {
 }
 
 func TestNotesLivePagingWindowBoundary(t *testing.T) {
+	t.Parallel()
 	ctx, service, userContext, _ := deviceNotesBrowser(t, mobileui.Android)
 	for index := 0; index < 235; index++ {
 		if _, err := service.Save(userContext, "", fmt.Sprintf("Paged seed %03d", index), "Owner-scoped repository paging fixture"); err != nil {
@@ -251,8 +258,10 @@ func deviceAudioFixture() string {
 }
 
 func TestMobileHistoryWaitsForDurableDraft(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []mobileui.Platform{mobileui.IOS, mobileui.Android} {
 		t.Run(string(platform), func(t *testing.T) {
+			t.Parallel()
 			ctx, service, userContext, traffic := deviceNotesBrowser(t, platform)
 			note, err := service.Save(userContext, "", "History draft", "Saved body")
 			mustErr(t, err)
@@ -325,8 +334,10 @@ func TestMobileHistoryWaitsForDurableDraft(t *testing.T) {
 }
 
 func TestMobileBackgroundCheckpointSurvivesReload(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []mobileui.Platform{mobileui.IOS, mobileui.Android} {
 		t.Run(string(platform), func(t *testing.T) {
+			t.Parallel()
 			ctx, service, userContext, traffic := deviceNotesBrowser(t, platform)
 			note, err := service.Save(userContext, "", "Background draft", "Saved body")
 			mustErr(t, err)
@@ -351,8 +362,10 @@ func TestMobileBackgroundCheckpointSurvivesReload(t *testing.T) {
 }
 
 func TestMobileBackgroundCheckpointWaitsForDiscard(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []mobileui.Platform{mobileui.IOS, mobileui.Android} {
 		t.Run(string(platform), func(t *testing.T) {
+			t.Parallel()
 			ctx, service, userContext, traffic := deviceNotesBrowser(t, platform)
 			note, err := service.Save(userContext, "", "Discard checkpoint", "Saved body")
 			mustErr(t, err)
@@ -399,8 +412,10 @@ func TestMobileBackgroundCheckpointWaitsForDiscard(t *testing.T) {
 }
 
 func TestRetainedCollectionRecoversReadWithoutReplayingActions(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []mobileui.Platform{mobileui.IOS, mobileui.Android} {
 		t.Run(string(platform), func(t *testing.T) {
+			t.Parallel()
 			ctx, service, userContext, traffic := deviceNotesBrowser(t, platform)
 			note, err := service.Save(userContext, "", "Retained collection", "Saved content must not change")
 			mustErr(t, err)
@@ -469,6 +484,7 @@ func TestRetainedCollectionRecoversReadWithoutReplayingActions(t *testing.T) {
 }
 
 func TestNotesContactsPickerWebView(t *testing.T) {
+	t.Parallel()
 	ctx, service, userContext, traffic := deviceNotesBrowser(t, mobileui.IOS)
 	note, err := service.Save(userContext, "", "Contact picker fixture", "Saved text")
 	mustErr(t, err)
@@ -567,6 +583,7 @@ func TestNotesContactsPickerWebView(t *testing.T) {
 }
 
 func TestNotesContactsPickerDraftLimitWebView(t *testing.T) {
+	t.Parallel()
 	ctx, service, userContext, traffic := deviceNotesBrowser(t, mobileui.IOS)
 	note, err := service.Save(userContext, "", "Large contact draft", strings.Repeat("x", 550000))
 	mustErr(t, err)

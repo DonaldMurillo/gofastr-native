@@ -14,7 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -397,10 +399,43 @@ func TestDryRunPlans(t *testing.T) {
 			stdout, _ := assertCLI(t, 0, "", "run", "--platform", tc.platform, "--pkg", notesPkg,
 				"--id", "dev.gofastr.notes", "--name", "Notes", "--out", out, "--screenshot", filepath.Join(out, "s.png"), "--dry-run")
 			assertContainsAll(t, tc.platform+" plan", planText(stdout), tc.want...)
+			if tc.platform == "ios-sim" {
+				checkSwiftHostOptimization(t, planText(stdout), "-Onone")
+			}
 			if entries, _ := os.ReadDir(out); len(entries) != 0 {
 				t.Errorf("dry run wrote %d entries into --out", len(entries))
 			}
 		})
+	}
+}
+
+func checkSwiftHostOptimization(t *testing.T, plan, want string) {
+	t.Helper()
+	m := regexp.MustCompile(`swiftc -parse-as-library -j \d+ (-O\w*) `).FindStringSubmatch(plan)
+	if m == nil || m[1] != want {
+		t.Errorf("Swift host compile has %q, want %s", m, want)
+	}
+}
+
+func TestSwiftCompileFlags(t *testing.T) {
+	t.Setenv("GOFASTR_SWIFT_CACHE", "")
+	dbg := swiftCompileFlags("iphonesimulator", false, true)
+	if !slices.Contains(dbg, "-Onone") || slices.Contains(dbg, "-O") || !slices.Contains(dbg, "-j") {
+		t.Fatalf("unexpected debug flags: %v", dbg)
+	}
+	rel := swiftCompileFlags("iphoneos", true, true)
+	if !slices.Contains(rel, "-O") || slices.Contains(rel, "-Onone") || !slices.Contains(rel, "-j") {
+		t.Fatalf("unexpected release flags: %v", rel)
+	}
+	cacheRoot := t.TempDir()
+	t.Setenv("GOFASTR_SWIFT_CACHE", cacheRoot)
+	cached := swiftCompileFlags("iphonesimulator", false, false)
+	wantMod := filepath.Join(cacheRoot, "module-cache", "iphonesimulator")
+	if !slices.Contains(cached, "-module-cache-path") || !slices.Contains(cached, wantMod) {
+		t.Fatalf("expected module cache %q in %v", wantMod, cached)
+	}
+	if _, err := os.Stat(wantMod); err != nil {
+		t.Fatalf("expected module cache dir to exist: %v", err)
 	}
 }
 

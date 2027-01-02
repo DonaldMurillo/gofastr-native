@@ -1,4 +1,5 @@
 //gofastr:test-reads *_test.go
+//gofastr:test-reads .github/workflows/verification.yml
 
 package main
 
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -88,19 +90,43 @@ func TestAffectedSelectionRepo(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	mustErr(t, err)
 	var stderr bytes.Buffer
-	pkgs, err := compute(options{root: root, files: []string{"render/ios/GofastrNative.swift"}, format: "dir", stderr: &stderr})
-	mustErr(t, err)
-	for _, want := range []string{
-		"./render/ios",
-		"./extension/camera",
-		"./extension/canvas",
-		"./extension/medialibrary",
-		"./cmd/gofastr-native",
-		"./internal/repocheck",
-	} {
-		mustErrLogIf(t, !slices.Contains(pkgs, want), "expected %s to be affected by render/ios/GofastrNative.swift; got %v", want, pkgs)
-	}
-	mustErrLogIf(t, slices.Contains(pkgs, "./render/macos"), "did not expect ./render/macos to be affected by render/ios/GofastrNative.swift")
+	t.Run("darwin-ios-extensions", func(t *testing.T) {
+		t.Setenv("GOOS", "darwin")
+		t.Setenv("CGO_ENABLED", "0")
+		pkgs, err := compute(options{root: root, files: []string{"render/ios/GofastrNative.swift"}, format: "dir", stderr: &stderr})
+		mustErr(t, err)
+		for _, want := range []string{
+			"./render/ios",
+			"./extension/camera",
+			"./extension/canvas",
+			"./extension/medialibrary",
+			"./cmd/gofastr-native",
+			"./internal/repocheck",
+		} {
+			mustErrLogIf(t, !slices.Contains(pkgs, want), "expected %s to be affected by render/ios/GofastrNative.swift on darwin; got %v", want, pkgs)
+		}
+		mustErrLogIf(t, slices.Contains(pkgs, "./render/macos"), "did not expect ./render/macos to be affected by render/ios/GofastrNative.swift")
+	})
+	t.Run("linux-ios-skips-darwin-extensions", func(t *testing.T) {
+		t.Setenv("GOOS", "linux")
+		t.Setenv("CGO_ENABLED", "0")
+		pkgs, err := compute(options{root: root, files: []string{"render/ios/GofastrNative.swift"}, format: "dir", stderr: &stderr})
+		mustErr(t, err)
+		for _, want := range []string{"./render/ios", "./cmd/gofastr-native", "./internal/repocheck"} {
+			mustErrLogIf(t, !slices.Contains(pkgs, want), "expected %s to be affected on linux; got %v", want, pkgs)
+		}
+		for _, skip := range []string{"./extension/camera", "./extension/canvas", "./extension/medialibrary", "./render/macos"} {
+			mustErrLogIf(t, slices.Contains(pkgs, skip), "did not expect %s to be affected on linux by render/ios/GofastrNative.swift; got %v", skip, pkgs)
+		}
+	})
+	t.Run("test-only-edit-no-fanout", func(t *testing.T) {
+		pkgs, err := compute(options{root: root, files: []string{"nativeui/view_test.go"}, format: "dir", stderr: &stderr})
+		mustErr(t, err)
+		mustErrLogIf(t, !slices.Contains(pkgs, "./nativeui"), "expected ./nativeui on nativeui/view_test.go edit; got %v", pkgs)
+		for _, skip := range []string{"./render/ios", "./render/macos", "./cmd/gofastr-native", "./extension/camera"} {
+			mustErrLogIf(t, slices.Contains(pkgs, skip), "did not expect %s to fan out from nativeui/view_test.go; got %v", skip, pkgs)
+		}
+	})
 	for _, f := range []string{
 		"render/android/ViewTree.java",
 		"render/ios/GofastrViewTreeControls.swift",
@@ -138,9 +164,55 @@ func TestAffectedSelectionRepo(t *testing.T) {
 }
 
 func TestCoreTestInputsWidenSelection(t *testing.T) {
-	for _, file := range []string{"Makefile", "scripts/coverage-floors.sh"} {
+	for _, file := range []string{"Makefile", "scripts/coverage-floors.sh", ".github/workflows/verification.yml"} {
 		if widensToAll([]string{file}, nil) != file {
 			t.Errorf("changes to %s must exercise the complete package selection", file)
+		}
+	}
+}
+
+func TestVerificationWorkflowKeepsCoverage(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "verification.yml"))
+	mustErr(t, err)
+	workflow := strings.ReplaceAll(string(src), "\r\n", "\n")
+	_, group, _ := strings.Cut(workflow, "\n  group: ")
+	group, _, _ = strings.Cut(group, "\n")
+	mustErrLogIf(t, !strings.Contains(group, "${{ github.event_name }}"), "a push to main would cancel the scheduled fuzz and audit run: group %q", group)
+	_, audio, _ := strings.Cut(workflow, "- name: Windows audio\n")
+	_, paths, _ := strings.Cut(audio, "git diff --name-only $env:GOFASTR_AFFECTED_BASE HEAD -- ")
+	paths, _, _ = strings.Cut(paths, "|")
+	for _, want := range []string{"examples/chordharp", "tui", ".github/workflows/verification.yml"} {
+		mustErrLogIf(t, !slices.Contains(strings.Fields(paths), want), "a change to %s skips the only Windows build of tui: paths %q", want, paths)
+	}
+	for _, step := range []string{"id: gate\n", "id: scope\n"} {
+		_, body, _ := strings.Cut(workflow, step)
+		body, _, _ = strings.Cut(body, "\n      - ")
+		mustErrLogIf(t, !strings.Contains(body, ".github/workflows/verification.yml"), "editing the workflow skips the step gated by %q", strings.TrimSpace(step))
+	}
+}
+
+// A _darwin_test.go file is not built on Linux, so a macOS job must run each
+// of its tests, or the test must say that none does.
+func TestEveryDarwinExtensionTestHasAJob(t *testing.T) {
+	root := filepath.Join("..", "..")
+	src, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
+	mustErr(t, err)
+	_, job, _ := strings.Cut(string(src), "\n  macos-extensions:")
+	listed, run, ok := strings.Cut(job, `"${ext_pkgs[@]}" \`)
+	match := regexp.MustCompile(`-run '([^']+)'`).FindStringSubmatch(run)
+	mustErrLogIf(t, !ok || match == nil, "ci.yml no longer runs the extension tests the way this test reads it")
+	inJob := regexp.MustCompile(match[1])
+	files, err := filepath.Glob(filepath.Join(root, "extension", "*", "*_darwin_test.go"))
+	mustErr(t, err)
+	mustErrLogIf(t, len(files) == 0, "no Darwin extension tests found")
+	for _, file := range files {
+		src, err := os.ReadFile(file)
+		mustErr(t, err)
+		dir := "./extension/" + filepath.Base(filepath.Dir(file)) + "\n"
+		for _, m := range regexp.MustCompile(`(?m)^(//gofastr:(?:ci-uikit|no-ci)\r?\n)?func (Test\w+)\(`).FindAllStringSubmatch(string(src), -1) {
+			if m[2] != "TestMain" && m[1] == "" && !(strings.Contains(listed, dir) && inJob.MatchString(m[2])) {
+				t.Errorf("%s: no CI job runs %s", file, m[2])
+			}
 		}
 	}
 }

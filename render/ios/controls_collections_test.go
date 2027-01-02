@@ -34,6 +34,7 @@ func uikitHello(t *testing.T, rt *nativeui.Runtime, caps ...nativeui.Capability)
 	return reply
 }
 
+//gofastr:ci-uikit
 func TestFormAndProgressControlsSwiftContracts(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -148,9 +149,10 @@ func TestFormAndProgressControlsSwiftContracts(t *testing.T) {
 	})
 	runFoundationChecks(t, "form-controls-checks", "", formControlsChecks,
 		"form and progress control Foundation checks do not compile",
-		"form, secure-text, slider, progress, or hello-downgrade contract regression", []string{"-O"}, fixturePath)
+		"form, secure-text, slider, progress, or hello-downgrade contract regression", nil, fixturePath)
 }
 
+//gofastr:no-ci
 func TestFormAndProgressUIKitControlsCompileAndTypecheck(t *testing.T) {
 	directory := t.TempDir()
 	arguments := append(uikitSimulatorArguments(t, directory,
@@ -206,11 +208,13 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 	}, "%s lost form/progress control contract")
 }
 
+//gofastr:ci-uikit
 func TestUIKitSecureSettlementAndNegotiatedPreflight(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, secureSettlementPreflightChecks)
 }
 
+//gofastr:no-ci
 func TestUIKitCommittedSubmissionTargets(t *testing.T) {
 	for _, mode := range []string{"targets", "view-failed", "view-replace", "legacy", "paste"} {
 		t.Run(mode, func(t *testing.T) {
@@ -233,6 +237,7 @@ func (s *settlementDraftStore) Put(ctx context.Context, key string, snapshot beh
 	return s.DraftStore.Put(ctx, key, snapshot)
 }
 
+//gofastr:no-ci
 func TestUIKitRetainedDraftAfterCommittingService(t *testing.T) {
 	for _, outcome := range []string{"retained", "unsaved_changes", "draft"} {
 		t.Run(outcome, func(t *testing.T) {
@@ -295,6 +300,7 @@ func checkRetainedDraftAfterService(t *testing.T, outcome string) {
 	}
 }
 
+//gofastr:no-ci
 func TestUIKitSuspensionBeforeStreamActionReply(t *testing.T) {
 	route := nativeui.Route{
 		Path: "/controls",
@@ -327,6 +333,7 @@ func TestUIKitSuspensionBeforeStreamActionReply(t *testing.T) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestUIKitLiveReadsResumeAfterADialog(t *testing.T) {
 	t.Parallel()
 	route := nativeui.Route{
@@ -345,6 +352,7 @@ func TestUIKitLiveReadsResumeAfterADialog(t *testing.T) {
 	runUIKitCatalystCommandChecks(t, formControlsRuntimeChecks, command, "dialog")
 }
 
+//gofastr:ci-uikit
 func TestUIKitRefusedActionShowsFieldErrors(t *testing.T) {
 	t.Parallel()
 	refuse := func(message string, fields map[string]string) error {
@@ -405,6 +413,7 @@ func TestUIKitRefusedActionShowsFieldErrors(t *testing.T) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestUIKitFormAndProgressRuntime(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -520,6 +529,7 @@ func formControlsRuntimeCommand(t *testing.T, route nativeui.Route, options nati
 	}
 }
 
+//gofastr:ci-uikit
 func TestSectionedListAndReorderSwiftContracts(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -651,7 +661,7 @@ func TestSectionedListAndReorderSwiftContracts(t *testing.T) {
 		"reorder": reorderWire, "reordered": reorderedWire, "singleReorder": singleReorderWire,
 	})
 	runFoundationChecks(t, "list-sections-reorder-checks", "", listSectionsReorderChecks,
-		"sectioned list and reorder checks do not compile", "sectioned list, reorder, or hello downgrade regression", []string{"-O"}, fixturePath)
+		"sectioned list and reorder checks do not compile", "sectioned list, reorder, or hello downgrade regression", nil, fixturePath)
 }
 
 func TestSectionedListAndReorderUIKitContracts(t *testing.T) {
@@ -687,6 +697,7 @@ func TestSectionedListAndReorderUIKitContracts(t *testing.T) {
 	}, "%s lost sectioned list or reorder UIKit contract")
 }
 
+//gofastr:ci-uikit
 func TestUIKitReorderKeepsBackOnPushedList(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, reorderBackChecks)
@@ -716,6 +727,7 @@ func assertJSONKeys(t *testing.T, obj map[string]any, required ...string) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission(t *testing.T) {
 	t.Parallel()
 	tableWire := renderFixtureJSON(t, nativeui.Screen{
@@ -805,7 +817,7 @@ func TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission(t *testing.T) {
 	}
 	runFoundationChecks(t, "table-grid-richtext-checks", "", tableGridRichTextSwiftChecks,
 		"table/grid/rich-text Swift checks do not compile", "table/grid/rich-text Swift contract regression",
-		[]string{"-O"}, tablePath, gridPath, richPath)
+		nil, tablePath, gridPath, richPath)
 }
 
 func TestUIKitTableGridRichTextContracts(t *testing.T) {
@@ -834,11 +846,13 @@ func TestUIKitTableGridRichTextContracts(t *testing.T) {
 	}, "%s lost table/grid/rich-text UIKit contract")
 }
 
+//gofastr:ci-uikit
 func TestUIKitGridDisposalAndRefreshOwnership(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, gridDisposalRefreshChecks)
 }
 
+//gofastr:no-ci
 func TestPresentationWireAndSelectionState(t *testing.T) {
 	requireSwift(t)
 	directory := t.TempDir()

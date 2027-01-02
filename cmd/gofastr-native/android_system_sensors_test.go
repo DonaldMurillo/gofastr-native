@@ -323,6 +323,7 @@ func TestAndroidStatusBarLifecycleWiring(t *testing.T) {
 }
 
 func TestAndroidStatusBarMasksAndReset(t *testing.T) {
+	t.Parallel()
 	var imports, body strings.Builder
 	for _, line := range strings.Split(readAndroidSource(t, "StatusBar.java"), "\n") {
 		switch {
@@ -420,6 +421,7 @@ public class StatusBarActivityChecks extends Activity {
 }
 
 func TestAndroidWindowBrightnessWithFakeWindow(t *testing.T) {
+	t.Parallel()
 	_, impl, found := strings.Cut(readAndroidSource(t, "WindowBrightness.java"), "final class WindowBrightness")
 	if !found {
 		t.Fatal("missing WindowBrightness")
@@ -477,6 +479,7 @@ func TestAndroidWindowBrightnessWiring(t *testing.T) {
 }
 
 func TestAndroidWindowBrightnessAdmission(t *testing.T) {
+	t.Parallel()
 	activity, services := readAndroidSource(t, "GofastrActivity.java"), readAndroidSource(t, "Services.java")
 	assertAndroidSourceSections(t, activity, []androidSourceSectionCheck{
 		{"protected void onResume()", "public void onConfigurationChanged", []string{"if(frame.deferredResponse!=null)applyDeferred(frame);"}, nil},
@@ -1083,6 +1086,7 @@ func TestAndroidAppSettingsManifest(t *testing.T) {
 }
 
 func TestAndroidAppSettingsDiscoveryAndHandoff(t *testing.T) {
+	t.Parallel()
 	_, body, found := strings.Cut(readAndroidSource(t, "AppSettings.java"), "final class AppSettings")
 	if !found {
 		t.Fatal("missing AppSettings class")

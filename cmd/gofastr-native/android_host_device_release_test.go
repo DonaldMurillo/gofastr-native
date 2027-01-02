@@ -1045,6 +1045,7 @@ func TestAndroidSQLiteOverlayIsLocalAndRejectsSourceDrift(t *testing.T) {
 }
 
 func TestAndroidLegacySyscallsUseEquivalentAtArguments(t *testing.T) {
+	t.Parallel()
 	helper := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(androidLibcSyscall,
 		`runtime.GOOS == "android" && runtime.GOARCH == "amd64"`, `true`), "unix.Errno", "syscall.Errno"), "unix.Syscall6", "record")
 	prog := `package main

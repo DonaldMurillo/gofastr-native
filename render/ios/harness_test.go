@@ -14,10 +14,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -89,11 +91,35 @@ func uikitCatalystBaseSpec(t *testing.T) swiftcheck.BaseSpec {
 	}
 }
 
+var ciMarked = sync.OnceValue(func() map[string]bool {
+	marked := map[string]bool{}
+	files, _ := filepath.Glob("*_test.go")
+	for _, file := range files {
+		src, _ := os.ReadFile(file)
+		for _, m := range regexp.MustCompile(`(?m)^//gofastr:(?:ci-uikit|ci-uikit-optimized|no-ci)\r?\nfunc (Test\w+)\(`).FindAllSubmatch(src, -1) {
+			marked[string(m[1])] = true
+		}
+	}
+	return marked
+})
+
+// requireMac skips elsewhere. What comes after it runs in no Linux job, so
+// the test must say whether the macOS jobs run it.
+func requireMac(t *testing.T, reason string) {
+	t.Helper()
+	if runtime.GOOS == "darwin" {
+		return
+	}
+	name, _, _ := strings.Cut(t.Name(), "/")
+	if !ciMarked()[name] {
+		t.Errorf("no macOS job runs %s: put //gofastr:ci-uikit above it, or //gofastr:no-ci to leave it out", name)
+	}
+	t.Skip(reason)
+}
+
 func requireSwift(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("executable Swift Foundation checks require macOS")
-	}
+	requireMac(t, "executable Swift Foundation checks require macOS")
 	if _, err := exec.LookPath("xcrun"); err != nil {
 		t.Skip("the Swift toolchain is not installed")
 	}
@@ -239,9 +265,7 @@ func simulatorArchitecture() string {
 
 func uikitSimulatorArguments(t *testing.T, directory string, flags ...string) []string {
 	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("UIKit compilation requires Xcode on macOS")
-	}
+	requireMac(t, "UIKit compilation requires Xcode on macOS")
 	sdk, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
 	if err != nil {
 		t.Skipf("no iOS simulator SDK: %v", err)

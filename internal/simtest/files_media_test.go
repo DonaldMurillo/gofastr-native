@@ -27,7 +27,6 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/webview/mobileui"
 	"github.com/DonaldMurillo/gofastr-native/render/webview/webhost"
-	"github.com/DonaldMurillo/gofastr/framework/owner"
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
@@ -39,6 +38,7 @@ import (
 )
 
 func TestNotesFilesWebView(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []mobileui.Platform{mobileui.IOS, mobileui.Android} {
 		t.Run(string(platform), func(t *testing.T) { runNotesFiles(t, platform) })
 	}
@@ -52,7 +52,7 @@ func runNotesFiles(t *testing.T, platform mobileui.Platform) {
 	for filePath, content := range map[string]string{importPath: "# Imported idea\n\nA file became a note.", attachmentPath: "Private attachment"} {
 		mustErr(t, os.WriteFile(filePath, []byte(content), 0600))
 	}
-	ctx, traffic := mobileScreensBrowser(t, host, platform == mobileui.Android)
+	ctx, traffic := mobileScreensBrowser(t, host, platform == mobileui.Android, chromedp.NoSandbox)
 	mustErr(t, chromedp.Listen(ctx, func(event any) {
 		if entry, ok := event.(*log.EventEntryAdded); ok {
 			t.Logf("browser log: %s", entry.Entry.Text)
@@ -181,6 +181,7 @@ func waitForFileScreen(route string) chromedp.Action[chromedp.Void] {
 }
 
 func TestNotesPhotosWebView(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []mobileui.Platform{mobileui.IOS, mobileui.Android} {
 		t.Run(string(platform), func(t *testing.T) { runNotesPhotos(t, platform) })
 	}
@@ -198,7 +199,7 @@ func runNotesPhotos(t *testing.T, platform mobileui.Platform) {
 	mustErr(t, os.WriteFile(filepath.Join(shotsDir(t), "photo-source.png"), fixture.Bytes(), 0600))
 	invalidPath := filepath.Join(directory, "fake.jpg")
 	mustErr(t, os.WriteFile(invalidPath, []byte("not a photograph"), 0600))
-	ctx, traffic := mobileScreensBrowser(t, host, platform == mobileui.Android)
+	ctx, traffic := mobileScreensBrowser(t, host, platform == mobileui.Android, chromedp.NoSandbox)
 	downloaded := make(chan struct{}, 1)
 	mustErr(t, chromedp.ListenBrowser(ctx, func(event any) {
 		if progress, ok := event.(*browser.EventDownloadProgress); ok && progress.State == browser.DownloadProgressStateCompleted {
@@ -316,7 +317,7 @@ func captureStatus() any {
 }
 
 func TestCaptureWebViewRecords(t *testing.T) {
-	t.Cleanup(func() { owner.SetExtractor(nil) })
+	t.Parallel()
 	directory := t.TempDir()
 	host, err := capturewebview.Build(directory, origin, mobileui.Android)
 	mustErr(t, err)
@@ -410,7 +411,6 @@ func TestCaptureWebViewRecords(t *testing.T) {
 func scannerWebViewHost(t *testing.T, mode, label string, options ...webhost.Options) (*mobilehost.Host, <-chan nativeui.ServiceResult) {
 	t.Helper()
 	outcomes := make(chan nativeui.ServiceResult, 8)
-	t.Cleanup(func() { owner.SetExtractor(nil) })
 	app, err := nativeui.New("/", nativeui.Route{
 		Path: "/",
 		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
@@ -461,6 +461,7 @@ func scannerDialogClosed() chromedp.Action[chromedp.Void] {
 }
 
 func TestSelectedImageScannerWebView(t *testing.T) {
+	t.Parallel()
 	const payload = "selected-image-fixture"
 	const picker = "[data-gfw-scan-input]"
 	host, outcomes := scannerWebViewHost(t, scanner.ModeImage, "Scan selected image")
@@ -535,6 +536,7 @@ func TestSelectedImageScannerWebView(t *testing.T) {
 }
 
 func TestLiveScannerWebView(t *testing.T) {
+	t.Parallel()
 	const label = "Scan live"
 	const payload = "live-camera-fixture"
 	const start = "[data-gfw-scan-start]"

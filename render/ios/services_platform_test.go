@@ -59,6 +59,7 @@ func assertNativeOnlyDispatch(t *testing.T, capName, dispatchSnippet string) {
 	}
 }
 
+//gofastr:no-ci
 func TestPasskeysSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -79,7 +80,7 @@ func TestPasskeysSwiftContracts(t *testing.T) {
 		out("create-result.json"), out("signin-result.json"), out("signin-nohandle-result.json"),
 		out("create-crossplatform-result.json"), out("signin-crossplatform-result.json"), out("signin-omitted-attachment-result.json")
 	runFoundationChecks(t, "passkeys-checks", "", passkeysSwiftChecks, "passkeys Swift checks do not compile", "passkeys Swift contract regression",
-		[]string{"-O"}, createReqPath, signInReqPath, createOut, signInOut, signInNoHandleOut, createCrossOut, signInCrossOut, signInOmittedOut)
+		nil, createReqPath, signInReqPath, createOut, signInOut, signInNoHandleOut, createCrossOut, signInCrossOut, signInOmittedOut)
 
 	decodeResult := func(path string, req *passkeys.Request) map[string]any {
 		t.Helper()
@@ -141,6 +142,7 @@ func TestPasskeysSwiftContracts(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestPasskeysUIKitWiringAndSimulatorCompile(t *testing.T) {
 	requireTokenMap(t, map[string][]string{
 		"GofastrPasskeys.swift": {
@@ -175,6 +177,7 @@ func TestPasskeysUIKitWiringAndSimulatorCompile(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestServicesSwiftWireBoundsAndOneShotLifecycle(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -199,7 +202,7 @@ func TestServicesSwiftWireBoundsAndOneShotLifecycle(t *testing.T) {
 	resultPath := filepath.Join(dir, "swift-result.json")
 	runFoundationChecks(t, "service-checks", "", serviceChecks,
 		"service Foundation checks do not compile", "service DTO, local calendar, bounds, cancellation, or stale read regression",
-		[]string{"-O"}, fixturePath, resultPath)
+		nil, fixturePath, resultPath)
 	encoded := mustVal(os.ReadFile(resultPath))(t)
 	var result nativeui.ServiceResult
 	must(t, json.Unmarshal(encoded, &result))
@@ -287,6 +290,7 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestStoreReviewSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -294,7 +298,7 @@ func TestStoreReviewSwiftContracts(t *testing.T) {
 	resultPath := filepath.Join(dir, "result.json")
 	runFoundationChecks(t, "store-review-checks", "", storeReviewChecks,
 		"store review checks do not compile", "store review handoff, hello downgrade, or gating regression",
-		[]string{"-O"}, requestPath, resultPath)
+		nil, requestPath, resultPath)
 	encoded := mustVal(os.ReadFile(resultPath))(t)
 	var result nativeui.ServiceResult
 	if err := json.Unmarshal(encoded, &result); err != nil || result.Status != nativeui.EffectCompleted || result.StoreReview == nil || !result.StoreReview.HandedOff {
@@ -328,6 +332,7 @@ func TestStoreReviewUIKitWiringAndGuards(t *testing.T) {
 	forbidTokens(t, readSource(t, Sources, "GofastrStoreReview.swift"), "GofastrStoreReview.swift must not log", "NSLog(", "print(", "os_log(", "Logger(")
 }
 
+//gofastr:no-ci
 func TestReliabilitySwiftCheckpointOrderingAndRestoration(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -370,6 +375,7 @@ func TestUIKitAppEventWiring(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestWebLinksSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	app := mustVal(nativeui.New("/",
@@ -399,6 +405,7 @@ func TestWebLinksSwiftContracts(t *testing.T) {
 	runFoundationChecks(t, "web-link-checks", "", webLinkChecks, "web link checks do not compile", "web link handoff or route admission regression", nil, path)
 }
 
+//gofastr:no-ci
 func TestCalendarSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -432,6 +439,7 @@ func TestCalendarSourceContract(t *testing.T) {
 	}, "%s lost calendar contract")
 }
 
+//gofastr:no-ci
 func TestLocationSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -456,6 +464,7 @@ func TestLocationSwiftContract(t *testing.T) {
 	must(t, (location.Request{Operation: location.Current}).Accept(*result.Location))
 }
 
+//gofastr:no-ci
 func TestLocationUIKitTypechecks(t *testing.T) {
 	dir := t.TempDir()
 	requireXcrun(t, "location adapter and service runner must compile without Go bindings",
@@ -475,6 +484,7 @@ func TestLocationServiceNegotiationAndLifecycle(t *testing.T) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestSystemHandoffSwiftContracts(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -524,6 +534,7 @@ func TestSystemHandoffWiring(t *testing.T) {
 	}, "%s is missing system handoff wiring")
 }
 
+//gofastr:no-ci
 func TestBrowserUI(t *testing.T) {
 	device := os.Getenv("GOFASTR_BROWSER_UI_DEVICE")
 	if device == "" {
@@ -545,6 +556,7 @@ func TestBrowserUI(t *testing.T) {
 	must(t, err)
 }
 
+//gofastr:no-ci
 func TestSecureStorageSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -562,6 +574,7 @@ func TestSecureStorageSwiftContract(t *testing.T) {
 		swiftSources(t, dir, Sources, "GofastrSecureStorage.swift"), []string{fixturePath})
 }
 
+//gofastr:no-ci
 func TestBackgroundRefreshSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -574,19 +587,22 @@ func TestBackgroundRefreshSwiftContract(t *testing.T) {
 		append([]string{"-O"}, swiftSources(t, dir, Sources, "GofastrBackgroundRefresh.swift")...), []string{fixturePath})
 }
 
+//gofastr:no-ci
 func TestMapsUIKitOptimizedCompiles(t *testing.T) {
 	compileExtUIKitLib(t, "GofastrMapsChecks", "../../extension/maps/GofastrMaps.swift",
 		"import UIKit\nfunc installMapsCatalog() {\n precondition(GofastrMapComponent.name == \"gofastr.maps/v1\")\n MobileComponentExtensions.install([GofastrMapComponent.self])\n}\n",
 		"libMaps.dylib", "maps-enabled UIKit library must compile and link")
 }
 
+//gofastr:no-ci
 func TestMapsFoundationDecode(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
-	args := append(append([]string{"-O"}, swiftSources(t, dir, Sources, rendererSourceFiles...)...), copyExtSwift(t, dir, "../../extension/maps/GofastrMaps.swift"))
+	args := append(swiftSources(t, dir, Sources, rendererSourceFiles...), copyExtSwift(t, dir, "../../extension/maps/GofastrMaps.swift"))
 	compileRunChecks(t, dir, "maps-checks", "import Foundation\n"+draftDTOs(t)+mapsFoundationChecks, "maps wire executable must compile", "maps payload regression", args, nil)
 }
 
+//gofastr:no-ci
 func TestWidgetSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -617,6 +633,7 @@ func TestWidgetSwiftContract(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestWKWebViewServicesMounted(t *testing.T) {
 	device := os.Getenv("GOFASTR_UIKIT_DEVICE")
 	if device == "" {
@@ -2142,6 +2159,7 @@ func TestKeepAwakeWiring(t *testing.T) {
 	}, "%s is missing keep-awake wiring")
 }
 
+//gofastr:ci-uikit
 func TestKeepAwakeSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -2294,6 +2312,7 @@ func TestScreenOrientationWiring(t *testing.T) {
 	}, "%s is missing screen-orientation wiring")
 }
 
+//gofastr:ci-uikit
 func TestScreenOrientationSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -2464,6 +2483,7 @@ func TestStatusBarWiring(t *testing.T) {
 	}, "%s is missing status-bar wiring")
 }
 
+//gofastr:ci-uikit
 func TestStatusBarSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -2576,6 +2596,7 @@ func TestWindowBrightnessWiring(t *testing.T) {
 	}, "%s is missing window-brightness wiring")
 }
 
+//gofastr:ci-uikit
 func TestWindowBrightnessSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -2758,6 +2779,7 @@ func TestBackgroundJobsWiring(t *testing.T) {
 	}, "%s is missing background-jobs wiring")
 }
 
+//gofastr:ci-uikit
 func TestBackgroundJobsSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -3523,6 +3545,7 @@ func TestBluetoothLEWiring(t *testing.T) {
 	}, "%s is missing bluetooth-le wiring")
 }
 
+//gofastr:ci-uikit
 func TestBluetoothLESwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -3735,6 +3758,7 @@ enum BluetoothLEChecks {
 }
 `
 
+//gofastr:ci-uikit
 func TestBluetoothLEGattSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -4191,6 +4215,7 @@ func TestNFCWiring(t *testing.T) {
 	forbidTokens(t, readSource(t, Sources, "GofastrNFC.swift"), "GofastrNFC.swift must never lock tags", ".writeLock(")
 }
 
+//gofastr:ci-uikit
 func TestNFCSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -4518,6 +4543,7 @@ func TestMotionWiring(t *testing.T) {
 	}, "%s is missing motion/v1 wiring")
 }
 
+//gofastr:ci-uikit
 func TestMotionSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -4931,6 +4957,7 @@ func TestRepeatingNotificationsWiring(t *testing.T) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestRepeatingNotificationsSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -5296,6 +5323,7 @@ func TestMediaControlsWiring(t *testing.T) {
 	}, "%s is missing media-controls wiring")
 }
 
+//gofastr:ci-uikit
 func TestMediaControlsSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()

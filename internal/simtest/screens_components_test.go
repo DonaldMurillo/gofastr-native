@@ -22,7 +22,6 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/render/webview/mobileui"
 	"github.com/DonaldMurillo/gofastr/core/handler"
 	"github.com/DonaldMurillo/gofastr/framework/localapp"
-	"github.com/DonaldMurillo/gofastr/framework/owner"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/fetch"
@@ -33,6 +32,7 @@ import (
 )
 
 func TestSharedMobileScreensWebView(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []mobileui.Platform{mobileui.IOS, mobileui.Android} {
 		t.Run(string(platform), func(t *testing.T) { runSharedMobileScreens(t, platform) })
 	}
@@ -191,16 +191,22 @@ func setMobileField(selector, value string) chromedp.Action[chromedp.Void] {
 
 func mobileScreensBrowser(t *testing.T, host *mobilehost.Host, android bool, options ...chromedp.ExecAllocatorOption) (context.Context, *stats) {
 	t.Helper()
-	executable := phoneBrowser()
-	if executable == "" {
-		t.Skip("no Chromium found; set SIM_CHROME")
+	var ctx context.Context
+	var cancelBrowser context.CancelFunc
+	if len(options) == 0 {
+		ctx, cancelBrowser = chromedp.NewContext(sharedPhoneBrowser(t), chromedp.WithNewBrowserContext())
+	} else {
+		executable := phoneBrowser()
+		if executable == "" {
+			t.Skip("no Chromium found; set SIM_CHROME")
+		}
+		allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(executable), chromedp.NoSandbox, chromedp.Headless,
+			chromedp.ProxyServer("http://127.0.0.1:9"))
+		allocatorOptions = append(allocatorOptions, options...)
+		allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
+		t.Cleanup(cancelAllocator)
+		ctx, cancelBrowser = chromedp.NewContext(allocator)
 	}
-	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(executable), chromedp.NoSandbox, chromedp.Headless,
-		chromedp.ProxyServer("http://127.0.0.1:9"))
-	allocatorOptions = append(allocatorOptions, options...)
-	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
-	t.Cleanup(cancelAllocator)
-	ctx, cancelBrowser := chromedp.NewContext(allocator)
 	t.Cleanup(cancelBrowser)
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	t.Cleanup(cancel)
@@ -246,6 +252,7 @@ func mobileScreensBrowser(t *testing.T, host *mobilehost.Host, android bool, opt
 }
 
 func TestMobileComponentsWebView(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []mobileui.Platform{mobileui.IOS, mobileui.Android} {
 		t.Run(string(platform), func(t *testing.T) { runMobileComponents(t, platform) })
 	}
@@ -461,16 +468,16 @@ func waitForComponentPath(route string) chromedp.Action[chromedp.Void] {
 }
 
 func TestGalleryWebView(t *testing.T) {
+	t.Parallel()
 	if browsersim.Browser("") == "" {
 		t.Skip("no Chromium found; set SIM_CHROME")
 	}
 	for _, platform := range []mobileui.Platform{mobileui.IOS, mobileui.Android} {
-		t.Run(string(platform), func(t *testing.T) { runGallery(t, platform) })
+		t.Run(string(platform), func(t *testing.T) { t.Parallel(); runGallery(t, platform) })
 	}
 }
 
 func runGallery(t *testing.T, platform mobileui.Platform) {
-	t.Cleanup(func() { owner.SetExtractor(nil) })
 	recorder := devtrace.NewRecorder(devtrace.MaxSize)
 	host, renderer, err := galleryweb.Build(t.TempDir(), platform, nativeui.RuntimeOptions{Observer: recorder.Observe})
 	mustErr(t, err)
@@ -584,6 +591,7 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 }
 
 func TestNotesBehaviorShowcaseWebView(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []mobileui.Platform{mobileui.IOS, mobileui.Android} {
 		t.Run(string(platform), func(t *testing.T) { runNotesBehaviorShowcase(t, platform) })
 	}
@@ -701,7 +709,6 @@ func openGalleryPhone(t *testing.T) *galleryPhone {
 	if browsersim.Browser("") == "" {
 		t.Skip("no Chromium found; set SIM_CHROME")
 	}
-	t.Cleanup(func() { owner.SetExtractor(nil) })
 	recorder := devtrace.NewRecorder(devtrace.MaxSize)
 	host, _, err := galleryweb.Build(t.TempDir(), mobileui.IOS, nativeui.RuntimeOptions{Observer: recorder.Observe})
 	mustErr(t, err)
@@ -769,6 +776,7 @@ func (phone *galleryPhone) rect(selector string) pageBox {
 }
 
 func TestGalleryBoardWebView(t *testing.T) {
+	t.Parallel()
 	phone := openGalleryPhone(t)
 	ctx, session := phone.ctx, phone.session
 	shot := func(name string) { t.Helper(); phone.shot("board-" + name) }
@@ -939,6 +947,7 @@ func TestGalleryBoardWebView(t *testing.T) {
 }
 
 func TestGalleryReadingPlaceWebView(t *testing.T) {
+	t.Parallel()
 	phone := openGalleryPhone(t)
 	eval, poll, rect := phone.eval, phone.poll, phone.rect
 	row := func(number int) string { return fmt.Sprintf(`[data-gfw-row="entry-%d"]`, number) }

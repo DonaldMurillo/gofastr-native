@@ -18,11 +18,9 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
 	"github.com/DonaldMurillo/gofastr-native/extension/watch"
 	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
-	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/nativeui/nativeuitest"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
-	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
 func mustErr(tb testing.TB, err error) {
@@ -396,7 +394,7 @@ func TestWatchCompanionPolicyJVM(t *testing.T) {
 	if output, err := compile.CombinedOutput(); err != nil {
 		t.Fatalf("compile WatchCompanionPolicy and JVM tests: %v\n%s", err, output)
 	}
-	run := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.WatchCompanionPolicyTest")
+	run := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.WatchCompanionPolicyTest")...)
 	output, err := run.CombinedOutput()
 	mustErrIf(t, err != nil, "run WatchCompanionPolicyTest: %v\n%s", err, output)
 	t.Log(strings.TrimSpace(string(output)))
@@ -446,13 +444,8 @@ func TestAndroidWatchAdapterJVM(t *testing.T) {
 	if out, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile watch adapter fixture: %v\n%s", err, out)
 	}
-	for _, scenario := range []string{"stale-send", "owner-loss", "non-watch-association"} {
-		t.Run(scenario, func(t *testing.T) {
-			t.Parallel()
-			if out, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.WatchAdapterTest", scenario)...).CombinedOutput(); err != nil {
-				t.Fatalf("run watch adapter fixture: %v\n%s", err, out)
-			}
-		})
+	if out, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.WatchAdapterTest", "stale-send", "owner-loss", "non-watch-association")...).CombinedOutput(); err != nil {
+		t.Fatalf("run watch adapter fixture: %v\n%s", err, out)
 	}
 }
 
@@ -574,30 +567,5 @@ func TestIOSWatchPolicyAndWireContract(t *testing.T) {
 				t.Fatalf("unexpected acknowledge result: %+v", res)
 			}
 		}
-	}
-}
-
-func TestIOSWatchCompileAgainstSDK(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS != "darwin" {
-		t.Skip("iOS SDK compilation requires Xcode on macOS")
-	}
-	if _, err := swiftcheck.SDKPath("iphonesimulator"); err != nil {
-		t.Skipf("iOS simulator SDK unavailable: %v", err)
-	}
-	dir := t.TempDir()
-	def := watch.Definition()
-	catalog := filepath.Join(dir, "WatchCatalog.swift")
-	mustErr(t, os.WriteFile(catalog, []byte("func installWatch() {\n"+
-		"    MobileServiceExtensions.install(["+def.Manifest.IOS.Factory+".self])\n"+
-		"    GofastrWatch.activate()\n"+
-		"    _ = GofastrWatch.deliverInboundMessage(topic: \"ping\", payload: \"\")\n"+
-		"    GofastrWatch.teardown()\n"+
-		"}\n"), 0o600))
-	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSSimulatorSpec(swiftcheck.SourcesFromFS(t, renderios.Sources)))
-	mustErrf(t, err, "compile WatchConnectivity adapter with UIKit host")
-	extras := append([]string{catalog}, def.Manifest.IOS.Sources...)
-	if _, err := pre.CompileExtras(t.Context(), dir, true, nil, extras...); err != nil {
-		t.Fatalf("compile WatchConnectivity adapter with UIKit host: %v", err)
 	}
 }

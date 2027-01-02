@@ -41,33 +41,35 @@ public final class GofastrGeocodingAdapterTest {
     }
 
     public static void main(String[] args) throws Exception {
-        switch (args[0]) {
-            case "api33":
-                Build.VERSION.SDK_INT = 33;
-                testRequestParsingAndValidation();
-                testAvailabilityAndFinishingChecks();
-                testLifecyclePauseStopDestroyAndActivitySwitch();
-                testSettleDropsControllerAndLifecycle();
-                break;
-            case "legacyForwardPause":
-                testSettledLegacyLookup(forwardReq("Seattle"),
-                    (host, app) -> app.dispatchPaused(host.currentActivity), "cancelled");
-                break;
-            case "legacyReverseDestroy":
-                JSONObject reverse = new JSONObject().put("operation", "reverse")
-                    .put("latitude", 47.6).put("longitude", -122.3);
-                testSettledLegacyLookup(reverse,
-                    (host, app) -> app.dispatchDestroyed(host.currentActivity), "cancelled");
-                break;
-            case "legacyBoundedForwardTimeout":
-                JSONObject bounded = forwardReq("Seattle").put("bounds", new JSONObject()
-                    .put("south", 47.0).put("west", -123.0).put("north", 48.0).put("east", -122.0));
-                testSettledLegacyLookup(bounded, (host, app) -> host.delayed.get(0).run(), "failed");
-                break;
-            default:
-                throw new AssertionError("unknown test scenario: " + args[0]);
+        for (String scenario : args) {
+            switch (scenario) {
+                case "api33":
+                    Build.VERSION.SDK_INT = 33;
+                    testRequestParsingAndValidation();
+                    testAvailabilityAndFinishingChecks();
+                    testLifecyclePauseStopDestroyAndActivitySwitch();
+                    testSettleDropsControllerAndLifecycle();
+                    break;
+                case "legacyForwardPause":
+                    testSettledLegacyLookup(forwardReq("Seattle"),
+                        (host, app) -> app.dispatchPaused(host.currentActivity), "cancelled");
+                    break;
+                case "legacyReverseDestroy":
+                    JSONObject reverse = new JSONObject().put("operation", "reverse")
+                        .put("latitude", 47.6).put("longitude", -122.3);
+                    testSettledLegacyLookup(reverse,
+                        (host, app) -> app.dispatchDestroyed(host.currentActivity), "cancelled");
+                    break;
+                case "legacyBoundedForwardTimeout":
+                    JSONObject bounded = forwardReq("Seattle").put("bounds", new JSONObject()
+                        .put("south", 47.0).put("west", -123.0).put("north", 48.0).put("east", -122.0));
+                    testSettledLegacyLookup(bounded, (host, app) -> host.delayed.get(0).run(), "failed");
+                    break;
+                default:
+                    throw new AssertionError("unknown test scenario: " + scenario);
+            }
+            System.out.println(scenario + ": PASS");
         }
-        System.out.println(args[0] + ": PASS");
     }
 
     private static JSONObject forwardReq(String query) throws Exception {
