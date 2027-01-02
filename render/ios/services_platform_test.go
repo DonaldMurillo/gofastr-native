@@ -3609,6 +3609,13 @@ enum NFCChecks {
         precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .wellKnown, type: Data("U".utf8), identifier: Data(), payload: Data([0x99]))], maxRecords: 4, maxRecordBytes: 128)) == nil)
         precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .unchanged, type: Data(), identifier: Data(), payload: Data())], maxRecords: 4, maxRecordBytes: 128)) == nil)
         precondition((try? MobileNFCCodec.decodeReadMessage(prepared.records, maxRecords: 2, maxRecordBytes: 512)) == nil)
+        let joinedURI = [MobileNFCRecord(kind: "uri", uri: "https://example.com/\u{1F469}\u{200D}\u{1F4BB}")]
+        let decodedJoined = try MobileNFCCodec.decodeReadMessage(MobileNFCCodec.encodeWriteMessage(joinedURI).records, maxRecords: 1, maxRecordBytes: 128)
+        precondition(decodedJoined == joinedURI)
+        for control in ["\u{7}", "\u{85}"] {
+            precondition((try? MobileNFCCodec.encodeWriteMessage([MobileNFCRecord(kind: "uri", uri: "https://example.com/" + control)])) == nil)
+            precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .absoluteURI, type: Data(("https://example.com/" + control).utf8), identifier: Data(), payload: Data())], maxRecords: 1, maxRecordBytes: 128)) == nil)
+        }
 
         precondition(MobileNFCOpaqueTagID.derive(from: Data()) == nil)
         let id1 = MobileNFCOpaqueTagID.derive(from: Data([0x04, 0xA1, 0xB2, 0xC3]))!
