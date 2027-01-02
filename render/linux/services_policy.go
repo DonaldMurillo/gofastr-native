@@ -2,23 +2,38 @@ package linux
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
-const xdgOpenTimeout = 10 * time.Second
+const (
+	xdgOpenTimeout       = 10 * time.Second
+	shareLaunchTimeout   = 30 * time.Second
+	shareRetentionWindow = 15 * time.Minute
+	shareTempDirName     = "gofastr-native-gtk-share"
+)
 
 var (
 	errClipboardOwnerUnavailable = errors.New("The app window is unavailable for clipboard access.")
 	errClipboardNoText           = errors.New("The clipboard contains no text.")
+	errClipboardNoImage          = errors.New("The clipboard does not contain a PNG image.")
 	errClipboardReadFailed       = errors.New("Could not read text from the clipboard.")
+	errClipboardImageReadFailed  = errors.New("Could not read a PNG image from the clipboard.")
 )
 
 // clipboardReadInput holds the observed outcome of a GTK clipboard text read.
@@ -30,8 +45,25 @@ type clipboardReadInput struct {
 	err       error
 }
 
+// clipboardImageReadInput holds the observed outcome of a GTK clipboard PNG read.
+type clipboardImageReadInput struct {
+	data        []byte
+	tooLong     bool
+	cancelled   bool
+	unsupported bool
+	err         error
+}
+
 // uriLaunchInput holds the observed outcome of a GtkUriLauncher call.
 type uriLaunchInput struct {
+	ok          bool
+	cancelled   bool
+	unsupported bool
+	err         error
+}
+
+// fileShareInput holds the observed outcome of a GtkFileLauncher call.
+type fileShareInput struct {
 	ok          bool
 	cancelled   bool
 	unsupported bool
@@ -45,9 +77,13 @@ type linuxServiceBackend interface {
 	hasBoundedClipboardRead() bool
 	writeClipboard(owner uintptr, text string) bool
 	startClipboardRead(owner uintptr, done func(clipboardReadInput)) (cancel func(), err error)
+	writeClipboardImage(owner uintptr, pngBytes []byte) bool
+	startClipboardImageRead(owner uintptr, done func(clipboardImageReadInput)) (cancel func(), err error)
 	hasURILauncher() bool
 	startURILaunch(owner uintptr, uri string, done func(uriLaunchInput)) (cancel func(), err error)
 	runXDGOpen(ctx context.Context, target string) nativeui.ServiceResult
+	hasFileLauncher() bool
+	startFileShare(owner uintptr, path string, done func(fileShareInput)) (cancel func(), err error)
 	post(fn func())
 }
 
@@ -151,6 +187,123 @@ func clipboardReadOutcome(input clipboardReadInput) nativeui.ServiceResult {
 	return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: message, Clipboard: &result}
 }
 
+// clipboardImageReadOutcome validates a bounded PNG clipboard read observation
+// and maps it to the desktop clipboard ServiceResult contract.
+func clipboardImageReadOutcome(input clipboardImageReadInput) nativeui.ServiceResult {
+	if input.cancelled {
+		return nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: "Clipboard image read was cancelled."}
+	}
+	if input.tooLong {
+		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Clipboard image exceeds 1 MiB."}
+	}
+	if input.unsupported {
+		return nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: errClipboardNoImage.Error()}
+	}
+	if input.err != nil {
+		if errors.Is(input.err, errClipboardOwnerUnavailable) {
+			return nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: errClipboardOwnerUnavailable.Error()}
+		}
+		if errors.Is(input.err, errClipboardNoImage) {
+			return nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: errClipboardNoImage.Error()}
+		}
+		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: errClipboardImageReadFailed.Error()}
+	}
+	if len(input.data) == 0 {
+		return nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: errClipboardNoImage.Error()}
+	}
+	if len(input.data) > sharing.MaxBytes {
+		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Clipboard image exceeds 1 MiB."}
+	}
+	img := sharing.ClipboardImage{
+		MediaType: sharing.ClipboardPNGMediaType,
+		Data:      slices.Clone(input.data),
+	}
+	if err := img.Validate(); err != nil {
+		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The clipboard contains an invalid PNG image."}
+	}
+	return nativeui.ServiceResult{
+		Status:    nativeui.EffectCompleted,
+		Message:   "Read PNG image from the clipboard.",
+		Clipboard: &sharing.ClipboardResult{Image: &img},
+	}
+}
+
+func validShareLeafName(name string) bool {
+	if name == "" || len(name) > 200 || name == "." || name == ".." || strings.TrimSpace(name) != name {
+		return false
+	}
+	if strings.ContainsAny(name, `/\:`) || strings.ContainsFunc(name, unicode.IsControl) {
+		return false
+	}
+	return true
+}
+
+func pruneExpiredShareDirs(root string, now time.Time) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "share-") {
+			continue
+		}
+		full := filepath.Join(root, name)
+		info, err := os.Lstat(full)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if now.Sub(info.ModTime()) >= shareRetentionWindow {
+			_ = os.RemoveAll(full)
+		}
+	}
+}
+
+// stageShareFile validates doc and writes it into an operation-private 0700
+// directory with 0600 permissions so GtkFileLauncher can hand it to the desktop
+// app chooser without exposing other app data.
+func stageShareFile(tempRoot string, doc files.Document, now time.Time) (dir, filePath string, err error) {
+	if err := doc.Validate(); err != nil || !validShareLeafName(doc.Name) {
+		return "", "", errors.New("linux: invalid share document")
+	}
+	if tempRoot == "" {
+		tempRoot = os.TempDir()
+	}
+	root := filepath.Join(tempRoot, shareTempDirName)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", "", err
+	}
+	rootInfo, err := os.Lstat(root)
+	if err != nil || !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
+		return "", "", errors.New("linux: invalid share staging root")
+	}
+	pruneExpiredShareDirs(root, now)
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return "", "", err
+	}
+	dir = filepath.Join(root, "share-"+hex.EncodeToString(token[:]))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return "", "", err
+	}
+	filePath = filepath.Join(dir, doc.Name)
+	f, err := os.OpenFile(filePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", err
+	}
+	if _, err := f.Write(doc.Data); err != nil {
+		_ = f.Close()
+		_ = os.RemoveAll(dir)
+		return "", "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", err
+	}
+	return dir, filePath, nil
+}
+
 type pendingServiceOp struct {
 	id            uint64
 	owner         uintptr
@@ -159,10 +312,13 @@ type pendingServiceOp struct {
 	cancelOutcome nativeui.ServiceResult
 }
 
-// serviceManager coordinates clipboard and external URL services, enforcing
-// validation, owner checks, single settlement, and cancellation on close.
+// serviceManager coordinates clipboard, external URL, and single-file share
+// services, enforcing validation, owner checks, single settlement, and
+// cancellation on close.
 type serviceManager struct {
-	backend linuxServiceBackend
+	backend      linuxServiceBackend
+	shareTempDir string
+	now          func() time.Time
 
 	mu      sync.Mutex
 	nextID  uint64
@@ -175,20 +331,27 @@ type serviceManager struct {
 func newServiceManager(backend linuxServiceBackend) *serviceManager {
 	return &serviceManager{
 		backend: backend,
+		now:     time.Now,
 		pending: map[uint64]*pendingServiceOp{},
 	}
 }
 
 // desktopServices exposes the GTK renderer's supported desktop services:
-// clipboard/v1 (read, write) and open-url/v1 (open).
+// clipboard/v1 (read, write, read-image, write-image), open-url/v1 (open),
+// and sharing/v1 (files).
 func (m *serviceManager) desktopServices() nativeframe.DesktopServices {
 	services := nativeframe.DesktopServices{
-		WriteClipboard: m.writeClipboard,
-		OpenURLAsync:   m.openURL,
-		CancelPending:  func() { m.cancelOwner(m.backend.owner()) },
+		WriteClipboard:      m.writeClipboard,
+		WriteClipboardImage: m.writeClipboardImage,
+		OpenURLAsync:        m.openURL,
+		CancelPending:       func() { m.cancelOwner(m.backend.owner()) },
 	}
 	if m.backend.hasBoundedClipboardRead() {
 		services.ReadClipboardAsync = m.readClipboard
+		services.ReadClipboardImageAsync = m.readClipboardImage
+	}
+	if m.backend.hasFileLauncher() {
+		services.ShareFiles = m.shareFiles
 	}
 	return services
 }
@@ -263,30 +426,162 @@ func (m *serviceManager) writeClipboard(text string) bool {
 	return m.backend.writeClipboard(owner, text)
 }
 
-func (m *serviceManager) readClipboard(_ context.Context, answer func(nativeui.ServiceResult)) {
+func (m *serviceManager) startClipboardOp(
+	cancelMsg string,
+	answer func(nativeui.ServiceResult),
+	onErr func(error) nativeui.ServiceResult,
+	start func(owner uintptr, opID uint64) (func(), error),
+) {
 	if m.isClosed() {
-		answer(clipboardReadOutcome(clipboardReadInput{err: errClipboardOwnerUnavailable}))
+		answer(onErr(errClipboardOwnerUnavailable))
 		return
 	}
 	owner := m.backend.owner()
 	if owner == 0 {
-		answer(clipboardReadOutcome(clipboardReadInput{err: errClipboardOwnerUnavailable}))
+		answer(onErr(errClipboardOwnerUnavailable))
 		return
 	}
-	cancelOutcome := nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: "Clipboard read was cancelled."}
+	cancelOutcome := nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: cancelMsg}
 	op, ok := m.addPending(owner, answer, cancelOutcome)
 	if !ok {
-		answer(clipboardReadOutcome(clipboardReadInput{err: errClipboardOwnerUnavailable}))
+		answer(onErr(errClipboardOwnerUnavailable))
 		return
 	}
-	cancel, err := m.backend.startClipboardRead(owner, func(input clipboardReadInput) {
-		m.finish(op.id, clipboardReadOutcome(input))
-	})
+	cancel, err := start(owner, op.id)
 	if err != nil {
-		m.finish(op.id, clipboardReadOutcome(clipboardReadInput{err: err}))
+		m.finish(op.id, onErr(err))
 		return
 	}
 	m.setCancel(op.id, cancel)
+}
+
+func (m *serviceManager) readClipboard(_ context.Context, answer func(nativeui.ServiceResult)) {
+	m.startClipboardOp(
+		"Clipboard read was cancelled.",
+		answer,
+		func(err error) nativeui.ServiceResult { return clipboardReadOutcome(clipboardReadInput{err: err}) },
+		func(owner uintptr, opID uint64) (func(), error) {
+			return m.backend.startClipboardRead(owner, func(input clipboardReadInput) {
+				m.finish(opID, clipboardReadOutcome(input))
+			})
+		},
+	)
+}
+
+func (m *serviceManager) writeClipboardImage(img sharing.ClipboardImage) nativeui.ServiceResult {
+	if err := img.Validate(); err != nil {
+		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The PNG image is invalid for the clipboard."}
+	}
+	if m.isClosed() {
+		return nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: errClipboardOwnerUnavailable.Error()}
+	}
+	owner := m.backend.owner()
+	if owner == 0 {
+		return nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: errClipboardOwnerUnavailable.Error()}
+	}
+	if !m.backend.writeClipboardImage(owner, img.Data) {
+		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not write the PNG image to the clipboard."}
+	}
+	return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "Copied PNG image to the clipboard."}
+}
+
+func (m *serviceManager) readClipboardImage(_ context.Context, answer func(nativeui.ServiceResult)) {
+	m.startClipboardOp(
+		"Clipboard image read was cancelled.",
+		answer,
+		func(err error) nativeui.ServiceResult {
+			return clipboardImageReadOutcome(clipboardImageReadInput{err: err})
+		},
+		func(owner uintptr, opID uint64) (func(), error) {
+			return m.backend.startClipboardImageRead(owner, func(input clipboardImageReadInput) {
+				m.finish(opID, clipboardImageReadOutcome(input))
+			})
+		},
+	)
+}
+
+func (m *serviceManager) shareFiles(request sharing.Request, answer func(nativeui.EffectStatus)) {
+	if request.Validate() != nil || len(request.Files) == 0 {
+		answer(nativeui.EffectFailed)
+		return
+	}
+	// GtkFileLauncher and XDG Desktop Portal OpenURI.OpenFile hand off one file
+	// at a time; refuse multi-file batches honestly rather than dropping files.
+	if len(request.Files) > 1 {
+		answer(nativeui.EffectUnsupported)
+		return
+	}
+	if m.isClosed() || !m.backend.hasFileLauncher() {
+		answer(nativeui.EffectUnsupported)
+		return
+	}
+	owner := m.backend.owner()
+	if owner == 0 {
+		answer(nativeui.EffectUnsupported)
+		return
+	}
+	now := m.now
+	if now == nil {
+		now = time.Now
+	}
+	stagedDir, stagedPath, err := stageShareFile(m.shareTempDir, request.Files[0], now())
+	if err != nil {
+		answer(nativeui.EffectFailed)
+		return
+	}
+	cancelOutcome := nativeui.ServiceResult{Status: nativeui.EffectCancelled}
+	op, ok := m.addPending(owner, func(res nativeui.ServiceResult) {
+		answer(res.Status)
+	}, cancelOutcome)
+	if !ok {
+		_ = os.RemoveAll(stagedDir)
+		answer(nativeui.EffectUnsupported)
+		return
+	}
+	var settled bool
+	claim := func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if settled {
+			return false
+		}
+		settled = true
+		return true
+	}
+	cancel, err := m.backend.startFileShare(owner, stagedPath, func(input fileShareInput) {
+		if !claim() {
+			return
+		}
+		switch {
+		case input.ok:
+			m.finish(op.id, nativeui.ServiceResult{Status: nativeui.EffectCompleted})
+		case input.cancelled:
+			_ = os.RemoveAll(stagedDir)
+			m.finish(op.id, nativeui.ServiceResult{Status: nativeui.EffectCancelled})
+		case input.unsupported:
+			_ = os.RemoveAll(stagedDir)
+			m.finish(op.id, nativeui.ServiceResult{Status: nativeui.EffectUnsupported})
+		default:
+			_ = os.RemoveAll(stagedDir)
+			m.finish(op.id, nativeui.ServiceResult{Status: nativeui.EffectFailed})
+		}
+	})
+	if err != nil {
+		if claim() {
+			_ = os.RemoveAll(stagedDir)
+		}
+		m.finish(op.id, nativeui.ServiceResult{Status: nativeui.EffectFailed})
+		return
+	}
+	m.setCancel(op.id, func() {
+		if !claim() {
+			return
+		}
+		if cancel != nil {
+			cancel()
+		}
+		_ = os.RemoveAll(stagedDir)
+	})
 }
 
 func (m *serviceManager) openURL(_ context.Context, target string, answer func(nativeui.ServiceResult)) {

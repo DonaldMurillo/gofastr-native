@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
+	"image/png"
 	"io"
 	"os"
 	"os/exec"
@@ -97,7 +98,9 @@ func TestBuildFileFilterAndDialogSpec(t *testing.T) {
 		req  nativeui.FileRequest
 		want nativeui.EffectStatus
 	}{
-		{"multi-pick", nativeui.FileRequest{ID: "multi", MultiPick: &files.MultiPick{Title: "Open", MaxFiles: 2, MaxBytes: 16, MaxTotalBytes: 32}}, nativeui.EffectUnsupported},
+		{"multi-pick", nativeui.FileRequest{ID: "multi", MultiPick: &files.MultiPick{Title: "Open", MaxFiles: 2, MaxBytes: 16, MaxTotalBytes: 32}}, nativeui.EffectCompleted},
+		{"folder-pick", nativeui.FileRequest{ID: "folder", FolderPick: &files.FolderPick{Title: "Folder", MaxFiles: 2, MaxBytes: 16, MaxTotalBytes: 32}}, nativeui.EffectCompleted},
+		{"document-scan", nativeui.FileRequest{ID: "scan", DocumentScan: &files.DocumentScan{MaxPages: 2, MaxBytes: 16}}, nativeui.EffectUnsupported},
 		{"ambiguous", nativeui.FileRequest{ID: "both", StreamPick: &files.StreamPick{Title: "Open", MaxBytes: 16}, StreamExport: &files.StreamExport{Name: "a.txt", MediaType: "text/plain"}}, nativeui.EffectFailed},
 		{"traversal", nativeui.FileRequest{ID: "bad-name", StreamExport: &files.StreamExport{Name: "../escape.txt", MediaType: "text/plain"}}, nativeui.EffectFailed},
 	} {
@@ -134,14 +137,16 @@ func TestGTKCapabilityAdvertisementAndLegacyHelloDowngrade(t *testing.T) {
 		c.Start(t.TempDir())
 		return c, hellos
 	}
-	t.Run("with file chooser advertises files/v1 stream and drop", func(t *testing.T) {
+	t.Run("with file chooser advertises files/v1 stream drop multi-import and folder-import", func(t *testing.T) {
 		c, hellos := runHello(t, true, false)
 		if !c.Started() || len(hellos) == 0 {
 			t.Fatalf("controller did not start: started=%t hellos=%+v", c.Started(), hellos)
 		}
 		got := hellos[0]
 		mustErrIf(t, got.Renderer != RendererName || got.Capabilities[nativeui.CapabilityFiles] != nativeui.SupportAvailable ||
-			!slices.Equal(got.Operations[nativeui.CapabilityFiles], []string{nativeui.FileStreamOperation, nativeui.FileDropOperation}),
+			!slices.Equal(got.Operations[nativeui.CapabilityFiles], []string{
+				nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation,
+			}),
 			"unexpected hello: %+v", got)
 	})
 	t.Run("without file chooser omits files/v1 and stream", func(t *testing.T) {
@@ -679,13 +684,20 @@ func (s *blockingSource) Close() error { s.closed.Add(1); return nil }
 
 type fakeServiceBackend struct {
 	mu                                                                   sync.Mutex
-	activeOwner, lastWriteOwner, lastReadOwner, launchOwner              uintptr
-	clipboardText, launchURL, xdgURL                                     string
+	activeOwner, lastWriteOwner, lastReadOwner, launchOwner, shareOwner  uintptr
+	clipboardText, launchURL, xdgURL, sharePath                          string
 	clipboardWrites                                                      []string
+	clipboardImageWrites                                                 [][]byte
 	writeResult, hasLauncher, clipboardTouched, clipboardReadUnavailable bool
+	fileLauncherUnavailable                                              bool
 	readStarts, readCancelCount, launchStarts, launchCancelCnt, xdgCalls int
+	imageReadStarts, imageReadCancelCount                                int
+	shareStarts, shareCancelCount                                        int
 	readDone                                                             func(clipboardReadInput)
-	readStartErr, launchStartErr                                         error
+	imageReadDone                                                        func(clipboardImageReadInput)
+	shareDone                                                            func(fileShareInput)
+	readStartErr, imageReadStartErr, launchStartErr, shareStartErr       error
+	shareSyncOutcome                                                     *fileShareInput
 	launchDone                                                           func(uriLaunchInput)
 	xdgFn                                                                func(ctx context.Context, target string) nativeui.ServiceResult
 	postFn                                                               func(fn func())
@@ -705,6 +717,12 @@ func (b *fakeServiceBackend) hasURILauncher() bool {
 	return b.hasLauncher
 }
 
+func (b *fakeServiceBackend) hasFileLauncher() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.fileLauncherUnavailable
+}
+
 func (b *fakeServiceBackend) writeClipboard(owner uintptr, text string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -715,6 +733,14 @@ func (b *fakeServiceBackend) writeClipboard(owner uintptr, text string) bool {
 	}
 	b.clipboardText = text
 	return true
+}
+
+func (b *fakeServiceBackend) writeClipboardImage(owner uintptr, pngBytes []byte) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.clipboardTouched, b.lastWriteOwner = true, owner
+	b.clipboardImageWrites = append(b.clipboardImageWrites, append([]byte(nil), pngBytes...))
+	return b.writeResult
 }
 
 func (b *fakeServiceBackend) startClipboardRead(owner uintptr, done func(clipboardReadInput)) (func(), error) {
@@ -737,6 +763,26 @@ func (b *fakeServiceBackend) startClipboardRead(owner uintptr, done func(clipboa
 	}, nil
 }
 
+func (b *fakeServiceBackend) startClipboardImageRead(owner uintptr, done func(clipboardImageReadInput)) (func(), error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.imageReadStarts++
+	b.lastReadOwner = owner
+	if b.imageReadStartErr != nil {
+		return nil, b.imageReadStartErr
+	}
+	b.imageReadDone = done
+	cancelled := false
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if !cancelled {
+			cancelled = true
+			b.imageReadCancelCount++
+		}
+	}, nil
+}
+
 func (b *fakeServiceBackend) startURILaunch(owner uintptr, uri string, done func(uriLaunchInput)) (func(), error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -753,6 +799,33 @@ func (b *fakeServiceBackend) startURILaunch(owner uintptr, uri string, done func
 		if !cancelled {
 			cancelled = true
 			b.launchCancelCnt++
+		}
+	}, nil
+}
+
+func (b *fakeServiceBackend) startFileShare(owner uintptr, path string, done func(fileShareInput)) (func(), error) {
+	b.mu.Lock()
+	b.shareStarts++
+	b.shareOwner, b.sharePath = owner, path
+	err := b.shareStartErr
+	syncOut := b.shareSyncOutcome
+	if err == nil {
+		b.shareDone = done
+	}
+	b.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if syncOut != nil {
+		done(*syncOut)
+	}
+	cancelled := false
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if !cancelled {
+			cancelled = true
+			b.shareCancelCount++
 		}
 	}, nil
 }
@@ -832,8 +905,11 @@ func TestGTKControllerHandshakeAdvertisesClipboardAndOpenURL(t *testing.T) {
 		t.Fatalf("start failed: started=%v alerts=%v hello=%+v", c.Started(), surf.alerts, hello)
 	}
 	mustErrIf(t, hello.Capabilities[nativeui.CapabilityClipboard] != nativeui.SupportAvailable ||
-		!slices.Equal(hello.Operations[nativeui.CapabilityClipboard], []string{sharing.ClipboardRead, sharing.ClipboardWrite}) ||
-		hello.Capabilities[nativeui.CapabilityOpenURL] != nativeui.SupportAvailable || !slices.Equal(hello.Operations[nativeui.CapabilityOpenURL], []string{links.OpenOperation}),
+		!slices.Equal(hello.Operations[nativeui.CapabilityClipboard], []string{
+			sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage,
+		}) ||
+		hello.Capabilities[nativeui.CapabilityOpenURL] != nativeui.SupportAvailable || !slices.Equal(hello.Operations[nativeui.CapabilityOpenURL], []string{links.OpenOperation}) ||
+		hello.Capabilities[nativeui.CapabilitySharing] != nativeui.SupportAvailable || !slices.Equal(hello.Operations[nativeui.CapabilitySharing], []string{sharing.ShareFiles}),
 		"unexpected hello capabilities/ops: %+v", hello)
 	if _, err := nativeui.Negotiate(*hello); err != nil {
 		t.Fatalf("nativeui.Negotiate rejected GTK hello: %v", err)
@@ -1618,6 +1694,248 @@ func TestGTKMediaNegotiationAndDraft(t *testing.T) {
 	c.OpenMedia(0, main.Key, file.Key)
 	if c.Depth() != 1 || len(s.alerts) > 0 {
 		t.Fatalf("removed attachment remained active: %v", s.alerts)
+	}
+}
+
+func testGTKClipboardPNG(t *testing.T) *sharing.ClipboardImage {
+	t.Helper()
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.SetRGBA(0, 0, color.RGBA{R: 12, G: 34, B: 56, A: 255})
+	mustErr(t, png.Encode(&buf, img))
+	out := &sharing.ClipboardImage{MediaType: sharing.ClipboardPNGMediaType, Data: buf.Bytes()}
+	mustErr(t, out.Validate())
+	return out
+}
+
+func TestGTKMultiAndFolderImport(t *testing.T) {
+	full := rendererForCapabilities(true, true, true)
+	mustErrIf(t, !full.MultiFilePick || !full.FolderPick || !full.FileDrop || full.Capabilities[nativeui.CapabilityFiles] != nativeui.SupportAvailable, "full = %+v", full)
+	noMulti := rendererForCapabilities(true, false, true)
+	mustErrIf(t, noMulti.MultiFilePick || !noMulti.FolderPick, "noMulti = %+v", noMulti)
+	noFolder := rendererForCapabilities(true, true, false)
+	mustErrIf(t, !noFolder.MultiFilePick || noFolder.FolderPick, "noFolder = %+v", noFolder)
+	none := rendererForCapabilities(false, true, true)
+	mustErrIf(t, none.MultiFilePick || none.FolderPick || none.FileDrop || none.Capabilities[nativeui.CapabilityFiles] == nativeui.SupportAvailable, "none = %+v", none)
+
+	srcDir := t.TempDir()
+	f1 := filepath.Join(srcDir, "a.txt")
+	f2 := filepath.Join(srcDir, "b.txt")
+	subDir := filepath.Join(srcDir, "sub")
+	mustErr(t, os.Mkdir(subDir, 0o700))
+	f3 := filepath.Join(subDir, "c.txt")
+	mustErr(t, os.WriteFile(f1, []byte("one"), 0o600))
+	mustErr(t, os.WriteFile(f2, []byte("two"), 0o600))
+	mustErr(t, os.WriteFile(f3, []byte("three"), 0o600))
+
+	multiPick := &files.MultiPick{Title: "Choose files", Extensions: []string{".txt"}, MaxFiles: 2, MaxBytes: 16, MaxTotalBytes: 32}
+	var chosenPaths []string
+	var chosenStatus nativeui.EffectStatus
+	mgr := newFileManager(fileHost{
+		dir:         t.TempDir(),
+		activeOwner: func() (fileOwner, bool) { return fileOwner{id: 1}, true },
+		openDialog: func(_ fileOwner, spec fileDialogSpec, done func(string, nativeui.EffectStatus)) fileDialogHandle {
+			mustErrIf(t, spec.Kind != fileDialogSelectFolder, "folder dialog kind = %v", spec.Kind)
+			done(srcDir, chosenStatus)
+			return nil
+		},
+		openMultiDialog: func(_ fileOwner, spec fileDialogSpec, done func([]string, nativeui.EffectStatus)) fileDialogHandle {
+			mustErrIf(t, spec.Kind != fileDialogOpenMultiple, "multi dialog kind = %v", spec.Kind)
+			done(chosenPaths, chosenStatus)
+			return nil
+		},
+		run:  func(fn func()) { fn() },
+		post: func(fn func()) { fn() },
+	})
+
+	tr := filebridge.ClaimMultiImport("gtk-multi-ok", multiPick.MaxFiles, multiPick.MaxBytes, multiPick.MaxTotalBytes, multiPick.Accept)
+	defer filebridge.Release("gtk-multi-ok")
+	chosenPaths, chosenStatus = []string{f1, f2}, nativeui.EffectCompleted
+	var res nativeui.FileResult
+	mgr.StreamFile("gtk-multi-ok", nativeui.FileRequest{MultiPick: multiPick}, func(r nativeui.FileResult) { res = r })
+	mustErrIf(t, res.Status != nativeui.EffectCompleted, "multi import status = %q", res.Status)
+	handles := tr.BorrowMultiImport()
+	mustErrIf(t, len(handles) != 2 || handles[0].Info().Name != "a.txt" || handles[1].Info().Name != "b.txt", "handles = %+v", handles)
+
+	filebridge.ClaimMultiImport("gtk-multi-over", multiPick.MaxFiles, multiPick.MaxBytes, multiPick.MaxTotalBytes, multiPick.Accept)
+	chosenPaths, chosenStatus = []string{f1, f2, f3}, nativeui.EffectCompleted
+	mgr.StreamFile("gtk-multi-over", nativeui.FileRequest{MultiPick: multiPick}, func(r nativeui.FileResult) { res = r })
+	mustErrIf(t, res.Status != nativeui.EffectFailed || filebridge.Check("gtk-multi-over") == nil, "over-limit multi import = %+v", res)
+
+	filebridge.ClaimMultiImport("gtk-multi-empty", multiPick.MaxFiles, multiPick.MaxBytes, multiPick.MaxTotalBytes, multiPick.Accept)
+	chosenPaths, chosenStatus = nil, nativeui.EffectCompleted
+	mgr.StreamFile("gtk-multi-empty", nativeui.FileRequest{MultiPick: multiPick}, func(r nativeui.FileResult) { res = r })
+	mustErrIf(t, res.Status != nativeui.EffectFailed || filebridge.Check("gtk-multi-empty") == nil, "empty multi import = %+v", res)
+
+	folderPick := &files.FolderPick{Title: "Choose folder", Extensions: []string{".txt"}, MaxFiles: 4, MaxBytes: 16, MaxTotalBytes: 64, Recursive: true}
+	trFolder := filebridge.ClaimMultiImport("gtk-folder-ok", folderPick.MaxFiles, folderPick.MaxBytes, folderPick.MaxTotalBytes, folderPick.Accept)
+	defer filebridge.Release("gtk-folder-ok")
+	chosenStatus = nativeui.EffectCompleted
+	mgr.StreamFile("gtk-folder-ok", nativeui.FileRequest{FolderPick: folderPick}, func(r nativeui.FileResult) { res = r })
+	mustErrIf(t, res.Status != nativeui.EffectCompleted, "folder import status = %q", res.Status)
+	folderHandles := trFolder.BorrowMultiImport()
+	mustErrIf(t, len(folderHandles) != 3 || folderHandles[0].Info().Name != "a.txt" || folderHandles[2].Info().Name != "sub/c.txt",
+		"folder handles = %+v", folderHandles)
+
+	noMultiMgr := newFileManager(fileHost{
+		dir:         t.TempDir(),
+		activeOwner: func() (fileOwner, bool) { return fileOwner{id: 1}, true },
+	})
+	filebridge.ClaimMultiImport("gtk-multi-unsup", multiPick.MaxFiles, multiPick.MaxBytes, multiPick.MaxTotalBytes, multiPick.Accept)
+	noMultiMgr.StreamFile("gtk-multi-unsup", nativeui.FileRequest{MultiPick: multiPick}, func(r nativeui.FileResult) { res = r })
+	mustErrIf(t, res.Status != nativeui.EffectUnsupported || filebridge.Check("gtk-multi-unsup") == nil, "missing multi dialog = %+v", res)
+
+	_, _, bmStatus := buildFileDialogSpec(nativeui.FileRequest{ListBookmarks: &files.ListBookmarks{}}, true)
+	mustErrIf(t, bmStatus != nativeui.EffectUnsupported, "bookmark status = %q", bmStatus)
+}
+
+func TestGTKClipboardImageAndFileSharePolicy(t *testing.T) {
+	pngImg := testGTKClipboardPNG(t)
+	backend := newFakeServiceBackend()
+	mgr := newServiceManager(backend)
+	mgr.shareTempDir = t.TempDir()
+	now := time.Now()
+	mgr.now = func() time.Time { return now }
+
+	services := mgr.desktopServices()
+	mustErrIf(t, services.WriteClipboardImage == nil || services.ReadClipboardImageAsync == nil || services.ShareFiles == nil,
+		"missing GTK services: %+v", services)
+
+	if res := services.WriteClipboardImage(sharing.ClipboardImage{MediaType: "image/png", Data: []byte("bad")}); res.Status != nativeui.EffectFailed || backend.clipboardTouched {
+		t.Fatalf("invalid PNG write = %+v touched=%v", res, backend.clipboardTouched)
+	}
+	if res := services.WriteClipboardImage(*pngImg); res.Status != nativeui.EffectCompleted || len(backend.clipboardImageWrites) != 1 || !bytes.Equal(backend.clipboardImageWrites[0], pngImg.Data) {
+		t.Fatalf("valid PNG write = %+v", res)
+	}
+
+	var readRes nativeui.ServiceResult
+	services.ReadClipboardImageAsync(t.Context(), func(r nativeui.ServiceResult) { readRes = r })
+	backend.imageReadDone(clipboardImageReadInput{data: pngImg.Data})
+	mustErrIf(t, readRes.Status != nativeui.EffectCompleted || readRes.Clipboard == nil || readRes.Clipboard.Image == nil || !bytes.Equal(readRes.Clipboard.Image.Data, pngImg.Data),
+		"PNG read = %+v", readRes)
+
+	services.ReadClipboardImageAsync(t.Context(), func(r nativeui.ServiceResult) { readRes = r })
+	backend.imageReadDone(clipboardImageReadInput{unsupported: true})
+	mustErrIf(t, readRes.Status != nativeui.EffectUnsupported || readRes.Clipboard != nil, "non-PNG read = %+v", readRes)
+
+	services.ReadClipboardImageAsync(t.Context(), func(r nativeui.ServiceResult) { readRes = r })
+	backend.imageReadDone(clipboardImageReadInput{tooLong: true})
+	mustErrIf(t, readRes.Status != nativeui.EffectFailed || readRes.Clipboard != nil, "oversized PNG read = %+v", readRes)
+
+	services.ReadClipboardImageAsync(t.Context(), func(r nativeui.ServiceResult) { readRes = r })
+	mgr.cancelOwner(backend.activeOwner)
+	mustErrIf(t, readRes.Status != nativeui.EffectCancelled || backend.imageReadCancelCount != 1, "cancelled PNG read = %+v cancels=%d", readRes, backend.imageReadCancelCount)
+
+	doc1 := files.Document{Name: "note.txt", MediaType: "text/plain", Data: []byte("hello gtk")}
+	doc2 := files.Document{Name: "extra.txt", MediaType: "text/plain", Data: []byte("second")}
+	var shareStatus nativeui.EffectStatus
+	services.ShareFiles(sharing.Request{Title: "Two", Files: []files.Document{doc1, doc2}}, func(s nativeui.EffectStatus) { shareStatus = s })
+	mustErrIf(t, shareStatus != nativeui.EffectUnsupported || backend.shareStarts != 0, "multi-file share = %q starts=%d", shareStatus, backend.shareStarts)
+
+	services.ShareFiles(sharing.Request{Files: []files.Document{{Name: "../evil.txt", MediaType: "text/plain", Data: []byte("x")}}}, func(s nativeui.EffectStatus) { shareStatus = s })
+	mustErrIf(t, shareStatus != nativeui.EffectFailed || backend.shareStarts != 0, "invalid share = %q starts=%d", shareStatus, backend.shareStarts)
+
+	shareCount := 0
+	services.ShareFiles(sharing.Request{Title: "One", Files: []files.Document{doc1}}, func(s nativeui.EffectStatus) {
+		shareCount++
+		shareStatus = s
+	})
+	mustErrIf(t, backend.shareStarts != 1 || backend.sharePath == "", "share did not stage file")
+	stagedDir := filepath.Dir(backend.sharePath)
+	info, err := os.Stat(backend.sharePath)
+	mustErr(t, err)
+	mustErrIf(t, info.Mode().Perm() != 0o600, "staged file mode = %o", info.Mode().Perm())
+	dirInfo, err := os.Stat(stagedDir)
+	mustErr(t, err)
+	mustErrIf(t, dirInfo.Mode().Perm() != 0o700, "staged dir mode = %o", dirInfo.Mode().Perm())
+	backend.shareDone(fileShareInput{ok: true})
+	backend.shareDone(fileShareInput{cancelled: true})
+	mustErrIf(t, shareStatus != nativeui.EffectCompleted || shareCount != 1, "completed share = %q count=%d", shareStatus, shareCount)
+	_, err = os.Stat(backend.sharePath)
+	mustErrIf(t, err != nil, "completed share removed staged file prematurely: %v", err)
+
+	backend.shareSyncOutcome = &fileShareInput{ok: true}
+	services.ShareFiles(sharing.Request{Files: []files.Document{doc1}}, func(s nativeui.EffectStatus) { shareStatus = s })
+	backend.shareSyncOutcome = nil
+	mustErrIf(t, shareStatus != nativeui.EffectCompleted, "sync completed share = %q", shareStatus)
+	_, err = os.Stat(backend.sharePath)
+	mustErrIf(t, err != nil, "sync completed share removed staged file prematurely: %v", err)
+
+	services.ShareFiles(sharing.Request{Files: []files.Document{doc1}}, func(s nativeui.EffectStatus) { shareStatus = s })
+	cancelDir := filepath.Dir(backend.sharePath)
+	backend.shareDone(fileShareInput{cancelled: true})
+	mustErrIf(t, shareStatus != nativeui.EffectCancelled, "cancelled share = %q", shareStatus)
+	_, err = os.Stat(cancelDir)
+	mustErrIf(t, !os.IsNotExist(err), "cancelled share leaked staged dir %s", cancelDir)
+
+	services.ShareFiles(sharing.Request{Files: []files.Document{doc1}}, func(s nativeui.EffectStatus) { shareStatus = s })
+	ownerLostDir := filepath.Dir(backend.sharePath)
+	mgr.cancelOwner(backend.activeOwner)
+	mustErrIf(t, shareStatus != nativeui.EffectCancelled, "owner-lost share = %q", shareStatus)
+	_, err = os.Stat(ownerLostDir)
+	mustErrIf(t, !os.IsNotExist(err), "owner-lost share leaked staged dir %s", ownerLostDir)
+
+	oldTime := now.Add(-20 * time.Minute)
+	mustErr(t, os.Chtimes(stagedDir, oldTime, oldTime))
+	services.ShareFiles(sharing.Request{Files: []files.Document{doc1}}, func(s nativeui.EffectStatus) { shareStatus = s })
+	backend.shareDone(fileShareInput{ok: true})
+	_, err = os.Stat(stagedDir)
+	mustErrIf(t, !os.IsNotExist(err), "expired staged dir was not pruned: %s", stagedDir)
+
+	backend.fileLauncherUnavailable = true
+	mustErrIf(t, mgr.desktopServices().ShareFiles != nil, "ShareFiles advertised when GtkFileLauncher is unavailable")
+}
+
+func TestGTKTrayMenuPolicy(t *testing.T) {
+	mustErrIf(t, !validTrayName("Notes") || validTrayName("  ") || validTrayName("bad\x00name"), "validTrayName mismatch")
+	mustErrIf(t, sanitizeTrayID("com.example.notes", "Notes") != "com.example.notes" || sanitizeTrayID("", "My App!") != "My_App_", "sanitizeTrayID mismatch")
+
+	frame := nativeframe.Frame{
+		Panes: []nativeframe.PaneView{{
+			Key:     "editor#1",
+			Level:   1,
+			Primary: &nativeframe.ActionView{ID: "save", Label: "Save"},
+			More:    []nativeframe.ActionView{{ID: "export", Label: "Export"}},
+			NotificationAreaMenu: []nativeui.MenuEntry{
+				{ActionID: "save", Label: "Save_note"},
+				{ActionID: "missing", Label: "Ignored"},
+				{ActionID: "save", Label: "Duplicate"},
+				{ActionID: "export", Label: "Export"},
+			},
+		}},
+	}
+	ready := menuState{HasController: true}
+	var next int32 = trayItemFirstAction
+	snap, changed := projectTrayMenu(frame, ready, trayMenuSnapshot{Revision: 1}, &next)
+	mustErrIf(t, !changed || len(snap.Entries) != 2 || snap.Entries[0].Label != "Save__note" || snap.Entries[1].ActionID != "export" || !snap.Enabled,
+		"projected tray = %+v", snap)
+
+	level, actionID, ok := resolveTrayAction(snap, frame, snap.Entries[0].ID, ready)
+	mustErrIf(t, !ok || level != 1 || actionID != "save", "resolve valid tray action = (%d, %q, %v)", level, actionID, ok)
+
+	busy := menuState{HasController: true, Busy: true}
+	if _, _, ok := resolveTrayAction(snap, frame, snap.Entries[0].ID, busy); ok {
+		t.Fatal("tray dispatched while busy")
+	}
+	sheet := menuState{HasController: true, Sheet: true}
+	if _, _, ok := resolveTrayAction(snap, frame, snap.Entries[0].ID, sheet); ok {
+		t.Fatal("tray dispatched under modal sheet")
+	}
+	snapDisabled, changed := projectTrayMenu(frame, busy, snap, &next)
+	mustErrIf(t, !changed || snapDisabled.Enabled || snapDisabled.Entries[0].ID != snap.Entries[0].ID, "busy toggle changed IDs: %+v", snapDisabled)
+
+	oldID := snap.Entries[0].ID
+	frame2 := frame
+	frame2.Panes = []nativeframe.PaneView{{
+		Key:                  "editor#2",
+		Level:                1,
+		Primary:              &nativeframe.ActionView{ID: "save", Label: "Save"},
+		NotificationAreaMenu: []nativeui.MenuEntry{{ActionID: "save", Label: "Save note"}},
+	}}
+	snap2, changed := projectTrayMenu(frame2, ready, snapDisabled, &next)
+	mustErrIf(t, !changed || snap2.Entries[0].ID == oldID, "new screen reused stale tray ID %d", oldID)
+	if _, _, ok := resolveTrayAction(snap2, frame2, oldID, ready); ok {
+		t.Fatal("stale tray ID dispatched on newer screen")
 	}
 }
 

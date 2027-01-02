@@ -689,7 +689,11 @@ func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 }
 
 func TestInspectGTKClipboardAndOpenURLProfile(t *testing.T) {
-	if p := findInspectProfile(t, "gtk"); p.Caps["clipboard/v1"] != "available" || !slices.Equal(p.Operations["clipboard/v1"], []string{"read", "write"}) || p.Caps["open-url/v1"] != "available" || !slices.Equal(p.Operations["open-url/v1"], []string{"open"}) {
+	if p := findInspectProfile(t, "gtk"); p.Caps["clipboard/v1"] != "available" ||
+		!slices.Equal(p.Operations["clipboard/v1"], []string{"read", "write", "read-image", "write-image"}) ||
+		p.Caps["open-url/v1"] != "available" || !slices.Equal(p.Operations["open-url/v1"], []string{"open"}) ||
+		p.Caps["sharing/v1"] != "available" || !slices.Equal(p.Operations["sharing/v1"], []string{"files"}) ||
+		!slices.Equal(p.Operations["files/v1"], []string{"stream", "drop", "multi-import", "folder-import"}) {
 		t.Fatalf("gtk: %+v", p)
 	}
 }
@@ -941,31 +945,50 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		decls["windows-gpu"][consts[m[1]]] = strings.ToLower(m[2])
 	}
 	gtkSvc := block(read("render/linux/services_policy.go"), "func (m *serviceManager) desktopServices()", "\n}")
+	gtkDecl := read("render/linux/linux.go")
 	gtkOps := map[string][]string{string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation}}
-	if regexp.MustCompile(`\bFileDrop:\s*true\b`).MatchString(read("render/linux/linux.go")) {
+	if regexp.MustCompile(`\bFileDrop:\s*true\b`).MatchString(gtkDecl) {
 		gtkOps[string(nativeui.CapabilityFiles)] = append(gtkOps[string(nativeui.CapabilityFiles)], nativeui.FileDropOperation)
+	}
+	if regexp.MustCompile(`\bMultiFilePick:\s*true\b`).MatchString(gtkDecl) {
+		gtkOps[string(nativeui.CapabilityFiles)] = append(gtkOps[string(nativeui.CapabilityFiles)], nativeui.FileMultiImportOperation)
+	}
+	if regexp.MustCompile(`\bFolderPick:\s*true\b`).MatchString(gtkDecl) {
+		gtkOps[string(nativeui.CapabilityFiles)] = append(gtkOps[string(nativeui.CapabilityFiles)], nativeui.FileFolderImportOperation)
 	}
 	desktopServiceOps := map[string][2]string{
 		"ReadClipboard": {"clipboard/v1", "read"}, "ReadClipboardAsync": {"clipboard/v1", "read"}, "WriteClipboard": {"clipboard/v1", "write"}, "WriteClipboardAsync": {"clipboard/v1", "write"},
-		"ReadClipboardImage": {"clipboard/v1", "read-image"}, "WriteClipboardImage": {"clipboard/v1", "write-image"},
+		"ReadClipboardImage": {"clipboard/v1", "read-image"}, "ReadClipboardImageAsync": {"clipboard/v1", "read-image"}, "WriteClipboardImage": {"clipboard/v1", "write-image"},
 		"OpenURL": {"open-url/v1", "open"}, "OpenURLAsync": {"open-url/v1", "open"}, "ShareText": {"sharing/v1", "text"},
 		"ShareFiles": {"sharing/v1", "files"}, "PrintPDF": {"print/v1", "pdf"}, "NetworkStatus": {"network/v1", "status"},
 	}
-	recGTK := func(field string) {
-		if field == "CancelPending" {
-			return
-		}
-		mp, ok := desktopServiceOps[field]
-		if !ok {
-			t.Fatalf("unmapped GTK field %q", field)
-		}
-		gtkOps[mp[0]] = append(gtkOps[mp[0]], mp[1])
-	}
+	gtkHas := map[string]bool{}
 	for _, m := range regexp.MustCompile(`\bservices\.(\w+)\s*=`).FindAllStringSubmatch(gtkSvc, -1) {
-		recGTK(m[1])
+		gtkHas[m[1]] = true
 	}
 	for _, m := range regexp.MustCompile(`\b(\w+):`).FindAllStringSubmatch(block(gtkSvc, "nativeframe.DesktopServices{", "\n\t}"), -1) {
-		recGTK(m[1])
+		gtkHas[m[1]] = true
+	}
+	for field := range gtkHas {
+		if field == "CancelPending" {
+			continue
+		}
+		if _, ok := desktopServiceOps[field]; !ok {
+			t.Fatalf("unmapped GTK field %q", field)
+		}
+	}
+	// Match nativeframe.DesktopServices.advertise() canonical operation order.
+	for _, field := range []string{
+		"ReadClipboard", "ReadClipboardAsync", "WriteClipboard", "WriteClipboardAsync",
+		"ReadClipboardImage", "ReadClipboardImageAsync", "WriteClipboardImage",
+		"OpenURL", "OpenURLAsync", "ShareText", "ShareFiles", "PrintPDF", "NetworkStatus",
+	} {
+		if gtkHas[field] {
+			mp := desktopServiceOps[field]
+			if !slices.Contains(gtkOps[mp[0]], mp[1]) {
+				gtkOps[mp[0]] = append(gtkOps[mp[0]], mp[1])
+			}
+		}
 	}
 	macOps := map[string][]string{}
 	macSvc := block(read("render/desktop/services_policy.go"), "func (h macServiceHost) services()", "\n}")

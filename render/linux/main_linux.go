@@ -27,6 +27,9 @@ func Run(app App) error {
 	if err := app.Validate(); err != nil {
 		return fmt.Errorf("linux: %w", err)
 	}
+	if app.NotificationAreaIcon && !validTrayName(app.Name) {
+		return errors.New("linux: NotificationAreaIcon requires a non-empty App.Name")
+	}
 	if len(windows) != 0 {
 		return errors.New("linux: a window is already running in this process")
 	}
@@ -90,6 +93,7 @@ func newAppWindow(group *application, id, gapp uintptr, app App, dir, route stri
 		dialogs:        map[uintptr]func(int){},
 		clipboardReads: map[uintptr]*gtkClipboardReadOp{},
 		uriLaunches:    map[uintptr]*gtkURILaunchOp{},
+		fileShares:     map[uintptr]*gtkFileShareOp{},
 		fileDialogs:    map[uintptr]*gtkFileDialogPending{},
 		nativeDialogs:  map[uintptr]*gtkNativeDialogPending{},
 	}
@@ -104,7 +108,10 @@ func newAppWindow(group *application, id, gapp uintptr, app App, dir, route stri
 			nativeframe.WindowSurface
 		}{newFileSurface(w, w.files), w, w}
 	}
-	w.controller = nativeframe.NewController(rendererFor(filesAvailable), group.controllerApp(app), surf, w.runner)
+	w.controller = nativeframe.NewController(
+		rendererForCapabilities(filesAvailable, gtkMultiFileDialogsAvailable(), gtkFolderDialogsAvailable()),
+		group.controllerApp(app), surf, w.runner,
+	)
 	windows[id] = w
 	return w
 }
@@ -159,6 +166,7 @@ func (w *window) destroy() {
 		return
 	}
 	w.closing = true
+	w.stopTray()
 	w.finishURIRead("")
 	if w.services != nil {
 		w.services.shutdown()
