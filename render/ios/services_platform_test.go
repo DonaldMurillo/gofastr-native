@@ -2754,6 +2754,7 @@ func TestBluetoothLEWiring(t *testing.T) {
 			"scanForPeripherals(",
 			"withServices: services",
 			"stopScan()",
+			"forMode: .common",
 			"cancelPeripheralConnection(",
 		},
 		"GofastrBluetoothLEGatt.swift": {
@@ -3319,6 +3320,12 @@ enum BluetoothLEGattChecks {
         precondition(outcome?.status == "completed" && ctrl.activeSessionCount == 0)
 
         let connectsBefore = central.connectedIDs.count
+        outcome = nil
+        ctrl.perform(MobileBluetoothLERequest(operation: "connect", serviceUUIDs: [heartRate], deviceID: devT, timeoutMillis: 1500), owner: "ownerC", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(outcome == nil && central.connectedIDs.count == connectsBefore)
+        timers.last?.fire()
+        precondition(outcome?.status == "failed" && central.connectedIDs.count == connectsBefore)
+
         outcome = nil
         ctrl.perform(MobileBluetoothLERequest(operation: "connect", serviceUUIDs: [heartRate], deviceID: devT, timeoutMillis: 1500), owner: "ownerC", canApply: true, isForeground: { true }) { outcome = $0 }
         precondition(outcome == nil && central.connectedIDs.count == connectsBefore)

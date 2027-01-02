@@ -361,9 +361,11 @@ final class MobileBluetoothRunLoopTimer: MobileBluetoothTimer {
     private var timer: Timer?
 
     init(interval: TimeInterval, fire: @escaping () -> Void) {
-        self.timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { _ in
+        let timer = Timer(timeInterval: interval, repeats: false) { _ in
             fire()
         }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     func invalidate() {

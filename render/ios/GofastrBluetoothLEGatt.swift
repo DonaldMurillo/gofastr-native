@@ -389,10 +389,7 @@ final class MobileBluetoothLEGattCoordinator {
         let timeoutMillis = effectiveTimeoutMillis(task.request.timeoutMillis)
         task.timer = scheduleTimer(TimeInterval(timeoutMillis) / 1000.0) { [weak self, weak task] in
             guard let self, let task, self.activeTask === task, !task.settled else { return }
-            if task.waitingForDisconnect {
-                task.waitingForDisconnect = false
-                self.disconnectingPeripheralIDs.remove(session.peripheralID)
-            }
+            task.waitingForDisconnect = false
             self.closeSession(session)
             self.finish(task, outcome: MobileServiceResult(status: "failed", message: "The Bluetooth connection timed out."))
         }
