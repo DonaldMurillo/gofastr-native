@@ -19,6 +19,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private let orientationController: MobileScreenOrientationController?
     private let statusBarController: MobileStatusBarController?
     private let brightnessController: MobileWindowBrightnessController?
+    private let bluetoothLEController: MobileBluetoothLEController?
     private let audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)?
     private let queue: DispatchQueue
     private let notifications: MobileNotificationCoordinator
@@ -41,6 +42,8 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private var secureStorageActive = false
     private let location = GofastrLocation(isForeground: { UIApplication.shared.applicationState != .background })
     private var locationActive = false
+    private var activeBluetoothLEToken: UUID?
+    private var activeBluetoothLEController: MobileBluetoothLEController?
     private var durableServiceActive = false
     private var extensionActive: MobileServiceExtensionFactory.Type?
     private var authentication: MobileAuthentication?
@@ -65,6 +68,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
          orientationController: MobileScreenOrientationController? = nil,
          statusBarController: MobileStatusBarController? = nil,
          brightnessController: MobileWindowBrightnessController? = nil,
+         bluetoothLEController: MobileBluetoothLEController? = nil,
          composerImagePasteToken: Int? = nil,
          audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)? = nil,
          queue: DispatchQueue? = nil,
@@ -81,6 +85,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         self.orientationController = orientationController
         self.statusBarController = statusBarController
         self.brightnessController = brightnessController
+        self.bluetoothLEController = bluetoothLEController
         self.audioRoutePickerPresenterFactory = audioRoutePickerPresenterFactory
         self.queue = queue ?? DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
         self.notifications = notificationCoordinator
@@ -112,6 +117,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             "screen-orientation/v1": screenOrientationOperations.isEmpty ? "unavailable" : "available",
             "status-bar/v1": statusBarOperations.isEmpty ? "unavailable" : "available",
             "window-brightness/v1": windowBrightnessOperations.isEmpty ? "unavailable" : "available",
+            "bluetooth-le/v1": bluetoothLEOperations.isEmpty ? "unavailable" : "available",
             "system-handoff/v1": handoffOperations.isEmpty ? "unavailable" : "available",
             "ar/v1": "available",
             "audio/v1": "available",
@@ -136,6 +142,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
 
     static var windowBrightnessOperations: [String] {
         MobileWindowBrightnessEnvironment.advertisedOperations
+    }
+
+    static var bluetoothLEOperations: [String] {
+        MobileBluetoothLEEnvironment.advertisedOperations
     }
 
     static var handoffOperations: [String] {
@@ -188,7 +198,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         queue.async {
             let decoded = Result { () throws -> MobileServiceRequest in
                 let request = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(requestJSON.utf8))
-                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil {
+                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil || request.bluetoothLE != nil {
                     throw MobileServiceFailure.unsupported
                 }
                 if request.passkey != nil, !allowPasskeys {
@@ -227,6 +237,11 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if calendarActive { calendar.cancel(); return }
         if secureStorageActive { secureStorage.cancel(); return }
         if locationActive { location.cancel(); return }
+        if let bleToken = activeBluetoothLEToken, let bleController = activeBluetoothLEController {
+            activeBluetoothLEToken = nil
+            activeBluetoothLEController = nil
+            if bleController.cancel(token: bleToken) { return }
+        }
         if let authentication { authentication.cancel(); return }
         if let passkeysController { passkeysController.cancel(); return }
         if let audioRouteCoordinator { audioRouteCoordinator.cancel(); return }
@@ -247,8 +262,16 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
     }
 
+    func suspendBluetoothLE(preservePermissionPrompt: Bool) {
+        if let bleController = activeBluetoothLEController, activeBluetoothLEToken != nil {
+            bleController.suspend(preservePermissionPrompt: preservePermissionPrompt)
+        } else if !preservePermissionPrompt {
+            cancel()
+        }
+    }
+
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.handoff != nil || request.print != nil || request.storeReview != nil || request.passkey != nil || request.audioRoute != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil {
+        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.handoff != nil || request.print != nil || request.storeReview != nil || request.passkey != nil || request.audioRoute != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil || request.bluetoothLE != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
@@ -338,6 +361,42 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 writeBrightness: { MobileWindowBrightnessEnvironment.writeBrightness($0, for: window) }
             )
             finish(token, result)
+            return
+        }
+        if let bluetoothLE = request.bluetoothLE {
+            guard let presenter,
+                  let controller = bluetoothLEController ?? (presenter as? NativeScreenController)?.bluetoothLEController else {
+                finish(token, MobileBluetoothLEController.cancelled())
+                return
+            }
+            let owner: AnyHashable = (presenter as? NativeScreenController).map { AnyHashable($0.keepAwakeOwner) } ?? AnyHashable(ObjectIdentifier(presenter))
+            let canApply = canPresent && presenter.viewIfLoaded?.window != nil && presenter.presentedViewController == nil
+            let foregroundCheck: () -> Bool = { [weak presenter] in
+                guard let presenter, presenter.viewIfLoaded?.window != nil,
+                      presenter.presentedViewController == nil,
+                      UIApplication.shared.applicationState == .active else { return false }
+                if let scene = presenter.viewIfLoaded?.window?.windowScene,
+                   scene.activationState != .foregroundActive { return false }
+                if let screen = presenter as? NativeScreenController {
+                    return screen.isBluetoothLEForegroundOwner
+                }
+                return true
+            }
+            activeBluetoothLEController = controller
+            activeBluetoothLEToken = controller.perform(
+                bluetoothLE,
+                owner: owner,
+                canApply: canApply,
+                isForeground: foregroundCheck
+            ) { [weak self] result in
+                guard let self, self.settlement.active == token else { return }
+                self.activeBluetoothLEToken = nil
+                self.activeBluetoothLEController = nil
+                self.finish(token, result)
+            }
+            if activeBluetoothLEToken == nil {
+                activeBluetoothLEController = nil
+            }
             return
         }
         if let speech = request.speech, speech.isStatus {

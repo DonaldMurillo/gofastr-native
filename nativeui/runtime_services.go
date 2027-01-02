@@ -209,7 +209,7 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 		return fail("unsupported", "Named background jobs require the native Android renderer.")
 	}
 	if ble := def.BluetoothLE; ble != nil {
-		if r != "android" || unavail(CapabilityBluetoothLE, ble.Operation) {
+		if !rendererIn(r, "android", "uikit") || unavail(CapabilityBluetoothLE, ble.Operation) {
 			return fail("unsupported", "This Bluetooth LE operation is unavailable in this window.")
 		}
 		if record.resolves != "" {

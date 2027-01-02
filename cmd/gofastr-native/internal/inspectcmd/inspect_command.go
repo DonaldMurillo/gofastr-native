@@ -112,7 +112,7 @@ func InspectProfiles() []InspectProfile {
 
 	uikit := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
 		"photos", "browser", "open-url", "app-settings", "keep-awake", "screen-orientation", "status-bar", "window-brightness", "contacts", "notifications", "notification-actions", "quick-actions", "spotlight", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review"}, controls, viewCaps)...)
-	setSupport(uikit, "unavailable", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "system-handoff", "widgets", "widget-actions")
+	setSupport(uikit, "unavailable", "background-refresh", "bluetooth-le", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "system-handoff", "widgets", "widget-actions")
 
 	android := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live",
 		"notifications", "repeating-notifications", "notification-actions", "quick-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings", "screen-orientation"}, controls, viewCaps)...)

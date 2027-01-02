@@ -597,6 +597,7 @@ final class MobileHost {
     let orientation = MobileScreenOrientationController()
     let statusBar = MobileStatusBarController()
     let brightness = MobileWindowBrightnessController()
+    let bluetoothLE = MobileBluetoothLEController()
     var navigationChanged: (() -> Void)?
 
     func releaseAllScreenOverrides(in window: UIWindow?) {
@@ -895,6 +896,9 @@ final class MobileHost {
         }
         if capabilities["window-brightness/v1"] == "available" {
             operations["window-brightness/v1"] = ["set", "reset"].filter { GofastrServiceRunner.windowBrightnessOperations.contains($0) }
+        }
+        if capabilities["bluetooth-le/v1"] == "available" {
+            operations["bluetooth-le/v1"] = ["scan"].filter { GofastrServiceRunner.bluetoothLEOperations.contains($0) }
         }
         if capabilities["system-handoff/v1"] == "available" { operations["system-handoff/v1"] = GofastrServiceRunner.handoffOperations }
         if viewport == nil { viewport = MobileViewport.current(in: nil) }
@@ -1299,7 +1303,10 @@ public final class GofastrNativeRenderer {
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.resume() })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            if let self { self.host.releaseAllBrightness(in: self.window) }
+            if let self {
+                self.host.releaseAllBrightness(in: self.window)
+                self.host.bluetoothLE.dispose()
+            }
             self?.checkpoint()
         })
         #if !targetEnvironment(macCatalyst)
@@ -1321,10 +1328,14 @@ public final class GofastrNativeRenderer {
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)
+            self.host.foreground.suspendBluetoothLE(preservePermissionPrompt: false)
+            self.host.bluetoothLE.suspend(preservePermissionPrompt: false)
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)
+            self.host.foreground.suspendBluetoothLE(preservePermissionPrompt: false)
+            self.host.bluetoothLE.suspend(preservePermissionPrompt: false)
         })
         return window
     }
@@ -1504,6 +1515,8 @@ public final class GofastrNativeRenderer {
         host.releaseAllStatusBar(in: window)
         host.releaseAllBrightness(in: window)
         host.foreground.suspendAR(preservePermissionPrompt: preservePermissionPrompts)
+        host.foreground.suspendBluetoothLE(preservePermissionPrompt: preservePermissionPrompts)
+        host.bluetoothLE.suspend(preservePermissionPrompt: preservePermissionPrompts)
         retainedScreens.forEach { $0.remaskSecureFields() }
         if !preservePermissionPrompts { host.foreground.suspendPrint() }
         if !preservePermissionPrompts { host.foreground.backgroundClipboard() }
@@ -1521,6 +1534,7 @@ public final class GofastrNativeRenderer {
         privacyCover = nil
         host.privacyShielded = false
         host.active = true
+        host.bluetoothLE.resume()
         retainedScreens.forEach { $0.resumeVisibleReads() }
         if !starting { deliverPendingStartupRoute() }
         MobileNotificationRouter.shared.flush()
@@ -1660,6 +1674,7 @@ public final class GofastrNativeRenderer {
         host.releaseAllOrientation(in: window)
         host.releaseAllStatusBar(in: window)
         host.releaseAllBrightness(in: window)
+        host.bluetoothLE.dispose()
         retainedScreens.forEach { $0.suspendReads() }
         if let tabs = restoringTabs {
             restoringTabs = nil
@@ -1683,9 +1698,11 @@ public final class GofastrNativeRenderer {
         let window = self.window
         if Thread.isMainThread {
             host.releaseAllBrightness(in: window)
+            host.bluetoothLE.dispose()
         } else {
             DispatchQueue.main.async {
                 host.releaseAllBrightness(in: window)
+                host.bluetoothLE.dispose()
             }
         }
         let task = backgroundTask
@@ -1959,6 +1976,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     var orientationController: MobileScreenOrientationController { host.orientation }
     var statusBarController: MobileStatusBarController { host.statusBar }
     var brightnessController: MobileWindowBrightnessController { host.brightness }
+    var bluetoothLEController: MobileBluetoothLEController { host.bluetoothLE }
+
+    var isBluetoothLEForegroundOwner: Bool {
+        host.active && !host.privacyShielded && liveVisible && !ownerClosed && !privacyRevoked
+            && (navigationController == nil || navigationController?.topViewController === self)
+    }
 
     private var isSceneForegroundActive: Bool {
         guard let scene = viewIfLoaded?.window?.windowScene else { return true }
@@ -1985,12 +2008,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             host.releaseOrientation(owner: owner, in: nil)
             host.releaseStatusBar(owner: owner, from: nil, in: nil)
             host.releaseBrightness(owner: owner, in: nil)
+            host.bluetoothLE.ownerLost(owner)
         } else {
             DispatchQueue.main.async {
                 host.keepAwake.release(owner: owner)
                 host.releaseOrientation(owner: owner, in: nil)
                 host.releaseStatusBar(owner: owner, from: nil, in: nil)
                 host.releaseBrightness(owner: owner, in: nil)
+                host.bluetoothLE.ownerLost(owner)
             }
         }
         announcementToastHideWork?.cancel()
@@ -2261,6 +2286,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             host.foreground.cancelPrint(for: self)
             host.foreground.cancelPasskeys(for: self)
             host.foreground.cancelAudioRoute(for: self)
+            host.foreground.cancelBluetoothLE(for: self)
+            host.bluetoothLE.ownerLost(keepAwakeOwner)
+        } else if let coordinator = transitionCoordinator, coordinator.isInteractive {
+            coordinator.animate(alongsideTransition: nil) { [weak self] context in
+                guard let self, !context.isCancelled else { return }
+                self.host.foreground.cancelBluetoothLE(for: self)
+                self.host.bluetoothLE.ownerLost(self.keepAwakeOwner)
+            }
+        } else {
+            host.foreground.cancelBluetoothLE(for: self)
+            host.bluetoothLE.ownerLost(keepAwakeOwner)
         }
         pendingSearch?.cancel()
         pendingCheckpoint?.cancel()
@@ -3966,6 +4002,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.foreground.cancelPrint(for: self)
         host.foreground.cancelPasskeys(for: self)
         host.foreground.cancelAudioRoute(for: self)
+        host.foreground.cancelBluetoothLE(for: self)
+        host.bluetoothLE.ownerLost(keepAwakeOwner)
         componentViews?.dispose()
         let cancelledClipboard = host.foreground.cancelClipboardImage(from: self)
         guard !hasUncertainEditor, !busy || cancelledClipboard else { return }
@@ -3986,6 +4024,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         guard protectionReturnRoute != nil, !privacyRevoked else { return }
         privacyRevoked = true
         releaseScreenOverrides()
+        host.bluetoothLE.ownerLost(keepAwakeOwner)
         discardQueuedViewActions()
         clearSecureFields()
         host.foreground.cancel(ownedBy: self)

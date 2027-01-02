@@ -111,6 +111,40 @@ affects the entire display rather than an isolated window:
 Physical-device backlight verification (including Control Center interaction and
 auto-brightness) remains pending real hardware (`VerifyRealDevice`).
 
+## Bluetooth LE
+
+Check `contract.OperationSupport(nativeui.CapabilityBluetoothLE, bluetoothle.Scan)`
+for `nativeui.SupportAvailable`. Build native iOS apps with
+`--bluetooth-le --bluetooth-usage "Describe why your app scans for accessories."`
+to emit `NSBluetoothAlwaysUsageDescription` in `Info.plist`. Without a nonempty
+`NSBluetoothAlwaysUsageDescription`, UIKit advertises `bluetooth-le/v1` as
+`unavailable`, refuses Bluetooth LE requests as `unsupported`, and never
+instantiates `CBCentralManager`. The iOS WebView bridge never advertises or
+executes `bluetooth-le/v1`.
+
+Capability discovery inspects `Info.plist` only and does not trigger a Bluetooth
+permission prompt. On an explicit, non-committing foreground screen action:
+
+- `denied` / `restricted` authorization or CoreBluetooth `.unauthorized` settles
+  as `denied`; `.unsupported` (including iOS Simulator without BLE hardware)
+  settles as `unsupported`; `.poweredOff` or radio reset settles as `failed`.
+- `CBCentralManager` initializes with `CBCentralManagerOptionShowPowerAlertKey: false`
+  so powered-off radios return a structured `failed` outcome. A first-use system
+  permission alert is preserved across transient scene inactivity and starts
+  scanning once the app returns to the active foreground.
+- Scans filter by the requested 1 to 8 full lowercase 128-bit `serviceUUIDs`
+  (expanding CoreBluetooth's 16-bit and 32-bit `CBUUID` strings to full 128-bit
+  lowercase form), bound results by `durationMillis` (1–15,000 ms) and
+  `maxResults` (1–32), drop out-of-range RSSI values (including CoreBluetooth's
+  `127` sentinel), and deduplicate peripherals under process-scoped opaque
+  HMAC-SHA256 `ble-...` IDs derived from `peripheral.identifier`.
+- Timeout, cancellation, leaving the screen, entering the background,
+  termination, or stopping the renderer immediately calls `stopScan()` and
+  releases active timers.
+
+Physical-device BLE radio, permission-prompt, and peripheral discovery
+verification remains pending real hardware (`VerifyRealDevice`).
+
 ## Snapshots and speech
 
 UIKit advertises [network status](../../../docs/network-status.md) and

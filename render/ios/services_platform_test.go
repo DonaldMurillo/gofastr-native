@@ -16,6 +16,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/authentication"
+	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
 	"github.com/DonaldMurillo/gofastr-native/device/brightness"
 	"github.com/DonaldMurillo/gofastr-native/device/browser"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
@@ -2715,6 +2716,233 @@ enum WindowBrightnessChecks {
         var oldGo = MobileHelloNegotiation(capabilities: ["window-brightness/v1": "available"], operations: ["window-brightness/v1": ["set", "reset"]])
         precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "window-brightness/v1""#))
         precondition(oldGo.capabilities["window-brightness/v1"] == nil && oldGo.operations["window-brightness/v1"] == nil)
+    }
+}
+`
+
+func TestBluetoothLEWiring(t *testing.T) {
+	assertNativeOnlyDispatch(t, "bluetooth-le/v1", "if let bluetoothLE = request.bluetoothLE")
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"bluetooth-le/v1": bluetoothLEOperations.isEmpty ? "unavailable" : "available"`,
+			"|| request.bluetoothLE != nil",
+			"MobileBluetoothLEEnvironment.advertisedOperations",
+			"func suspendBluetoothLE(preservePermissionPrompt: Bool)",
+		},
+		"GofastrNative.swift": {
+			`operations["bluetooth-le/v1"] = ["scan"]`,
+			"let bluetoothLE = MobileBluetoothLEController()",
+			"host.foreground.suspendBluetoothLE(preservePermissionPrompt:",
+			"host.bluetoothLE.suspend(preservePermissionPrompt:",
+			"host.bluetoothLE.resume()",
+			"host.bluetoothLE.dispose()",
+			"host.bluetoothLE.ownerLost(",
+			"var bluetoothLEController: MobileBluetoothLEController { host.bluetoothLE }",
+		},
+		"GofastrForeground.swift": {
+			"func suspendBluetoothLE(preservePermissionPrompt: Bool)",
+			"func cancelBluetoothLE(for source: UIViewController)",
+		},
+		"GofastrBluetoothLE.swift": {
+			"NSBluetoothAlwaysUsageDescription",
+			"CBCentralManager",
+			"CBCentralManagerOptionShowPowerAlertKey",
+			"scanForPeripherals(",
+			"withServices: services",
+			"stopScan()",
+		},
+		"GofastrComponents.swift": {`"bluetooth-le/v1"`},
+	}, "%s is missing bluetooth-le wiring")
+}
+
+func TestBluetoothLESwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	const heartRate = "0000180d-0000-1000-8000-00805f9b34fb"
+	const battery = "0000180f-0000-1000-8000-00805f9b34fb"
+	scanReq := nativeui.ServiceRequest{ID: "ble", BluetoothLE: &bluetoothle.Request{
+		Operation:      bluetoothle.Scan,
+		ServiceUUIDs:   []string{heartRate, battery},
+		DurationMillis: 2500,
+		MaxResults:     2,
+	}}
+	runFoundationChecks(t, "bluetoothle-checks", "", bluetoothLESwiftChecks, "bluetooth-le checks do not compile", "bluetooth-le contract regression", nil,
+		writeJSON(t, dir, "scan.json", scanReq))
+}
+
+const bluetoothLESwiftChecks = `
+final class FakeBLETimer: MobileBluetoothTimer {
+    let interval: TimeInterval
+    private var fireBlock: (() -> Void)?
+    private(set) var invalidated = false
+    init(interval: TimeInterval, fire: @escaping () -> Void) { self.interval = interval; self.fireBlock = fire }
+    func invalidate() { invalidated = true; fireBlock = nil }
+    func fire() { guard !invalidated, let block = fireBlock else { return }; fireBlock = nil; block() }
+}
+
+final class FakeBLECentral: MobileBluetoothCentralProvider {
+    var state: MobileBluetoothCentralState
+    var authorization: MobileBluetoothAuthorization
+    var onStateChange: ((MobileBluetoothCentralState) -> Void)?
+    var onDiscover: ((MobileBluetoothAdvertisement) -> Void)?
+    var startCalls: [[String]] = []
+    var stopCount = 0
+    var disposed = false
+    init(state: MobileBluetoothCentralState = .poweredOn, authorization: MobileBluetoothAuthorization = .allowedAlways) {
+        self.state = state; self.authorization = authorization
+    }
+    func startScan(serviceUUIDs: [String]) { startCalls.append(serviceUUIDs) }
+    func stopScan() { stopCount += 1 }
+    func dispose() { disposed = true; onStateChange = nil; onDiscover = nil }
+    func emitState(_ next: MobileBluetoothCentralState) { state = next; onStateChange?(next) }
+    func emitDiscover(_ ad: MobileBluetoothAdvertisement) { onDiscover?(ad) }
+}
+
+@main
+enum BluetoothLEChecks {
+    static func main() throws {
+        let heartRate = "0000180d-0000-1000-8000-00805f9b34fb"
+        let battery = "0000180f-0000-1000-8000-00805f9b34fb"
+        let scanReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        try scanReq.validate()
+        precondition(scanReq.bluetoothLE?.operation == "scan")
+        precondition(scanReq.bluetoothLE?.serviceUUIDs == [heartRate, battery])
+
+        var commitReq = scanReq
+        commitReq.commit = true
+        precondition((try? commitReq.validate()) == nil)
+
+        var badUUID = MobileBluetoothLERequest(operation: "scan", serviceUUIDs: ["180D"], durationMillis: 1000, maxResults: 1)
+        precondition((try? badUUID.validate()) == nil)
+        badUUID.serviceUUIDs = [heartRate, heartRate]
+        precondition((try? badUUID.validate()) == nil)
+        precondition((try? MobileBluetoothLERequest(operation: "connect", deviceID: "ble-0123456789abcdef0123456789abcdef").validate()) == nil)
+
+        precondition(MobileBluetoothLEUUID.canonical128Bit("180D") == heartRate)
+        precondition(MobileBluetoothLEUUID.canonical128Bit("0000180F") == battery)
+        precondition(MobileBluetoothLEUUID.canonical128Bit(heartRate.uppercased()) == heartRate)
+        precondition(MobileBluetoothLEUUID.canonical128Bit("not-a-uuid") == nil)
+
+        precondition(!MobileBluetoothLEEnvironment.hasUsageDescription(nil))
+        precondition(!MobileBluetoothLEEnvironment.hasUsageDescription("   "))
+        precondition(MobileBluetoothLEEnvironment.hasUsageDescription("Find nearby sensors."))
+        precondition(MobileBluetoothLEEnvironment.advertisedOperations(enabled: true) == ["scan"])
+        precondition(MobileBluetoothLEEnvironment.advertisedOperations(enabled: false).isEmpty)
+
+        var providerCreations = 0
+        let missingDesc = MobileBluetoothLEController(
+            hasUsageDescription: { false },
+            authorizationCheck: { .allowedAlways },
+            providerFactory: { providerCreations += 1; return FakeBLECentral() }
+        )
+        var outcome: MobileServiceResult?
+        missingDesc.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(outcome?.status == "unsupported" && providerCreations == 0)
+
+        let deniedCtrl = MobileBluetoothLEController(
+            hasUsageDescription: { true },
+            authorizationCheck: { .denied },
+            providerFactory: { providerCreations += 1; return FakeBLECentral() }
+        )
+        outcome = nil
+        deniedCtrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(outcome?.status == "denied" && providerCreations == 0)
+
+        var timers: [FakeBLETimer] = []
+        let schedule: MobileBluetoothTimerScheduler = { interval, fire in
+            let t = FakeBLETimer(interval: interval, fire: fire)
+            timers.append(t)
+            return t
+        }
+        var auth: MobileBluetoothAuthorization = .notDetermined
+        var foreground = true
+        let central = FakeBLECentral(state: .unknown, authorization: .notDetermined)
+        let ctrl = MobileBluetoothLEController(
+            hasUsageDescription: { true },
+            authorizationCheck: { auth },
+            providerFactory: { providerCreations += 1; return central },
+            scheduleTimer: schedule
+        )
+
+        outcome = nil
+        let token = ctrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { foreground }) { outcome = $0 }
+        precondition(token != nil && providerCreations == 1 && central.startCalls.isEmpty)
+        foreground = false
+        ctrl.suspend(preservePermissionPrompt: true)
+        precondition(outcome == nil && ctrl.hasActiveOperation)
+        auth = .allowedAlways
+        central.authorization = .allowedAlways
+        central.emitState(.poweredOn)
+        precondition(central.startCalls.isEmpty)
+        foreground = true
+        ctrl.resume()
+        precondition(central.startCalls == [[heartRate, battery]] && ctrl.isScanning)
+
+        let p1 = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+        let p2 = UUID(uuidString: "66666666-7777-8888-9999-aaaaaaaaaaaa")!
+        central.emitDiscover(MobileBluetoothAdvertisement(peripheralID: p1, serviceUUIDs: ["180D"], rssi: 127))
+        central.emitDiscover(MobileBluetoothAdvertisement(peripheralID: p1, serviceUUIDs: ["9999"], rssi: -55))
+        central.emitDiscover(MobileBluetoothAdvertisement(peripheralID: p1, serviceUUIDs: ["180D"], rssi: -62))
+        central.emitDiscover(MobileBluetoothAdvertisement(peripheralID: p1, serviceUUIDs: ["180F"], rssi: -58))
+        precondition(outcome == nil && ctrl.isScanning)
+        central.emitDiscover(MobileBluetoothAdvertisement(peripheralID: p2, serviceUUIDs: [battery.uppercased()], rssi: -70))
+        precondition(outcome?.status == "completed" && !ctrl.isScanning && central.stopCount == 1)
+        let devices = outcome?.bluetoothLE?.devices ?? []
+        precondition(devices.count == 2)
+        precondition(MobileBluetoothLEUUID.isValidDeviceID(devices[0].id) && devices[0].id != p1.uuidString)
+        precondition(devices[0].id == ctrl.opaqueDeviceID(for: p1))
+        precondition(devices[0].serviceUUIDs == [heartRate, battery] && devices[0].rssi == -58)
+        precondition(devices[1].id == ctrl.opaqueDeviceID(for: p2) && devices[1].serviceUUIDs == [battery] && devices[1].rssi == -70)
+        precondition(timers.last?.invalidated == true)
+
+        outcome = nil
+        _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(ctrl.isScanning)
+        timers.last?.fire()
+        precondition(outcome?.status == "completed" && outcome?.bluetoothLE?.devices?.isEmpty == true && central.stopCount == 2)
+
+        outcome = nil
+        let cancelToken = ctrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(ctrl.cancel(token: cancelToken) && outcome?.status == "cancelled" && central.stopCount == 3)
+
+        outcome = nil
+        _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { true }) { outcome = $0 }
+        ctrl.suspend(preservePermissionPrompt: false)
+        precondition(outcome?.status == "cancelled" && central.stopCount == 4)
+
+        outcome = nil
+        _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
+        ctrl.ownerLost("other")
+        precondition(outcome == nil && ctrl.isScanning)
+        ctrl.ownerLost("s2")
+        precondition(outcome?.status == "cancelled" && central.stopCount == 5)
+
+        outcome = nil
+        _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
+        central.emitState(.poweredOff)
+        precondition(outcome?.status == "failed" && central.stopCount == 6)
+
+        outcome = nil
+        ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(outcome?.status == "failed")
+
+        central.emitState(.unsupported)
+        outcome = nil
+        ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(outcome?.status == "unsupported")
+
+        central.emitState(.poweredOn)
+        outcome = nil
+        _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
+        ctrl.dispose()
+        precondition(outcome?.status == "cancelled" && central.disposed && central.stopCount == 7 && ctrl.knownDeviceCount == 0)
+
+        var legacy = MobileHelloNegotiation(capabilities: ["bluetooth-le/v1": "available"], operations: ["bluetooth-le/v1": ["scan"]])
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["bluetooth-le/v1"] == nil && legacy.operations.isEmpty)
+        var oldGo = MobileHelloNegotiation(capabilities: ["bluetooth-le/v1": "available"], operations: ["bluetooth-le/v1": ["scan"]])
+        precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "bluetooth-le/v1""#))
+        precondition(oldGo.capabilities["bluetooth-le/v1"] == nil && oldGo.operations["bluetooth-le/v1"] == nil)
     }
 }
 `

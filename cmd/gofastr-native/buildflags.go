@@ -20,6 +20,7 @@ type buildFlags struct {
 	fs                        *flag.FlagSet
 	networkStatus             *bool
 	bluetoothLE               *bool
+	bluetoothUsage            *string
 	androidLocalNetwork       *bool
 	androidTargetAPI          *int
 	androidNFC                *bool
@@ -71,7 +72,8 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		fs:                        fs,
 		iosPasskeysRPID:           iosPasskeys,
 		networkStatus:             fs.Bool("network-status", false, "enable Android network status queries"),
-		bluetoothLE:               fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery and GATT on native Android 12+"),
+		bluetoothLE:               fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery on native iOS and Android 12+"),
+		bluetoothUsage:            fs.String("bluetooth-usage", "", "Bluetooth purpose text (NSBluetoothAlwaysUsageDescription); required with --bluetooth-le on iOS"),
 		androidLocalNetwork:       fs.Bool("android-local-network", false, "enable local network permission requests on native Android"),
 		androidTargetAPI:          fs.Int("android-target-api", defaultAndroidTargetAPI, "Android target SDK version"),
 		androidNFC:                fs.Bool("android-nfc", false, "enable foreground NFC NDEF tag reading and writing on native Android"),
@@ -407,7 +409,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.AndroidDocumentScan, a.AndroidGeofences, a.AndroidBackgroundLocation = *f.androidDocumentScan, *f.androidGeofences, *f.androidBackgroundLocation
 	a.AndroidBackgroundAudio, a.PictureInPicture = *f.androidBackgroundAudio, *f.pictureInPicture
 	a.AndroidScreenShare = *f.androidScreenShare
-	a.BluetoothLE, a.AndroidNFC, a.AndroidSteps = *f.bluetoothLE, *f.androidNFC, *f.androidSteps
+	a.BluetoothLE, a.BluetoothUsage, a.AndroidNFC, a.AndroidSteps = *f.bluetoothLE, strings.TrimSpace(*f.bluetoothUsage), *f.androidNFC, *f.androidSteps
 	if err := validateDeviceFeatures(a, *f.platform); err != nil {
 		return fail(2, err)
 	}

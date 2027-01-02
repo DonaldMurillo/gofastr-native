@@ -51,6 +51,7 @@ func mergeIOSExtensionPlist(a app) (app, []string) {
 	owned(a.Calendar, "NSCalendarsFullAccessUsageDescription", "NSCalendarsWriteOnlyAccessUsageDescription", "NSCalendarsUsageDescription")
 	owned(a.SecureStorage, "NSFaceIDUsageDescription")
 	owned(a.Location, "NSLocationWhenInUseUsageDescription")
+	owned(a.BluetoothLE, "NSBluetoothAlwaysUsageDescription")
 	definitions := slices.Clone(a.Extensions)
 	slices.SortStableFunc(definitions, func(x, y compiledExtension) int { return cmp.Compare(x.manifest.Name, y.manifest.Name) })
 	services := slices.Clone(a.IOSBonjourServices)

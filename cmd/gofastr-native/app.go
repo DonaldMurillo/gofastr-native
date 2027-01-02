@@ -87,15 +87,15 @@ type app struct {
 	IOSNonExemptEncryption bool   // ITSAppUsesNonExemptEncryption in iOS Info.plist
 	Renderer               string
 
-	CameraUsage, MicrophoneUsage, SpeechUsage, URLScheme     string
-	AppLinkHosts                                             []string
-	ReceiveShares, SecureStorage, NetworkStatus, BluetoothLE bool
-	AndroidLocalNetwork                                      bool
-	AndroidNFC, AndroidSteps, Calendar, Location, Widgets    bool
-	LiveActivities                                           bool
-	SignInWithApple, Push, AndroidGeofences                  bool
-	AndroidBackgroundLocation, Contacts                      bool
-	CalendarUsage, BiometricUsage, LocationUsage             string
+	CameraUsage, MicrophoneUsage, SpeechUsage, URLScheme         string
+	AppLinkHosts                                                 []string
+	ReceiveShares, SecureStorage, NetworkStatus, BluetoothLE     bool
+	AndroidLocalNetwork                                          bool
+	AndroidNFC, AndroidSteps, Calendar, Location, Widgets        bool
+	LiveActivities                                               bool
+	SignInWithApple, Push, AndroidGeofences                      bool
+	AndroidBackgroundLocation, Contacts                          bool
+	CalendarUsage, BiometricUsage, LocationUsage, BluetoothUsage string
 	// PhotoLibraryUsage opts into the iOS library prompt for album browsing.
 	PhotoLibraryUsage string
 	// PushConfig is google-services.json and PushLibraries the directory

@@ -27,7 +27,6 @@ func validateDeviceFeatures(a app, platform string) error {
 		{a.AndroidScreenShare, "--android-screen-share"},
 		{a.PictureInPicture, "--picture-in-picture"},
 		{a.ARCoreAAR != "", "--arcore-aar"},
-		{a.BluetoothLE, "--bluetooth-le"},
 		{a.AndroidLocalNetwork, "--android-local-network"},
 		{a.AndroidNFC, "--android-nfc"},
 		{a.AndroidSteps, "--android-steps"},
@@ -57,7 +56,7 @@ func validateDeviceFeatures(a app, platform string) error {
 			return errors.New(c.flag + " requires --location and nonempty --location-usage")
 		}
 	}
-	return cmdflags.FirstCheckErr(
+	return cmdflags.FirstCheckErr(append(a.bluetoothLECheckRules(isIOS, isAndroid),
 		cmdflags.CheckRule{Bad: (a.Location || a.LocationUsage != "") && !isIOS && !isAndroid, Msg: "--location is supported only on iOS and Android"},
 		cmdflags.CheckRule{Bad: (a.Location || a.LocationUsage != "") && a.Renderer != "native" && !(a.Renderer == "webview" && isIOS), Msg: "location flags require --renderer native"},
 		cmdflags.CheckRule{Bad: !uitext.Plain(a.LocationUsage, 512), Msg: "--location-usage must be at most 512 UTF-8 bytes without control characters"},
@@ -81,7 +80,17 @@ func validateDeviceFeatures(a app, platform string) error {
 		cmdflags.CheckRule{Bad: !uitext.Plain(a.BiometricUsage, 512), Msg: "--biometric-usage must be at most 512 UTF-8 bytes without control characters"},
 		cmdflags.CheckRule{Bad: a.BiometricUsage != "" && !a.SecureStorage, Msg: "--biometric-usage requires --secure-storage"},
 		cmdflags.CheckRule{Bad: platform == "ios-sim" && a.SecureStorage && a.BiometricUsage == "", Msg: "iOS secure storage requires --biometric-usage for Face ID authentication"},
-	)
+	)...)
+}
+
+func (a app) bluetoothLECheckRules(isIOS, isAndroid bool) []cmdflags.CheckRule {
+	return []cmdflags.CheckRule{
+		{Bad: (a.BluetoothLE || a.BluetoothUsage != "") && !isIOS && !isAndroid, Msg: "--bluetooth-le is supported only on iOS and Android"},
+		{Bad: (a.BluetoothLE || a.BluetoothUsage != "") && a.Renderer != "native", Msg: "--bluetooth-le requires --renderer native"},
+		{Bad: !uitext.Plain(a.BluetoothUsage, 512), Msg: "--bluetooth-usage must be at most 512 UTF-8 bytes without control characters"},
+		{Bad: a.BluetoothUsage != "" && !a.BluetoothLE, Msg: "--bluetooth-usage requires --bluetooth-le"},
+		{Bad: a.BluetoothLE && isIOS && strings.TrimSpace(a.BluetoothUsage) == "", Msg: "iOS Bluetooth LE requires --bluetooth-usage for NSBluetoothAlwaysUsageDescription"},
+	}
 }
 
 func (a app) hasIOSWidgetExtension() bool { return a.Widgets || a.LiveActivities || a.IOSControls }

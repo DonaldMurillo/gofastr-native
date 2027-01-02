@@ -128,6 +128,14 @@ final class MobileForegroundCoordinator {
         (active as? MobileServiceTask)?.cancelAudioRoute(for: source)
     }
 
+    func suspendBluetoothLE(preservePermissionPrompt: Bool) {
+        (active as? MobileServiceTask)?.suspendBluetoothLE(preservePermissionPrompt: preservePermissionPrompt)
+    }
+
+    func cancelBluetoothLE(for source: UIViewController) {
+        (active as? MobileServiceTask)?.cancelBluetoothLE(for: source)
+    }
+
     func backgroundClipboard() {
         clipboardGeneration += 1
         cancelClipboardImage()
@@ -400,6 +408,21 @@ final class MobileServiceTask: MobileForegroundTask {
     func cancelAudioRoute(for controller: UIViewController) {
         guard model.audioRoute != nil, source === controller, !reported else { return }
         suspendAudioRoute()
+    }
+
+    func suspendBluetoothLE(preservePermissionPrompt: Bool) {
+        guard model.bluetoothLE != nil, !reported else { return }
+        if started {
+            runner.suspendBluetoothLE(preservePermissionPrompt: preservePermissionPrompt)
+        } else if !preservePermissionPrompt {
+            reported = true
+            respond(MobileServiceResult(status: "cancelled", message: "Bluetooth operation cancelled."))
+        }
+    }
+
+    func cancelBluetoothLE(for controller: UIViewController) {
+        guard model.bluetoothLE != nil, source === controller, !reported else { return }
+        suspendBluetoothLE(preservePermissionPrompt: false)
     }
 
     func cancelClipboardImage(from source: UIViewController?) -> Bool {
