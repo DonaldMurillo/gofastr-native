@@ -1,6 +1,7 @@
 package linux
 
 import (
+	"bufio"
 	"io"
 	"net/url"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 	"github.com/ebitengine/purego"
+	"github.com/godbus/dbus/v5"
 )
 
 func TestGTKFileDialogCallbackAfterTeardown(t *testing.T) {
@@ -739,4 +742,246 @@ func TestGTKWindowCloseSettlesRetainedURLResult(t *testing.T) {
 		}
 	}
 	mustErrIf(t, backend.launchStarts != 1 || backend.launchCancelCnt != 0, "close re-ran the URL handoff: launches=%d, cancelled=%d", backend.launchStarts, backend.launchCancelCnt)
+}
+
+func TestGTKMultiFolderAndFileLauncherCallbacks(t *testing.T) {
+	newDialog, newCancellable := gtkFileDialogNew, gCancellableNew
+	setModal, setTitle := gtkFileDialogSetModal, gtkFileDialogSetTitle
+	openMulti, openMultiFinish := gtkFileDialogOpenMultiple, gtkFileDialogOpenMultipleFinish
+	selectFolder, selectFolderFinish := gtkFileDialogSelectFolder, gtkFileDialogSelectFolderFinish
+	getNItems, getItem := gListModelGetNItems, gListModelGetItem
+	getPath, freeFn := gFileGetPath, gFree
+	cancelFn, unrefFn, presentFn := gCancellableCancel, gObjectUnref, gtkWindowPresent
+	newForPath := gFileNewForPath
+	launcherNew, launcherAsk := gtkFileLauncherNew, gtkFileLauncherSetAlwaysAsk
+	launcherLaunch, launcherFinish := gtkFileLauncherLaunch, gtkFileLauncherLaunchFinish
+	launcherAvail := gtkFileLauncherAvailable
+	ioQuark, dlgQuark, errMatches, errFree := gIOErrorQuark, gtkDialogErrorQuark, gErrorMatches, gErrorFree
+	t.Cleanup(func() {
+		gtkFileDialogNew, gCancellableNew = newDialog, newCancellable
+		gtkFileDialogSetModal, gtkFileDialogSetTitle = setModal, setTitle
+		gtkFileDialogOpenMultiple, gtkFileDialogOpenMultipleFinish = openMulti, openMultiFinish
+		gtkFileDialogSelectFolder, gtkFileDialogSelectFolderFinish = selectFolder, selectFolderFinish
+		gListModelGetNItems, gListModelGetItem = getNItems, getItem
+		gFileGetPath, gFree = getPath, freeFn
+		gCancellableCancel, gObjectUnref, gtkWindowPresent = cancelFn, unrefFn, presentFn
+		gFileNewForPath = newForPath
+		gtkFileLauncherNew, gtkFileLauncherSetAlwaysAsk = launcherNew, launcherAsk
+		gtkFileLauncherLaunch, gtkFileLauncherLaunchFinish = launcherLaunch, launcherFinish
+		gtkFileLauncherAvailable = launcherAvail
+		gIOErrorQuark, gtkDialogErrorQuark, gErrorMatches, gErrorFree = ioQuark, dlgQuark, errMatches, errFree
+	})
+
+	handlersOnce.Do(makeHandlers)
+	var nextObj uintptr = 10
+	newObj := func() uintptr { nextObj++; return nextObj }
+	unrefs := map[uintptr]int{}
+	gtkFileDialogNew, gCancellableNew = newObj, newObj
+	gtkFileDialogSetModal = func(uintptr, bool) {}
+	gtkFileDialogSetTitle = func(uintptr, string) {}
+	gtkWindowPresent = func(uintptr) {}
+	gCancellableCancel = func(uintptr) {}
+	gObjectUnref = func(o uintptr) { unrefs[o]++ }
+	gFree = func(unsafe.Pointer) {}
+
+	var multiCb, multiDlg, multiID uintptr
+	gtkFileDialogOpenMultiple = func(dialog, _, _, cb, id uintptr) { multiDlg, multiCb, multiID = dialog, cb, id }
+	gtkFileDialogOpenMultipleFinish = func(uintptr, uintptr, uintptr) uintptr { return 500 }
+	gListModelGetNItems = func(uintptr) uint32 { return 2 }
+	gListModelGetItem = func(_ uintptr, pos uint32) uintptr { return uintptr(600 + pos) }
+	cPaths := map[uintptr][]byte{600: append([]byte("/tmp/one.txt"), 0), 601: append([]byte("/tmp/two.txt"), 0)}
+	gFileGetPath = func(f uintptr) unsafe.Pointer { return unsafe.Pointer(&cPaths[f][0]) }
+
+	w := &window{
+		fileDialogs: map[uintptr]*gtkFileDialogPending{},
+		fileShares:  map[uintptr]*gtkFileShareOp{},
+		timers:      map[uintptr]uint32{},
+		afterRuns:   map[uintptr]func(){},
+	}
+	w.register(t)
+	var gotPaths []string
+	var gotStatus nativeui.EffectStatus
+	w.openGTKFileDialogMultiple(99, fileDialogSpec{Kind: fileDialogOpenMultiple, Title: "Pick"}, func(paths []string, st nativeui.EffectStatus) {
+		gotPaths, gotStatus = paths, st
+	})
+	purego.SyscallN(multiCb, multiDlg, 0, multiID)
+	mustErrIf(t, gotStatus != nativeui.EffectCompleted || !slices.Equal(gotPaths, []string{"/tmp/one.txt", "/tmp/two.txt"}),
+		"multi dialog callback = %q %v", gotStatus, gotPaths)
+	mustErrIf(t, unrefs[500] != 1 || unrefs[600] != 1 || unrefs[601] != 1 || len(w.fileDialogs) != 0,
+		"multi dialog refs = %v pending=%d", unrefs, len(w.fileDialogs))
+
+	var folderCb, folderDlg, folderID uintptr
+	gtkFileDialogSelectFolder = func(dialog, _, _, cb, id uintptr) { folderDlg, folderCb, folderID = dialog, cb, id }
+	gtkFileDialogSelectFolderFinish = func(uintptr, uintptr, uintptr) uintptr { return 600 }
+	var folderPath string
+	w.openGTKFileDialog(99, fileDialogSpec{Kind: fileDialogSelectFolder, Title: "Folder"}, func(p string, st nativeui.EffectStatus) {
+		folderPath, gotStatus = p, st
+	})
+	purego.SyscallN(folderCb, folderDlg, 0, folderID)
+	mustErrIf(t, gotStatus != nativeui.EffectCompleted || folderPath != "/tmp/one.txt", "folder callback = %q %q", gotStatus, folderPath)
+
+	gtkFileLauncherAvailable = true
+	gFileNewForPath = func(string) uintptr { return newObj() }
+	gtkFileLauncherNew = func(uintptr) uintptr { return newObj() }
+	askedAlways := false
+	gtkFileLauncherSetAlwaysAsk = func(_ uintptr, ask bool) { askedAlways = ask }
+	var shareCb, shareLauncher, shareID uintptr
+	gtkFileLauncherLaunch = func(l, _, _, cb, id uintptr) { shareLauncher, shareCb, shareID = l, cb, id }
+	gIOErrorQuark = func() uint32 { return 1 }
+	gtkDialogErrorQuark = func() uint32 { return 2 }
+	gErrorFree = func(uintptr) {}
+
+	oldTimeout, oldRemove := gTimeoutAdd, gSourceRemove
+	gTimeoutAdd = func(uint32, uintptr, uintptr) uint32 { return 42 }
+	gSourceRemove = func(uint32) bool { return true }
+	t.Cleanup(func() { gTimeoutAdd, gSourceRemove = oldTimeout, oldRemove })
+
+	backend := &gtkServiceBackend{w: w}
+	var shareOutcome fileShareInput
+	gtkFileLauncherLaunchFinish = func(uintptr, uintptr, *uintptr) bool { return true }
+	_, err := backend.startFileShare(99, "/tmp/share.txt", func(in fileShareInput) { shareOutcome = in })
+	mustErr(t, err)
+	mustErrIf(t, !askedAlways, "GtkFileLauncher did not enable always-ask")
+	purego.SyscallN(shareCb, shareLauncher, 0, shareID)
+	mustErrIf(t, !shareOutcome.ok || len(w.fileShares) != 0, "file share ok = %+v pending=%d", shareOutcome, len(w.fileShares))
+
+	_, err = backend.startFileShare(99, "/tmp/share.txt", func(in fileShareInput) { shareOutcome = in })
+	mustErr(t, err)
+	gtkFileLauncherLaunchFinish = func(_, _ uintptr, errPtr *uintptr) bool {
+		*errPtr = 777
+		return false
+	}
+	gErrorMatches = func(_ uintptr, domain uint32, code int32) bool { return domain == 2 && code == gtkDialogErrorDismissed }
+	purego.SyscallN(shareCb, shareLauncher, 0, shareID)
+	mustErrIf(t, !shareOutcome.cancelled || shareOutcome.ok, "file share dismissed = %+v", shareOutcome)
+
+	_, err = backend.startFileShare(99, "/tmp/share.txt", func(in fileShareInput) { shareOutcome = in })
+	mustErr(t, err)
+	gErrorMatches = func(_ uintptr, domain uint32, code int32) bool { return domain == 1 && code == gIOErrorNotSupported }
+	purego.SyscallN(shareCb, shareLauncher, 0, shareID)
+	mustErrIf(t, !shareOutcome.unsupported, "file share unsupported = %+v", shareOutcome)
+}
+
+type fakeSNIWatcher struct {
+	mu    sync.Mutex
+	items chan string
+}
+
+func (w *fakeSNIWatcher) RegisterStatusNotifierItem(service string) *dbus.Error {
+	w.items <- service
+	return nil
+}
+
+func TestGTKStatusNotifierTrayDBus(t *testing.T) {
+	daemon, err := exec.LookPath("dbus-daemon")
+	if err != nil {
+		t.Skip("dbus-daemon not installed")
+	}
+	cmd := exec.Command(daemon, "--session", "--print-address=1", "--nofork")
+	stdout, err := cmd.StdoutPipe()
+	mustErr(t, err)
+	mustErr(t, cmd.Start())
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	addr, err := bufio.NewReader(stdout).ReadString('\n')
+	mustErr(t, err)
+	addr = strings.TrimSpace(addr)
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", addr)
+
+	watcherConn, err := dbus.Connect(addr)
+	mustErr(t, err)
+	defer watcherConn.Close()
+	watcher := &fakeSNIWatcher{items: make(chan string, 4)}
+	mustErr(t, watcherConn.Export(watcher, dbus.ObjectPath(sniWatcherPath), sniWatcherInterface))
+	reply, err := watcherConn.RequestName(sniWatcherBusName, dbus.NameFlagDoNotQueue)
+	mustErr(t, err)
+	mustErrIf(t, reply != dbus.RequestNameReplyPrimaryOwner, "watcher name reply = %v", reply)
+
+	opened := make(chan struct{}, 2)
+	closed := make(chan struct{}, 2)
+	actions := make(chan int32, 4)
+	tray := startLinuxTrayWithDial("com.example.notes", "Notes", trayCallbacks{
+		onOpen:   func() { opened <- struct{}{} },
+		onClose:  func() { closed <- struct{}{} },
+		onAction: func(id int32) { actions <- id },
+	}, openPrivateSessionBus)
+	defer tray.close()
+
+	var itemService string
+	select {
+	case itemService = <-watcher.items:
+	case <-time.After(3 * time.Second):
+		t.Fatal("tray did not register with StatusNotifierWatcher")
+	}
+
+	client, err := dbus.Connect(addr)
+	mustErr(t, err)
+	defer client.Close()
+
+	var titleVar dbus.Variant
+	mustErr(t, client.Object(itemService, dbus.ObjectPath(sniItemPath)).
+		Call("org.freedesktop.DBus.Properties.Get", 0, sniItemInterface, "Title").Store(&titleVar))
+	mustErrIf(t, titleVar.Value() != "Notes", "SNI Title = %v", titleVar.Value())
+
+	mustErr(t, client.Object(itemService, dbus.ObjectPath(sniItemPath)).Call(sniItemInterface+".Activate", 0, int32(0), int32(0)).Err)
+	select {
+	case <-opened:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SNI Activate did not trigger onOpen")
+	}
+
+	frame := nativeframe.Frame{
+		Panes: []nativeframe.PaneView{{
+			Key:                  "editor#1",
+			Level:                1,
+			Primary:              &nativeframe.ActionView{ID: "save", Label: "Save"},
+			NotificationAreaMenu: []nativeui.MenuEntry{{ActionID: "save", Label: "Save_note"}},
+		}},
+	}
+	tray.sync(frame, menuState{HasController: true})
+
+	var rev uint32
+	var layout dbusMenuItem
+	mustErr(t, client.Object(itemService, dbus.ObjectPath(dbusMenuPath)).
+		Call(dbusMenuInterface+".GetLayout", 0, int32(0), int32(-1), []string{}).Store(&rev, &layout))
+	mustErrIf(t, len(layout.Children) != 5, "menu children count = %d", len(layout.Children))
+	saveID := tray.currentSnapshot().Entries[0].ID
+
+	mustErr(t, client.Object(itemService, dbus.ObjectPath(dbusMenuPath)).
+		Call(dbusMenuInterface+".Event", 0, saveID, "clicked", dbus.MakeVariant(""), uint32(0)).Err)
+	select {
+	case gotID := <-actions:
+		mustErrIf(t, gotID != saveID, "clicked item ID = %d, want %d", gotID, saveID)
+	case <-time.After(2 * time.Second):
+		t.Fatal("DBusMenu screen action Event did not trigger onAction")
+	}
+
+	mustErr(t, client.Object(itemService, dbus.ObjectPath(dbusMenuPath)).
+		Call(dbusMenuInterface+".Event", 0, trayItemClose, "clicked", dbus.MakeVariant(""), uint32(0)).Err)
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("DBusMenu Close Event did not trigger onClose")
+	}
+
+	_, err = watcherConn.ReleaseName(sniWatcherBusName)
+	mustErr(t, err)
+	watcher2Conn, err := dbus.Connect(addr)
+	mustErr(t, err)
+	defer watcher2Conn.Close()
+	watcher2 := &fakeSNIWatcher{items: make(chan string, 2)}
+	mustErr(t, watcher2Conn.Export(watcher2, dbus.ObjectPath(sniWatcherPath), sniWatcherInterface))
+	reply, err = watcher2Conn.RequestName(sniWatcherBusName, dbus.NameFlagDoNotQueue)
+	mustErr(t, err)
+	mustErrIf(t, reply != dbus.RequestNameReplyPrimaryOwner, "watcher2 name reply = %v", reply)
+	select {
+	case reregistered := <-watcher2.items:
+		mustErrIf(t, reregistered != itemService, "re-registered service = %q, want %q", reregistered, itemService)
+	case <-time.After(3 * time.Second):
+		t.Fatal("tray did not re-register after StatusNotifierWatcher restart")
+	}
+
+	tray.close()
 }

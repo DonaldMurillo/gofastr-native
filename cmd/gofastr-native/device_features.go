@@ -63,7 +63,12 @@ func validateDeviceFeatures(a app, platform string) error {
 		cmdflags.CheckRule{Bad: a.LocationUsage != "" && !a.Location, Msg: "--location-usage requires --location"},
 		cmdflags.CheckRule{Bad: a.Location && strings.HasPrefix(platform, "ios") && strings.TrimSpace(a.LocationUsage) == "", Msg: "iOS location requires --location-usage for when-in-use authorization"},
 		cmdflags.CheckRule{Bad: a.SignInWithApple && notIOSNative, Msg: "--sign-in-with-apple requires the native iOS renderer"},
+		cmdflags.CheckRule{Bad: a.iosMotionUsageNeedsIOS(notIOSNative), Msg: "--ios-motion-usage requires iOS and --renderer native"},
 		cmdflags.CheckRule{Bad: len(a.IOSPasskeysRPIDs) > 0 && notIOSNative, Msg: "--ios-passkeys-rp-id requires the native iOS renderer"},
+		cmdflags.CheckRule{Bad: a.iosNFCNeedsNative(notIOSNative), Msg: "--ios-nfc requires the native iOS renderer"},
+		cmdflags.CheckRule{Bad: a.iosNFCUsageWithoutFlag(), Msg: "--ios-nfc-usage requires --ios-nfc"},
+		cmdflags.CheckRule{Bad: a.iosNFCUsageInvalid(), Msg: "--ios-nfc-usage must be at most 512 UTF-8 bytes without control characters"},
+		cmdflags.CheckRule{Bad: a.iosNFCMissingUsage(), Msg: "--ios-nfc requires a plain nonempty --ios-nfc-usage of at most 512 bytes"},
 		cmdflags.CheckRule{Bad: a.Push && notIOSNative, Msg: "--push requires the iOS native renderer"},
 		cmdflags.CheckRule{Bad: a.liveActivitiesNeedsIOS(notIOSNative), Msg: "--live-activities requires the iOS native renderer"},
 		cmdflags.CheckRule{Bad: a.liveActivitiesNeedsScheme(), Msg: "--live-activities requires --url-scheme for Live Activity navigation"},
@@ -95,6 +100,20 @@ func (a app) bluetoothLECheckRules(isIOS, isAndroid bool) []cmdflags.CheckRule {
 
 func (a app) hasIOSWidgetExtension() bool { return a.Widgets || a.LiveActivities || a.IOSControls }
 
+func (a app) iosMotionUsageNeedsIOS(notIOSNative bool) bool {
+	return a.IOSMotionUsage != "" && notIOSNative
+}
+
 func (a app) liveActivitiesNeedsIOS(notIOSNative bool) bool { return a.LiveActivities && notIOSNative }
 
 func (a app) liveActivitiesNeedsScheme() bool { return a.LiveActivities && a.URLScheme == "" }
+
+func (a app) iosNFCNeedsNative(notIOSNative bool) bool {
+	return (a.IOSNFC || a.IOSNFCUsage != "") && notIOSNative
+}
+
+func (a app) iosNFCUsageWithoutFlag() bool { return a.IOSNFCUsage != "" && !a.IOSNFC }
+
+func (a app) iosNFCUsageInvalid() bool { return !uitext.Plain(a.IOSNFCUsage, 512) }
+
+func (a app) iosNFCMissingUsage() bool { return a.IOSNFC && strings.TrimSpace(a.IOSNFCUsage) == "" }

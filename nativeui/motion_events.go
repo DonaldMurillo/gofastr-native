@@ -7,41 +7,42 @@ import (
 )
 
 // SubscribeAccelerometer receives acceleration samples while a supporting
-// native Android activity is resumed and focused. A slow reader receives
-// the newest pending sample. Cancel discards pending samples and closes the channel.
-// Cancel is safe to call twice.
+// native Android activity or iOS UIKit window is active in the foreground. A slow
+// reader receives the newest pending sample. Cancel discards pending samples and
+// closes the channel. Cancel is safe to call twice.
 func (events *AppEvents) SubscribeAccelerometer() (<-chan motion.Acceleration, func()) {
 	return subscribeMotion(events, &events.motion.acceleration)
 }
 
 // SubscribeGyroscope receives angular velocity samples while a supporting
-// native Android activity is resumed and focused. A slow reader receives
-// the newest pending sample. Cancel discards pending samples and closes the channel.
-// Cancel is safe to call twice.
+// native Android activity or iOS UIKit window is active in the foreground. A slow
+// reader receives the newest pending sample. Cancel discards pending samples and
+// closes the channel. Cancel is safe to call twice.
 func (events *AppEvents) SubscribeGyroscope() (<-chan motion.AngularVelocity, func()) {
 	return subscribeMotion(events, &events.motion.angularVelocity)
 }
 
 // SubscribeCompass receives magnetic heading samples while a supporting
-// native Android activity is resumed and focused. A slow reader receives
-// the newest pending sample. Cancel discards pending samples and closes the channel.
-// Cancel is safe to call twice.
+// native Android activity or iOS UIKit window is active in the foreground. A slow
+// reader receives the newest pending sample. Cancel discards pending samples and
+// closes the channel. Cancel is safe to call twice.
 func (events *AppEvents) SubscribeCompass() (<-chan motion.Heading, func()) {
 	return subscribeMotion(events, &events.motion.heading)
 }
 
 // SubscribeBarometer receives atmospheric pressure samples while a supporting
-// native Android activity is resumed and focused. A slow reader receives
-// the newest pending sample. Cancel discards pending samples and closes the channel.
-// Cancel is safe to call twice.
+// native Android activity or iOS UIKit window is active in the foreground. A slow
+// reader receives the newest pending sample. Cancel discards pending samples and
+// closes the channel. Cancel is safe to call twice.
 func (events *AppEvents) SubscribeBarometer() (<-chan motion.Pressure, func()) {
 	return subscribeMotion(events, &events.motion.pressure)
 }
 
 // SubscribeSteps receives monotonic non-negative foreground step counts observed
-// during the active lease while a supporting native Android activity is resumed
-// and focused. A slow reader receives the newest pending sample. Cancel discards
-// pending samples and closes the channel. Cancel is safe to call twice.
+// during the active lease while a supporting native Android activity or iOS UIKit
+// window is active in the foreground. A slow reader receives the newest pending
+// sample. Cancel discards pending samples and closes the channel. Cancel is safe
+// to call twice.
 func (events *AppEvents) SubscribeSteps() (<-chan motion.StepCount, func()) {
 	return subscribeMotion(events, &events.motion.steps)
 }
@@ -111,7 +112,7 @@ type motionSensor struct {
 }
 
 func newMotionSource(contract Contract) *motionSource {
-	if contract.Renderer != "android" {
+	if contract.Renderer != "android" && contract.Renderer != "uikit" {
 		return nil
 	}
 	accelerometer := contract.OperationSupport(CapabilityMotion, motion.Accelerometer) == SupportAvailable

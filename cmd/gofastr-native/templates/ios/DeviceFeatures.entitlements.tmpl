@@ -6,4 +6,5 @@
 {{if .SecureStorage}}<key>application-identifier</key><string>{{xml .ID}}</string>
 <key>keychain-access-groups</key><array><string>{{xml .ID}}</string></array>{{end}}
 {{with .IOSAssociatedDomains}}<key>com.apple.developer.associated-domains</key><array>{{range .}}<string>{{xml .}}</string>{{end}}</array>{{end}}
+{{if .IOSNFC}}<key>com.apple.developer.nfc.readersession.formats</key><array><string>TAG</string></array>{{end}}
 </dict></plist>

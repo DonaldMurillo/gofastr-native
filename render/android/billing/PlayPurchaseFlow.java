@@ -8,9 +8,10 @@ import java.util.function.Supplier;
 
 /** Serializes Play work on the activity's main thread. Each task owns its client and listeners. */
 final class PlayPurchaseFlow {
-    enum Code { OK, CANCELLED, UNAVAILABLE, ALREADY_OWNED, FAILED }
+    enum Code { OK, CANCELLED, UNAVAILABLE, ALREADY_OWNED, NOT_OWNED, DISCONNECTED, FAILED }
     enum State { PENDING, PURCHASED, INVALID }
     enum ProductType {
+        CONSUMABLE("consumable"),
         NON_CONSUMABLE("nonConsumable"),
         AUTO_RENEWABLE("autoRenewable");
         final String wire;
@@ -23,6 +24,7 @@ final class PlayPurchaseFlow {
         void owned(String product, BiConsumer<Code,List<Owned>> reply);
         void subscriptions(BiConsumer<Code,List<Owned>> reply);
         void acknowledge(String token, Consumer<Code> reply);
+        void consume(String token, Consumer<Code> reply);
         void close();
     }
 
@@ -65,9 +67,13 @@ final class PlayPurchaseFlow {
         }
     }
 
-    private static final String RECOVER = "Check owned purchases before trying again.";
+    private static final String RECOVER = "Check owned purchases or unfinished updates before trying again.";
+    private static final int MAX_RECONNECTS = 1;
+    private static final long RECONNECT_DELAY_MS = 250L;
+    private static final int MAX_CONSUMED_IDS = 256;
     private final Factory factory;
     private final Timer timer;
+    private final LinkedHashSet<String> consumedIDs = new LinkedHashSet<>();
     private Task active;
     private boolean closed;
 
@@ -77,50 +83,101 @@ final class PlayPurchaseFlow {
 
     void run(String op, List<String> ids, String product, String transaction, BooleanSupplier ownsAction, Consumer<Result> reply) {
         if (closed || active != null) { reply.accept(status("failed", "The purchase service is busy.")); return; }
-        Task task = new Task(op, product, reply);
+        Task task = new Task(op, product, ownsAction, reply);
         active = task;
-        safely(task, () -> {
-            task.client = factory.open((code, records) -> safely(task, () -> updated(task, code, records)));
-            if (task.client == null) { failure(task, Code.UNAVAILABLE); return; }
-            deadline(task, 30_000);
-            task.client.connect(once(task, code -> {
-                if (code != Code.OK) { failure(task, code); return; }
-                switch (op) {
-                    case "products":
-                        task.client.products(ids, once(task, (result, products) -> {
-                            if (result != Code.OK) { failure(task, result); return; }
-                            Map<String,Product> selected = new HashMap<>();
-                            for (Product item : products) {
-                                if (!ids.contains(item.id) || item.type == null) continue;
-                                Product existing = selected.putIfAbsent(item.id, item);
-                                if (existing != null && existing.type != item.type) {
-                                    failure(task, Code.FAILED);
-                                    return;
-                                }
-                            }
-                            List<Product> ordered = new ArrayList<>();
-                            for (String id : ids) if (selected.containsKey(id)) ordered.add(selected.get(id));
-                            finish(task, new Result("completed", "", ordered, null, null, null, false));
-                        }));
-                        break;
-                    case "purchase":
-                        task.client.owned(product, once(task, (result, records) -> prepareCheckout(task, result, records, ownsAction)));
-                        break;
-                    case "entitlements":
-                    case "finish":
-                        task.client.owned("", once(task, (result, records) -> reconcile(task, op, transaction, result, records)));
-                        break;
-                    case "subscriptionStatus":
-                        task.client.subscriptions(once(task, (result, records) -> reconcileSubscriptions(task, result, records)));
-                        break;
-                    default:
-                        failure(task, Code.UNAVAILABLE);
-                }
-            }));
-        });
+        safely(task, () -> openAndConnect(task, () -> dispatch(task, op, ids, transaction)));
     }
 
-    private void prepareCheckout(Task task, Code code, List<Owned> records, BooleanSupplier ownsAction) {
+    private void openAndConnect(Task task, Runnable onConnected) {
+        if (active != task) return;
+        task.client = factory.open((code, records) -> safely(task, () -> updated(task, code, records)));
+        if (task.client == null) { failure(task, Code.UNAVAILABLE); return; }
+        deadline(task, 30_000);
+        task.client.connect(once(task, code -> {
+            if (code == Code.DISCONNECTED) { reconnect(task, onConnected); return; }
+            if (code != Code.OK) { failure(task, code); return; }
+            onConnected.run();
+        }));
+    }
+
+    private void reconnect(Task task, Runnable retryStep) {
+        if (active != task) return;
+        if ("purchase".equals(task.operation) && !task.confirming && !task.ownsAction.getAsBoolean()) {
+            failure(task, Code.CANCELLED);
+            return;
+        }
+        if (task.launched || task.reconnects >= MAX_RECONNECTS) {
+            failure(task, Code.FAILED);
+            return;
+        }
+        task.reconnects++;
+        closeClient(task);
+        task.cancelTimeout.run();
+        int generation = ++task.deadline;
+        task.cancelTimeout = timer.schedule(RECONNECT_DELAY_MS, () -> safely(task, () -> {
+            if (task.deadline != generation) return;
+            if ("purchase".equals(task.operation) && !task.confirming && !task.ownsAction.getAsBoolean()) {
+                failure(task, Code.CANCELLED);
+                return;
+            }
+            openAndConnect(task, retryStep);
+        }));
+    }
+
+    private void dispatch(Task task, String op, List<String> ids, String transaction) {
+        switch (op) {
+            case "products":
+                runProducts(task, ids);
+                break;
+            case "purchase":
+                runPrepareCheckout(task);
+                break;
+            case "entitlements":
+            case "updates":
+            case "finish":
+                runReconcile(task, op, transaction);
+                break;
+            case "subscriptionStatus":
+                runSubscriptions(task);
+                break;
+            default:
+                failure(task, Code.UNAVAILABLE);
+        }
+    }
+
+    private void runProducts(Task task, List<String> ids) {
+        task.client.products(ids, once(task, (result, products) -> {
+            if (result == Code.DISCONNECTED) { reconnect(task, () -> runProducts(task, ids)); return; }
+            if (result != Code.OK) { failure(task, result); return; }
+            Map<String,Product> selected = new HashMap<>();
+            for (Product item : products) {
+                if (!ids.contains(item.id) || item.type == null) continue;
+                Product existing = selected.putIfAbsent(item.id, item);
+                if (existing != null && existing.type != item.type) {
+                    failure(task, Code.FAILED);
+                    return;
+                }
+            }
+            List<Product> ordered = new ArrayList<>();
+            for (String id : ids) if (selected.containsKey(id)) ordered.add(selected.get(id));
+            finish(task, new Result("completed", "", ordered, null, null, null, false));
+        }));
+    }
+
+    private void runPrepareCheckout(Task task) {
+        task.client.owned(task.product, once(task, (result, records) -> prepareCheckout(task, result, records)));
+    }
+
+    private void runReconcile(Task task, String op, String transaction) {
+        task.client.owned("", once(task, (result, records) -> reconcile(task, op, transaction, result, records)));
+    }
+
+    private void runSubscriptions(Task task) {
+        task.client.subscriptions(once(task, (result, records) -> reconcileSubscriptions(task, result, records)));
+    }
+
+    private void prepareCheckout(Task task, Code code, List<Owned> records) {
+        if (code == Code.DISCONNECTED) { reconnect(task, () -> runPrepareCheckout(task)); return; }
         if (code != Code.OK) { failure(task, code); return; }
         for (Owned item : records) {
             if (!task.product.equals(item.product)) continue;
@@ -129,14 +186,20 @@ final class PlayPurchaseFlow {
             return;
         }
         task.client.products(Collections.singletonList(task.product),
-                once(task, (result, products) -> launch(task, result, products, ownsAction)));
+                once(task, (result, products) -> launch(task, result, products)));
     }
 
     private void reconcile(Task task, String op, String transaction, Code code, List<Owned> records) {
+        if (code == Code.DISCONNECTED) { reconnect(task, () -> runReconcile(task, op, transaction)); return; }
         if (code != Code.OK) { failure(task, code); return; }
         Map<String,Owned> purchased = new LinkedHashMap<>();
+        Set<String> pendingIDs = new HashSet<>();
         for (Owned item : records) {
             if (item.state == State.INVALID) { failure(task, Code.FAILED); return; }
+            if (item.state == State.PENDING) {
+                pendingIDs.add(item.id);
+                continue;
+            }
             if (item.state == State.PURCHASED) {
                 if (item.type == null) { failure(task, Code.FAILED); return; }
                 Owned previous = purchased.putIfAbsent(item.id, item);
@@ -147,19 +210,70 @@ final class PlayPurchaseFlow {
             }
         }
         if (op.equals("entitlements")) {
-            finish(task, new Result("completed", "", null, new ArrayList<>(purchased.values()), null, null, false));
+            List<Owned> entitled = new ArrayList<>();
+            for (Owned item : purchased.values()) {
+                if (item.type != ProductType.CONSUMABLE) entitled.add(item);
+            }
+            finish(task, new Result("completed", "", null, entitled, null, null, false));
+            return;
+        }
+        if (op.equals("updates")) {
+            List<Owned> unfinished = new ArrayList<>();
+            for (Owned item : purchased.values()) {
+                if (item.type == ProductType.CONSUMABLE || !item.acknowledged) unfinished.add(item);
+            }
+            finish(task, new Result("completed", "", null, unfinished, null, null, false));
             return;
         }
         Owned item = purchased.get(transaction);
-        if (item == null) { finish(task, status("failed", "Play did not return a matching completed purchase.")); return; }
+        if (item == null) {
+            if (!pendingIDs.contains(transaction) && consumedIDs.contains(transaction)) {
+                finish(task, status("completed", ""));
+                return;
+            }
+            finish(task, status("failed", "Play did not return a matching completed purchase."));
+            return;
+        }
+        if (item.type == ProductType.CONSUMABLE) {
+            runConsume(task, item.id, item.token);
+            return;
+        }
         if (item.acknowledged) { finish(task, status("completed", "")); return; }
-        task.client.acknowledge(item.token, once(task, result -> {
+        runAcknowledge(task, item.token);
+    }
+
+    private void runAcknowledge(Task task, String token) {
+        task.client.acknowledge(token, once(task, result -> {
+            if (result == Code.DISCONNECTED) { reconnect(task, () -> runAcknowledge(task, token)); return; }
             if (result == Code.OK) finish(task, status("completed", ""));
             else failure(task, result);
         }));
     }
 
+    private void runConsume(Task task, String id, String token) {
+        task.client.consume(token, once(task, result -> {
+            if (result == Code.DISCONNECTED) { reconnect(task, () -> runConsume(task, id, token)); return; }
+            if (result == Code.OK || result == Code.NOT_OWNED) {
+                rememberConsumed(id);
+                finish(task, status("completed", ""));
+            } else {
+                failure(task, result);
+            }
+        }));
+    }
+
+    private void rememberConsumed(String id) {
+        if (id == null || id.isEmpty()) return;
+        consumedIDs.remove(id);
+        consumedIDs.add(id);
+        if (consumedIDs.size() > MAX_CONSUMED_IDS) {
+            Iterator<String> it = consumedIDs.iterator();
+            if (it.hasNext()) { it.next(); it.remove(); }
+        }
+    }
+
     private void reconcileSubscriptions(Task task, Code code, List<Owned> records) {
+        if (code == Code.DISCONNECTED) { reconnect(task, () -> runSubscriptions(task)); return; }
         if (code != Code.OK) { failure(task, code); return; }
         Map<String,Owned> activeSubs = new LinkedHashMap<>();
         for (Owned item : records) {
@@ -173,8 +287,9 @@ final class PlayPurchaseFlow {
         finish(task, new Result("completed", "", null, null, new ArrayList<>(activeSubs.values()), null, false));
     }
 
-    private void launch(Task task, Code code, List<Product> products, BooleanSupplier ownsAction) {
-        if (!ownsAction.getAsBoolean()) {
+    private void launch(Task task, Code code, List<Product> products) {
+        if (code == Code.DISCONNECTED) { reconnect(task, () -> runPrepareCheckout(task)); return; }
+        if (!task.ownsAction.getAsBoolean()) {
             failure(task, Code.CANCELLED);
             return;
         }
@@ -197,7 +312,7 @@ final class PlayPurchaseFlow {
         for (Owned item : records) {
             if (!task.product.equals(item.product)) continue;
             boolean invalidType = (item.type != null && item.type != task.productType)
-                    || (task.productType == ProductType.NON_CONSUMABLE && item.autoRenewing);
+                    || (task.productType != ProductType.AUTO_RENEWABLE && item.autoRenewing);
             if (item.state == State.INVALID || invalidType
                     || (match != null && (match.state != item.state || !match.id.equals(item.id)))) {
                 failure(task, Code.FAILED);
@@ -213,9 +328,14 @@ final class PlayPurchaseFlow {
         }
         // Play's listener is app-wide. Confirm the callback in the current
         // ownership query before returning a transaction to Go.
-        String expected = match.id;
+        task.confirming = true;
+        confirmOwned(task, match.id);
+    }
+
+    private void confirmOwned(Task task, String expected) {
         deadline(task, 30_000);
         task.client.owned(task.product, once(task, (result, owned) -> {
+            if (result == Code.DISCONNECTED) { reconnect(task, () -> confirmOwned(task, expected)); return; }
             if (result != Code.OK) { failure(task, result); return; }
             Owned confirmed = null;
             for (Owned item : owned) {
@@ -291,11 +411,24 @@ final class PlayPurchaseFlow {
         if (active != task) return false;
         active = null;
         task.cancelTimeout.run();
+        closeClient(task);
+        return true;
+    }
+
+    private static void closeClient(Task task) {
         if (task.client != null) {
-            try { task.client.close(); }
+            Client c = task.client;
+            task.client = null;
+            try { c.close(); }
             catch (RuntimeException ignored) { }
         }
-        return true;
+    }
+
+    void hostStopped() {
+        Task task = active;
+        if (task != null && "purchase".equals(task.operation) && !task.launched && !task.confirming && !task.ownsAction.getAsBoolean()) {
+            failure(task, Code.CANCELLED);
+        }
     }
 
     void close() {
@@ -305,14 +438,17 @@ final class PlayPurchaseFlow {
 
     private static final class Task {
         final String operation, product;
+        final BooleanSupplier ownsAction;
         final Consumer<Result> reply;
         Client client;
         ProductType productType;
         Runnable cancelTimeout = () -> {};
         boolean launched;
+        boolean confirming;
         int deadline;
-        Task(String operation, String product, Consumer<Result> reply) {
-            this.operation=operation; this.product=product; this.reply=reply;
+        int reconnects;
+        Task(String operation, String product, BooleanSupplier ownsAction, Consumer<Result> reply) {
+            this.operation=operation; this.product=product; this.ownsAction=ownsAction; this.reply=reply;
         }
     }
 }

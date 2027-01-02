@@ -107,7 +107,7 @@ var rendererSourceFiles = []string{
 	"GofastrWebLinks.swift", "GofastrARPlacement.swift", "GofastrPushInbox.swift", "GofastrNotifications.swift", "GofastrClipboard.swift",
 	"GofastrPDFPreview.swift", "GofastrPrint.swift",
 	"GofastrStoreReview.swift", "GofastrPasskeys.swift", "GofastrAudio.swift",
-	"GofastrSystemHandoff.swift", "GofastrKeepAwake.swift", "GofastrScreenOrientation.swift", "GofastrStatusBar.swift", "GofastrWindowBrightness.swift", "GofastrBluetoothLE.swift",
+	"GofastrSystemHandoff.swift", "GofastrKeepAwake.swift", "GofastrScreenOrientation.swift", "GofastrStatusBar.swift", "GofastrWindowBrightness.swift", "GofastrBluetoothLE.swift", "GofastrNFC.swift", "GofastrMotion.swift", "GofastrMediaControls.swift", "GofastrVideo.swift",
 }
 
 func readSource(t *testing.T, fsys fs.FS, name string) string {

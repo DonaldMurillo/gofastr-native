@@ -38,6 +38,7 @@ func mergeIOSExtensionPlist(a app) (app, []string) {
 		"NSCameraUsageDescription":            a.CameraUsage,
 		"NSMicrophoneUsageDescription":        a.MicrophoneUsage,
 		"NSLocalNetworkUsageDescription":      a.IOSLocalNetworkUsage,
+		"NSMotionUsageDescription":            a.IOSMotionUsage,
 		"NSPhotoLibraryUsageDescription":      a.PhotoLibraryUsage,
 		"NSSpeechRecognitionUsageDescription": a.SpeechUsage,
 	}
@@ -52,6 +53,7 @@ func mergeIOSExtensionPlist(a app) (app, []string) {
 	owned(a.SecureStorage, "NSFaceIDUsageDescription")
 	owned(a.Location, "NSLocationWhenInUseUsageDescription")
 	owned(a.BluetoothLE, "NSBluetoothAlwaysUsageDescription")
+	owned(a.IOSNFC, "NFCReaderUsageDescription")
 	definitions := slices.Clone(a.Extensions)
 	slices.SortStableFunc(definitions, func(x, y compiledExtension) int { return cmp.Compare(x.manifest.Name, y.manifest.Name) })
 	services := slices.Clone(a.IOSBonjourServices)

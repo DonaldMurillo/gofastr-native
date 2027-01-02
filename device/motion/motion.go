@@ -25,8 +25,9 @@ type Acceleration struct {
 	X float64 `json:"x"`
 	Y float64 `json:"y"`
 	Z float64 `json:"z"`
-	// TimestampNanos is the Android sample time in nanoseconds on the
-	// elapsedRealtimeNanos clock. It measures time since boot, including sleep.
+	// TimestampNanos is the sample time in nanoseconds on the platform's
+	// monotonic boot clock (Android elapsedRealtimeNanos or iOS CoreMotion /
+	// ProcessInfo.systemUptime). Use timestamp differences for elapsed time.
 	TimestampNanos int64 `json:"timestampNanos"`
 }
 

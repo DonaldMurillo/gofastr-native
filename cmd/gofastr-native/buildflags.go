@@ -24,6 +24,8 @@ type buildFlags struct {
 	androidLocalNetwork       *bool
 	androidTargetAPI          *int
 	androidNFC                *bool
+	iosNFC                    *bool
+	iosNFCUsage               *string
 	androidSteps              *bool
 	location                  *bool
 	locationUsage             *string
@@ -36,7 +38,7 @@ type buildFlags struct {
 	platform, pkg, id, name, version, out, hostTemplate, renderer                   *string
 	cameraUsage, microphoneUsage, urlScheme, biometricUsage                         *string
 	photoLibraryUsage, speechUsage                                                  *string
-	iosLocalNetworkUsage, iosBonjourServices                                        *string
+	iosLocalNetworkUsage, iosMotionUsage, iosBonjourServices                        *string
 	iosPrivacyManifest                                                              *string
 	iosAppIntents                                                                   *string
 	iosNonExemptEncryption                                                          *bool
@@ -77,6 +79,8 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		androidLocalNetwork:       fs.Bool("android-local-network", false, "enable local network permission requests on native Android"),
 		androidTargetAPI:          fs.Int("android-target-api", defaultAndroidTargetAPI, "Android target SDK version"),
 		androidNFC:                fs.Bool("android-nfc", false, "enable foreground NFC NDEF tag reading and writing on native Android"),
+		iosNFC:                    fs.Bool("ios-nfc", false, "enable foreground CoreNFC NDEF tag reading and writing on native iOS"),
+		iosNFCUsage:               fs.String("ios-nfc-usage", "", "NFCReaderUsageDescription purpose text; required with --ios-nfc on native iOS"),
 		androidSteps:              fs.Bool("android-steps", false, "enable opt-in foreground step counter sensor on native Android"),
 		location:                  fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
 		locationUsage:             fs.String("location-usage", "", "location purpose text; required on iOS, with --android-geofences, and with --android-background-location; optional on Android"),
@@ -95,6 +99,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		cameraUsage:               fs.String("camera-usage", defaultCameraUsage, "iOS camera purpose string; empty disables native camera"),
 		photoLibraryUsage:         fs.String("photo-library-usage", "", "iOS purpose text for browsing photo albums and items"),
 		iosLocalNetworkUsage:      fs.String("ios-local-network-usage", "", "iOS local network purpose text for peer-to-peer and LAN hosting"),
+		iosMotionUsage:            fs.String("ios-motion-usage", "", "iOS Motion & Fitness purpose text (NSMotionUsageDescription) for barometer and step-counter sensors"),
 		iosBonjourServices:        fs.String("ios-bonjour-services", "", "comma-separated Bonjour service types for iOS NSBonjourServices (e.g. _app._tcp,_app._udp)"),
 		iosPrivacyManifest:        fs.String("ios-privacy-manifest", "", "optional iOS PrivacyInfo.xcprivacy XML plist override"),
 		iosAppIntents:             fs.String("ios-app-intents", "", "run a Go command package declaring App Shortcuts (native iOS)"),
@@ -129,7 +134,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		shot:                      fs.String("screenshot", "", "screenshot path"),
 		existingApp:               fs.String("app", "", "existing signed iOS device app (doctor only)"),
 		icon:                      fs.String("icon", "", "app icon: a square PNG (512 to 4096px for Android, at least 512px for macOS, 1024px opaque for iOS)"),
-		notifyIcon:                fs.Bool("notification-area-icon", false, "show a notification-area icon on Windows with the native or gpu renderer"),
+		notifyIcon:                fs.Bool("notification-area-icon", false, "show a notification-area icon on Windows (native or gpu) or Linux (native)"),
 		require:                   fs.String("require", "", "required iOS device features (doctor only)"),
 		devices:                   fs.Bool("devices", false, "list attached devices (doctor only; starts the adb server)"),
 		wait:                      fs.Duration("wait", 8*time.Second, "wait before the screenshot"),
@@ -150,7 +155,15 @@ var doctorRejectedBuildRunDevFlags = []string{
 	"ios-app-intents",
 	"android-local-network", "android-target-api", "arcore-aar", "android-document-scan", "android-background-audio", "android-screen-share", "picture-in-picture", "contacts",
 	"android-health-rationale", "app-link-hosts", "android-oauth-redirect-uri", "android-passkeys-rp-id",
-	"ios-passkeys-rp-id", "android-background-jobs", "android-geofences", "android-background-location", "android-steps",
+	"ios-passkeys-rp-id", "ios-nfc", "ios-nfc-usage", "android-background-jobs", "android-geofences", "android-background-location", "android-steps",
+}
+
+func notificationAreaAllowed(sub, platform, renderer string) bool {
+	if sub != "build" && sub != "run" {
+		return false
+	}
+	return (platform == "windows" && (renderer == "native" || renderer == "gpu")) ||
+		(platform == "linux" && renderer == "native")
 }
 
 // validate runs the checks that need no go tool or file system beyond
@@ -171,8 +184,8 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 	if *f.devices && sub != "doctor" {
 		return fail("--devices is only supported by doctor")
 	}
-	if f.given("notification-area-icon") && ((sub != "build" && sub != "run") || p != "windows" || (r != "native" && r != "gpu")) {
-		return fail("--notification-area-icon requires build or run with --platform windows and --renderer native or gpu")
+	if f.given("notification-area-icon") && !notificationAreaAllowed(sub, p, r) {
+		return fail("--notification-area-icon requires build or run with --platform windows (--renderer native or gpu) or --platform linux (--renderer native)")
 	}
 	if (sub != "build" && sub != "run") && (f.given("ios-privacy-manifest") || f.given("ios-non-exempt-encryption")) {
 		return fail("--ios-privacy-manifest and --ios-non-exempt-encryption apply only to build and run")
@@ -251,13 +264,17 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 	if *f.wait < 0 {
 		return fail("--wait must not be negative")
 	}
-	for _, u := range []struct{ name, val, empty string }{
-		{"camera-usage", *f.cameraUsage, "disables native camera access"},
-		{"photo-library-usage", *f.photoLibraryUsage, "omits the photo library purpose"},
-		{"microphone-usage", *f.microphoneUsage, "disables microphone access"},
-		{"speech-usage", *f.speechUsage, "disables speech recognition"},
+	for _, u := range []struct {
+		name, val, empty string
+		iosNativeOnly    bool
+	}{
+		{"camera-usage", *f.cameraUsage, "disables native camera access", false},
+		{"photo-library-usage", *f.photoLibraryUsage, "omits the photo library purpose", false},
+		{"microphone-usage", *f.microphoneUsage, "disables microphone access", false},
+		{"speech-usage", *f.speechUsage, "disables speech recognition", false},
+		{"ios-motion-usage", *f.iosMotionUsage, "disables barometer and step-counter access", true},
 	} {
-		if err := validateUsage(u.name, u.val, u.empty); err != nil {
+		if err := validateUsageFlag(u.name, u.val, u.empty, u.iosNativeOnly, isIOS, r); err != nil {
 			return fail(err.Error())
 		}
 	}
@@ -378,7 +395,8 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.TargetSDK = *f.androidTargetAPI
 	a.Renderer, a.DebugTrace = *f.renderer, *f.debugTrace
 	a.CameraUsage, a.PhotoLibraryUsage = strings.TrimSpace(*f.cameraUsage), strings.TrimSpace(*f.photoLibraryUsage)
-	a.IOSLocalNetworkUsage, a.MicrophoneUsage, a.SpeechUsage = strings.TrimSpace(*f.iosLocalNetworkUsage), strings.TrimSpace(*f.microphoneUsage), strings.TrimSpace(*f.speechUsage)
+	a.IOSLocalNetworkUsage, a.IOSMotionUsage = strings.TrimSpace(*f.iosLocalNetworkUsage), strings.TrimSpace(*f.iosMotionUsage)
+	a.MicrophoneUsage, a.SpeechUsage = strings.TrimSpace(*f.microphoneUsage), strings.TrimSpace(*f.speechUsage)
 	if a.IOSBonjourServices, err = parseIOSBonjourServices(*f.iosBonjourServices); err != nil {
 		return fail(2, err)
 	}
@@ -410,6 +428,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.AndroidBackgroundAudio, a.PictureInPicture = *f.androidBackgroundAudio, *f.pictureInPicture
 	a.AndroidScreenShare = *f.androidScreenShare
 	a.BluetoothLE, a.BluetoothUsage, a.AndroidNFC, a.AndroidSteps = *f.bluetoothLE, strings.TrimSpace(*f.bluetoothUsage), *f.androidNFC, *f.androidSteps
+	a.IOSNFC, a.IOSNFCUsage = *f.iosNFC, strings.TrimSpace(*f.iosNFCUsage)
 	if err := validateDeviceFeatures(a, *f.platform); err != nil {
 		return fail(2, err)
 	}

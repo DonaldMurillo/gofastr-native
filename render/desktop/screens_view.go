@@ -3,6 +3,7 @@ package desktop
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -106,7 +107,12 @@ func (w *screens) build() View {
 	return View{
 		Title: title, Content: content, Focus: focus, Close: w.close, FullBleed: frameFullBleed(frame), resize: w.resized, viewport: w.viewportChanged, visibility: w.visibilityChanged, fileDrops: w.fileDrops,
 		appMenu: w.screenAppMenu(frame), notificationArea: tray,
-		teardown: w.controller.FinalizeKeepAwake,
+		teardown: func() error {
+			if w.services.CancelPending != nil {
+				w.services.CancelPending()
+			}
+			return w.controller.FinalizeKeepAwake()
+		},
 		shortcut: func(focus, dialog string, letter byte, shift bool) bool {
 			return w.pressScreenShortcut(frame, focus, dialog, letter, shift)
 		},
@@ -263,18 +269,67 @@ func (w *screens) frameNode(frame nativeframe.Frame) Node {
 		body = w.paneNodeInWindow(frame.Panes[0], false, leadingTop)
 	}
 	main := VStack(0, body, Status(frame.Status))
-	if len(frame.Tabs) == 0 {
-		return main
+	content := main
+	if len(frame.Tabs) > 0 {
+		labels := make([]string, len(frame.Tabs))
+		for i, tab := range frame.Tabs {
+			labels[i] = tab.Label
+		}
+		leadingInset := 0
+		if frameFullBleed(frame) && w.titlebar.Leading > 0 {
+			leadingInset = int(math.Ceil(w.titlebar.Leading))
+		}
+		content = TabStrip("tabs", Tabs{Labels: labels, Selected: max(0, frame.ActiveTab), Change: w.controller.OpenTab, LeadingInset: leadingInset}, main)
 	}
-	labels := make([]string, len(frame.Tabs))
-	for i, tab := range frame.Tabs {
-		labels[i] = tab.Label
+	if bar, ok := w.inlineAppMenuBar(w.screenAppMenu(frame)); ok {
+		return VStack(0, bar, content)
 	}
-	leadingInset := 0
-	if frameFullBleed(frame) && w.titlebar.Leading > 0 {
-		leadingInset = int(math.Ceil(w.titlebar.Leading))
+	return content
+}
+
+func (w *screens) showsInlineAppMenu() bool {
+	if w.inlineAppMenu != nil {
+		return *w.inlineAppMenu
 	}
-	return TabStrip("tabs", Tabs{Labels: labels, Selected: max(0, frame.ActiveTab), Change: w.controller.OpenTab, LeadingInset: leadingInset}, main)
+	return runtime.GOOS == "linux"
+}
+
+func (w *screens) inlineAppMenuBar(menu screenAppMenu) (Node, bool) {
+	if !w.showsInlineAppMenu() || len(menu.pane.AppMenu) == 0 {
+		return Node{}, false
+	}
+	enabled := menu.state.Allowed()
+	paneKey := menu.pane.Key
+	level := menu.pane.Level
+	buttons := make([]Node, 0, len(menu.pane.AppMenu)+1)
+	for i, group := range menu.pane.AppMenu {
+		items := make([]MenuItem, 0, len(group.Entries))
+		for _, entry := range group.Entries {
+			actionID := entry.ActionID
+			items = append(items, MenuItem{
+				Label:    entry.Label,
+				Disabled: !enabled,
+				Action: func() {
+					w.invokeInlineAppMenu(paneKey, level, actionID)
+				},
+			})
+		}
+		buttons = append(buttons, MenuButton(fmt.Sprintf("appmenu-%d", i), Menu{
+			Label: group.Label,
+			Items: items,
+		}).Width(buttonWidth(group.Label)+18))
+	}
+	buttons = append(buttons, Node{})
+	return HStack(4, buttons...).Height(34).Padding(2), true
+}
+
+func (w *screens) invokeInlineAppMenu(paneKey string, level int, actionID string) {
+	frame := w.controller.Frame(w.wide)
+	cur := w.screenAppMenu(frame)
+	if !cur.state.Allowed() || cur.action == nil || cur.pane.Key != paneKey || cur.pane.Level != level || !appMenuHasAction(cur.pane.AppMenu, actionID) {
+		return
+	}
+	cur.action(level, actionID)
 }
 
 // paneNode draws one screen of the window: a toolbar with Back, the

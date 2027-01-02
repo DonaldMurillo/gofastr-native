@@ -134,6 +134,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 optStr(json, "revision"),
                 json.optBoolean("autoSave", false),
                 json.optBoolean("hideSaveButton", false),
+                json.optBoolean("chromeOnFocus", false),
                 draft == null ? null : new BlockEditorCore.Draft(optStr(draft, "title"), optStr(draft, "markdown")),
                 parseTokens(json.optJSONArray("tokens")),
                 triggers,
@@ -274,6 +275,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         };
         private final List<BlockEditorCore.Block> blocks = new ArrayList<>();
         private final List<EditText> blockInputs = new ArrayList<>();
+        private final List<Runnable> tableBarUpdaters = new ArrayList<>();
         private final Map<BlockEditorCore.Block, SpannableStringBuilder> blockSpannables = new IdentityHashMap<>();
         private BlockEditorCore.Block activeBlock;
         private EditText activeBlockInput;
@@ -306,6 +308,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         private boolean visibleCheckPosted;
         private final ViewTreeObserver.OnScrollChangedListener scrollListener = this::scheduleVisibleCheck;
         private final ViewTreeObserver.OnGlobalLayoutListener layoutListener = this::scheduleVisibleCheck;
+        private final ViewTreeObserver.OnGlobalFocusChangeListener focusListener = (oldFocus, newFocus) -> scheduleFocusChromeUpdate();
 
         EditorView(ExtensionHost host, BlockEditorCore.Bridge saveBridge) {
             this.host = host;
@@ -399,6 +402,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 }
             });
             titleInput.setOnFocusChangeListener((v, hasFocus) -> {
+                updateFocusChrome();
                 if (!hasFocus) showWaitingText();
             });
             root.addView(titleInput);
@@ -478,6 +482,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 public void onViewAttachedToWindow(View view) {
                     view.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
                     view.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
+                    view.getViewTreeObserver().addOnGlobalFocusChangeListener(focusListener);
                     scheduleVisibleCheck();
                 }
 
@@ -485,6 +490,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 public void onViewDetachedFromWindow(View view) {
                     view.getViewTreeObserver().removeOnScrollChangedListener(scrollListener);
                     view.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
+                    view.getViewTreeObserver().removeOnGlobalFocusChangeListener(focusListener);
                 }
             });
         }
@@ -528,6 +534,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
             showText(!sameDocument || modeChanged);
             if (sameDocument && !modeChanged && (picturesChanged || fewer)) rebuildBlocks(-1, -1);
+            updateFocusChrome();
         }
 
         private boolean savesItself() {
@@ -721,6 +728,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             if (root.isAttachedToWindow()) {
                 root.getViewTreeObserver().removeOnScrollChangedListener(scrollListener);
                 root.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
+                root.getViewTreeObserver().removeOnGlobalFocusChangeListener(focusListener);
             }
             disposed = true;
             emit = null;
@@ -789,11 +797,37 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             boolean showSave = canSave && !doc.hideSaveButton;
             saveButton.setVisibility(showSave ? View.VISIBLE : View.GONE);
             saveButton.setEnabled(showSave && !saveCoordinator.isSaving());
-            toolbarScroll.setVisibility(doc.readOnly ? View.GONE : View.VISIBLE);
             if (pictureToolbarButton != null) pictureToolbarButton.setVisibility(doc.canAddPictures() ? View.VISIBLE : View.GONE);
             rebuildCustomToolbarActions();
+            updateFocusChrome();
             if (doc.readOnly) {
                 dismissTriggerUI(false);
+            }
+        }
+
+        private boolean isEmptyDocument() {
+            return blocks.isEmpty() || (blocks.size() == 1
+                && "paragraph".equals(blocks.get(0).kind)
+                && blocks.get(0).text.trim().isEmpty());
+        }
+
+        private boolean hasEditorFocus() {
+            if (titleInput != null && titleInput.hasFocus()) return true;
+            if (activeBlockInput != null && activeBlockInput.hasFocus()) return true;
+            if (toolbarScroll != null && toolbarScroll.findFocus() != null) return true;
+            return blocksContainer != null && blocksContainer.findFocus() != null;
+        }
+
+        private void scheduleFocusChromeUpdate() {
+            host.post(this::updateFocusChrome);
+        }
+
+        private void updateFocusChrome() {
+            if (disposed || doc == null || toolbarScroll == null) return;
+            boolean show = !doc.readOnly && (!doc.chromeOnFocus || hasEditorFocus() || isEmptyDocument());
+            toolbarScroll.setVisibility(show ? View.VISIBLE : View.GONE);
+            for (Runnable updateBar : tableBarUpdaters) {
+                updateBar.run();
             }
         }
 
@@ -865,6 +899,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
         private void updateStatus() {
             if (doc == null) return;
+            updateFocusChrome();
             scheduleAutoSave();
             // Saves that follow every pause would interrupt a screen reader.
             String newer = "Newer version available";
@@ -1009,6 +1044,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 }
             }
             pictureRows.clear();
+            tableBarUpdaters.clear();
             tableActive.keySet().retainAll(blocks);
             rebuilding = true;
             try {
@@ -1279,8 +1315,10 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                         }
                         activeBlock = block;
                         activeBlockInput = input;
+                        updateFocusChrome();
                     } else {
                         showWaitingText();
+                        host.post(this::updateFocusChrome);
                     }
                 });
                 input.setOnKeyListener((v, keyCode, event) -> {
@@ -2238,8 +2276,10 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                                 activeBlockInput = null;
                                 dismissTriggerUI(false);
                                 refresh[0].run();
+                                updateFocusChrome();
                             } else {
                                 showWaitingText();
+                                host.post(this::updateFocusChrome);
                             }
                         });
                         input.addTextChangedListener(new SimpleTextWatcher() {
@@ -2352,6 +2392,10 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 barLp.topMargin = host.dp(4);
                 column.addView(barScroll, barLp);
+                Runnable updateBar = () -> barScroll.setVisibility(
+                    (doc != null && !doc.readOnly && (!doc.chromeOnFocus || column.findFocus() != null)) ? View.VISIBLE : View.GONE);
+                tableBarUpdaters.add(updateBar);
+                updateBar.run();
 
                 if (pendingCell != null && pendingCell.block == block) {
                     CellRef want = pendingCell;
