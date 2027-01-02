@@ -134,6 +134,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 optStr(json, "revision"),
                 json.optBoolean("autoSave", false),
                 json.optBoolean("hideSaveButton", false),
+                json.optBoolean("chromeOnFocus", false),
                 draft == null ? null : new BlockEditorCore.Draft(optStr(draft, "title"), optStr(draft, "markdown")),
                 parseTokens(json.optJSONArray("tokens")),
                 triggers,
@@ -399,6 +400,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 }
             });
             titleInput.setOnFocusChangeListener((v, hasFocus) -> {
+                updateFocusChrome();
                 if (!hasFocus) showWaitingText();
             });
             root.addView(titleInput);
@@ -789,12 +791,30 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             boolean showSave = canSave && !doc.hideSaveButton;
             saveButton.setVisibility(showSave ? View.VISIBLE : View.GONE);
             saveButton.setEnabled(showSave && !saveCoordinator.isSaving());
-            toolbarScroll.setVisibility(doc.readOnly ? View.GONE : View.VISIBLE);
             if (pictureToolbarButton != null) pictureToolbarButton.setVisibility(doc.canAddPictures() ? View.VISIBLE : View.GONE);
             rebuildCustomToolbarActions();
+            updateFocusChrome();
             if (doc.readOnly) {
                 dismissTriggerUI(false);
             }
+        }
+
+        private boolean isEmptyDocument() {
+            return blocks.isEmpty() || (blocks.size() == 1
+                && "paragraph".equals(blocks.get(0).kind)
+                && blocks.get(0).text.trim().isEmpty());
+        }
+
+        private boolean hasEditorFocus() {
+            if (titleInput != null && titleInput.hasFocus()) return true;
+            if (activeBlockInput != null && activeBlockInput.hasFocus()) return true;
+            return blocksContainer != null && blocksContainer.findFocus() != null;
+        }
+
+        private void updateFocusChrome() {
+            if (doc == null || toolbarScroll == null) return;
+            boolean show = !doc.readOnly && (!doc.chromeOnFocus || hasEditorFocus() || isEmptyDocument());
+            toolbarScroll.setVisibility(show ? View.VISIBLE : View.GONE);
         }
 
         private void rebuildCustomToolbarActions() {
@@ -1279,8 +1299,10 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                         }
                         activeBlock = block;
                         activeBlockInput = input;
+                        updateFocusChrome();
                     } else {
                         showWaitingText();
+                        host.post(this::updateFocusChrome);
                     }
                 });
                 input.setOnKeyListener((v, keyCode, event) -> {
@@ -2238,8 +2260,10 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                                 activeBlockInput = null;
                                 dismissTriggerUI(false);
                                 refresh[0].run();
+                                updateFocusChrome();
                             } else {
                                 showWaitingText();
+                                host.post(this::updateFocusChrome);
                             }
                         });
                         input.addTextChangedListener(new SimpleTextWatcher() {

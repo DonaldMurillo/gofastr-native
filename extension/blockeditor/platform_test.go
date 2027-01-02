@@ -2797,3 +2797,59 @@ func runChecks(_ e: EditorDriver) {
 `
 	runBlockEditorCatalyst(t, program, "PASS: block editor hideSaveButton and flush")
 }
+
+func TestUIKitEditorChromeOnFocus(t *testing.T) {
+	t.Parallel()
+	const program = `
+func isEffectivelyHidden(_ view: UIView?) -> Bool {
+    var cur = view
+    while let v = cur {
+        if v.isHidden { return true }
+        cur = v.superview
+    }
+    return false
+}
+
+func runChecks(_ e: EditorDriver) {
+    let md = "Paragraph text\n\n| A | B |\n|---|---|\n| 1 | 2 |"
+    let opts: [String: Any] = ["autoSave": true, "hideSaveButton": true, "chromeOnFocus": true]
+    e.open("doc-focus", md, extra: opts)
+
+    let addBtn = e.identified("gofastr.blockeditor.add_block").first
+    let tableAddRow = e.identified("gofastr.blockeditor.table.add_row").first
+    check(isEffectivelyHidden(addBtn), "Add block must stay hidden while unfocused on non-empty doc")
+    check(isEffectivelyHidden(tableAddRow), "Table action bar must stay hidden while unfocused")
+
+    // Focusing a text block reveals Add block while keeping the table action bar hidden.
+    e.focus(0, cursor: 0)
+    e.settle(0.05)
+    check(!isEffectivelyHidden(addBtn), "Add block must appear when editing a text block")
+    check(isEffectivelyHidden(tableAddRow), "Table action bar must remain hidden when editing a non-table block")
+
+    // Focusing a table cell reveals the table action bar.
+    if let cell = e.identified("gofastr.blockeditor.table.cell.1.0").first as? UITextField {
+        cell.becomeFirstResponder()
+        e.settle(0.05)
+        check(!isEffectivelyHidden(tableAddRow), "Table action bar must appear when editing a table cell")
+        cell.resignFirstResponder()
+        e.settle(0.05)
+        check(isEffectivelyHidden(tableAddRow), "Table action bar must hide again after blur")
+    } else {
+        fatalError("missing table cell")
+    }
+
+    // Blurring hides Add block again on a non-empty doc.
+    e.window.endEditing(true)
+    e.settle(0.05)
+    check(isEffectivelyHidden(addBtn), "Add block must hide again after blur")
+
+    // An empty document keeps Add block visible so users can start writing.
+    e.open("doc-empty", "", extra: opts)
+    let emptyAdd = e.identified("gofastr.blockeditor.add_block").first
+    check(!isEffectivelyHidden(emptyAdd), "Empty document should still show Add block")
+
+    print("PASS: block editor chromeOnFocus")
+}
+`
+	runBlockEditorCatalyst(t, program, "PASS: block editor chromeOnFocus")
+}
