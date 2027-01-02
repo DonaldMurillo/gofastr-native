@@ -390,7 +390,8 @@ protocol MobileBluetoothCentralProvider: AnyObject {
     func stopScan()
     func retrievePeripheral(identifier: UUID) -> MobileBluetoothPeripheral?
     func connect(_ peripheral: MobileBluetoothPeripheral)
-    func cancelConnection(_ peripheral: MobileBluetoothPeripheral)
+    @discardableResult
+    func cancelConnection(_ peripheral: MobileBluetoothPeripheral) -> Bool
     func dispose()
 }
 
@@ -515,7 +516,7 @@ final class MobileBluetoothLEController {
             scheduleTimer: scheduleTimer,
             nowNanos: nowNanos,
             connectPeripheral: { [weak self] peripheral in self?.provider?.connect(peripheral) },
-            cancelPeripheralConnection: { [weak self] peripheral in self?.provider?.cancelConnection(peripheral) },
+            cancelPeripheralConnection: { [weak self] peripheral in self?.provider?.cancelConnection(peripheral) ?? false },
             retrievePeripheral: { [weak self] uuid in self?.provider?.retrievePeripheral(identifier: uuid) },
             currentCentralState: { [weak self] in self?.provider?.state ?? .unknown },
             currentCentralAuth: { [weak self] in self?.provider?.authorization ?? .restricted }
@@ -1032,8 +1033,14 @@ final class CoreBluetoothPeripheralAdapter: NSObject, MobileBluetoothPeripheral,
 }
 
 final class CoreBluetoothCentralProvider: NSObject, MobileBluetoothCentralProvider, CBCentralManagerDelegate {
+    private final class WeakPeripheralAdapter {
+        weak var value: CoreBluetoothPeripheralAdapter?
+        init(_ value: CoreBluetoothPeripheralAdapter) { self.value = value }
+    }
+
     private var central: CBCentralManager!
-    private var adapters: [UUID: CoreBluetoothPeripheralAdapter] = [:]
+    private var adapters: [UUID: WeakPeripheralAdapter] = [:]
+    private var activeConnections: [UUID: CoreBluetoothPeripheralAdapter] = [:]
     var onStateChange: ((MobileBluetoothCentralState) -> Void)?
     var onDiscover: ((MobileBluetoothAdvertisement) -> Void)?
     var onConnect: ((MobileBluetoothPeripheral) -> Void)?
@@ -1058,11 +1065,17 @@ final class CoreBluetoothCentralProvider: NSObject, MobileBluetoothCentralProvid
     }
 
     private func wrap(_ peripheral: CBPeripheral) -> CoreBluetoothPeripheralAdapter {
-        if let existing = adapters[peripheral.identifier], existing.raw === peripheral {
+        if let active = activeConnections[peripheral.identifier], active.raw === peripheral {
+            return active
+        }
+        if let existing = adapters[peripheral.identifier]?.value, existing.raw === peripheral {
             return existing
         }
+        if adapters.count >= MobileBluetoothLEBounds.maxKnownDevices {
+            adapters = adapters.filter { $0.value.value != nil }
+        }
         let adapter = CoreBluetoothPeripheralAdapter(peripheral)
-        adapters[peripheral.identifier] = adapter
+        adapters[peripheral.identifier] = WeakPeripheralAdapter(adapter)
         return adapter
     }
 
@@ -1089,25 +1102,32 @@ final class CoreBluetoothCentralProvider: NSObject, MobileBluetoothCentralProvid
 
     func connect(_ peripheral: MobileBluetoothPeripheral) {
         guard let adapted = peripheral as? CoreBluetoothPeripheralAdapter else { return }
-        adapters[adapted.identifier] = adapted
+        activeConnections[adapted.identifier] = adapted
+        adapters[adapted.identifier] = WeakPeripheralAdapter(adapted)
         central.connect(adapted.raw, options: nil)
     }
 
-    func cancelConnection(_ peripheral: MobileBluetoothPeripheral) {
-        guard let adapted = peripheral as? CoreBluetoothPeripheralAdapter else { return }
+    @discardableResult
+    func cancelConnection(_ peripheral: MobileBluetoothPeripheral) -> Bool {
+        guard let adapted = peripheral as? CoreBluetoothPeripheralAdapter else { return false }
         if central.state == .poweredOn && adapted.raw.state != .disconnected {
+            activeConnections[adapted.identifier] = adapted
             central.cancelPeripheralConnection(adapted.raw)
+            return true
         }
+        activeConnections.removeValue(forKey: adapted.identifier)
+        return false
     }
 
     func dispose() {
         stopScan()
-        for adapter in adapters.values {
+        for adapter in activeConnections.values {
             adapter.detachDelegate()
             if central.state == .poweredOn && adapter.raw.state != .disconnected {
                 central.cancelPeripheralConnection(adapter.raw)
             }
         }
+        activeConnections.removeAll()
         adapters.removeAll()
         central.delegate = nil
         onStateChange = nil
@@ -1118,7 +1138,11 @@ final class CoreBluetoothCentralProvider: NSObject, MobileBluetoothCentralProvid
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        onStateChange?(mapCentralState(central.state))
+        let mapped = mapCentralState(central.state)
+        if mapped != .poweredOn && mapped != .unknown {
+            activeConnections.removeAll()
+        }
+        onStateChange?(mapped)
     }
 
     func centralManager(_ central: CBCentralManager,
@@ -1141,15 +1165,19 @@ final class CoreBluetoothCentralProvider: NSObject, MobileBluetoothCentralProvid
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        onConnect?(wrap(peripheral))
+        let adapter = wrap(peripheral)
+        activeConnections[peripheral.identifier] = adapter
+        onConnect?(adapter)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        onFailToConnect?(wrap(peripheral), error)
+        let adapter = activeConnections.removeValue(forKey: peripheral.identifier) ?? wrap(peripheral)
+        onFailToConnect?(adapter, error)
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        onDisconnect?(wrap(peripheral), error)
+        let adapter = activeConnections.removeValue(forKey: peripheral.identifier) ?? wrap(peripheral)
+        onDisconnect?(adapter, error)
     }
 }
 #endif

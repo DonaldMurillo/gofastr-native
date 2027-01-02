@@ -9,6 +9,7 @@ final class MobileBluetoothLEGattCoordinator {
         let peripheral: MobileBluetoothPeripheral
         var id: String?
         var connected = false
+        var connectionInitiated = false
         var closed = false
         var discoveredServices: [MobileBluetoothService] = []
         var serviceIndexByUUID: [String: MobileBluetoothService] = [:]
@@ -40,6 +41,7 @@ final class MobileBluetoothLEGattCoordinator {
         var awaitingPermission: Bool
         var started = false
         var settled = false
+        var waitingForDisconnect = false
         var session: Session?
         var timer: MobileBluetoothTimer?
         var readinessTimer: MobileBluetoothTimer?
@@ -69,13 +71,14 @@ final class MobileBluetoothLEGattCoordinator {
     private let lookupPeripheral: (String) -> (UUID, MobileBluetoothPeripheral?)?
     private let scheduleTimer: MobileBluetoothTimerScheduler
     private let nowNanos: () -> Int64
-    private let cancelPeripheralConnection: (MobileBluetoothPeripheral) -> Void
+    private let cancelPeripheralConnection: (MobileBluetoothPeripheral) -> Bool
     private let connectPeripheral: (MobileBluetoothPeripheral) -> Void
     private let retrievePeripheral: (UUID) -> MobileBluetoothPeripheral?
     private let currentCentralState: () -> MobileBluetoothCentralState
     private let currentCentralAuth: () -> MobileBluetoothAuthorization
 
     private var sessions: [String: Session] = [:]
+    private var disconnectingPeripheralIDs: Set<UUID> = []
     private var activeTask: GattTask?
 
     init(
@@ -84,7 +87,7 @@ final class MobileBluetoothLEGattCoordinator {
         scheduleTimer: @escaping MobileBluetoothTimerScheduler,
         nowNanos: @escaping () -> Int64,
         connectPeripheral: @escaping (MobileBluetoothPeripheral) -> Void,
-        cancelPeripheralConnection: @escaping (MobileBluetoothPeripheral) -> Void,
+        cancelPeripheralConnection: @escaping (MobileBluetoothPeripheral) -> Bool,
         retrievePeripheral: @escaping (UUID) -> MobileBluetoothPeripheral?,
         currentCentralState: @escaping () -> MobileBluetoothCentralState,
         currentCentralAuth: @escaping () -> MobileBluetoothAuthorization
@@ -202,6 +205,7 @@ final class MobileBluetoothLEGattCoordinator {
             }
         }
         closeAllSessions()
+        disconnectingPeripheralIDs.removeAll()
     }
 
     func handleStateChange(_ state: MobileBluetoothCentralState) {
@@ -211,24 +215,28 @@ final class MobileBluetoothLEGattCoordinator {
         switch state {
         case .unsupported:
             closeAllSessions()
+            disconnectingPeripheralIDs.removeAll()
             if let task = activeTask, !task.settled {
                 if let session = task.session { closeSession(session) }
                 finish(task, outcome: MobileBluetoothLEController.unsupported())
             }
         case .unauthorized:
             closeAllSessions()
+            disconnectingPeripheralIDs.removeAll()
             if let task = activeTask, !task.settled {
                 if let session = task.session { closeSession(session) }
                 finish(task, outcome: MobileBluetoothLEController.denied())
             }
         case .poweredOff:
             closeAllSessions()
+            disconnectingPeripheralIDs.removeAll()
             if let task = activeTask, !task.settled {
                 if let session = task.session { closeSession(session) }
                 finish(task, outcome: MobileBluetoothLEController.unavailable())
             }
         case .resetting:
             closeAllSessions()
+            disconnectingPeripheralIDs.removeAll()
             if let task = activeTask, !task.settled {
                 if task.started {
                     if let session = task.session { closeSession(session) }
@@ -248,6 +256,7 @@ final class MobileBluetoothLEGattCoordinator {
 
     func handleConnect(_ peripheral: MobileBluetoothPeripheral) {
         guard let task = activeTask, !task.settled, task.operation == "connect",
+              !task.waitingForDisconnect,
               let session = task.session, !session.closed,
               session.peripheral === peripheral || session.peripheralID == peripheral.identifier else { return }
         session.connected = true
@@ -259,14 +268,25 @@ final class MobileBluetoothLEGattCoordinator {
     func handleFailToConnect(_ peripheral: MobileBluetoothPeripheral, error: Error?) {
         _ = error
         guard let task = activeTask, !task.settled, task.operation == "connect",
+              !task.waitingForDisconnect,
               let session = task.session, !session.closed,
               session.peripheral === peripheral || session.peripheralID == peripheral.identifier else { return }
-        closeSession(session)
+        closeSession(session, initiatedByRemote: true)
         finish(task, outcome: checkedOutcome(MobileServiceResult(status: "failed", message: "The Bluetooth connection failed.")))
     }
 
     func handleDisconnect(_ peripheral: MobileBluetoothPeripheral, error: Error?) {
         _ = error
+        if disconnectingPeripheralIDs.remove(peripheral.identifier) != nil {
+            if let task = activeTask, !task.settled, task.operation == "connect",
+               task.waitingForDisconnect, let session = task.session, !session.closed,
+               session.peripheralID == peripheral.identifier {
+                task.waitingForDisconnect = false
+                session.connectionInitiated = true
+                connectPeripheral(session.peripheral)
+            }
+            return
+        }
         let matchingSessions = sessions.values.filter { $0.peripheral === peripheral || $0.peripheralID == peripheral.identifier }
         var affectedTask: GattTask?
         var wasConnected = false
@@ -275,10 +295,10 @@ final class MobileBluetoothLEGattCoordinator {
            taskSession.peripheral === peripheral || taskSession.peripheralID == peripheral.identifier {
             affectedTask = task
             wasConnected = taskSession.connected
-            closeSession(taskSession)
+            closeSession(taskSession, initiatedByRemote: true)
         }
         for session in matchingSessions {
-            closeSession(session)
+            closeSession(session, initiatedByRemote: true)
         }
         if let task = affectedTask {
             let message = (task.operation == "connect" && !wasConnected)
@@ -369,9 +389,18 @@ final class MobileBluetoothLEGattCoordinator {
         let timeoutMillis = effectiveTimeoutMillis(task.request.timeoutMillis)
         task.timer = scheduleTimer(TimeInterval(timeoutMillis) / 1000.0) { [weak self, weak task] in
             guard let self, let task, self.activeTask === task, !task.settled else { return }
+            if task.waitingForDisconnect {
+                task.waitingForDisconnect = false
+                self.disconnectingPeripheralIDs.remove(session.peripheralID)
+            }
             self.closeSession(session)
             self.finish(task, outcome: MobileServiceResult(status: "failed", message: "The Bluetooth connection timed out."))
         }
+        if disconnectingPeripheralIDs.contains(known.0) {
+            task.waitingForDisconnect = true
+            return
+        }
+        session.connectionInitiated = true
         connectPeripheral(peripheral)
     }
 
@@ -746,7 +775,7 @@ final class MobileBluetoothLEGattCoordinator {
         finish(task, outcome: checkedOutcome(MobileServiceResult(status: "failed", message: "Bluetooth notifications could not be disabled.")))
     }
 
-    private func closeSession(_ session: Session) {
+    private func closeSession(_ session: Session, initiatedByRemote: Bool = false) {
         guard !session.closed else { return }
         session.closed = true
         session.connected = false
@@ -754,7 +783,13 @@ final class MobileBluetoothLEGattCoordinator {
             sessions.removeValue(forKey: sid)
         }
         session.peripheral.detachDelegate()
-        cancelPeripheralConnection(session.peripheral)
+        let hadConnection = session.connectionInitiated
+        session.connectionInitiated = false
+        if !initiatedByRemote && hadConnection {
+            if cancelPeripheralConnection(session.peripheral) {
+                disconnectingPeripheralIDs.insert(session.peripheralID)
+            }
+        }
     }
 
     private func finish(_ task: GattTask, outcome: MobileServiceResult) {

@@ -2749,6 +2749,7 @@ func TestBluetoothLEWiring(t *testing.T) {
 			"NSBluetoothAlwaysUsageDescription",
 			"CBCentralManager",
 			"CBPeripheralDelegate",
+			"WeakPeripheralAdapter",
 			"CBCentralManagerOptionShowPowerAlertKey",
 			"scanForPeripherals(",
 			"withServices: services",
@@ -2757,6 +2758,7 @@ func TestBluetoothLEWiring(t *testing.T) {
 		},
 		"GofastrBluetoothLEGatt.swift": {
 			"MobileBluetoothLEGattCoordinator",
+			"disconnectingPeripheralIDs",
 			"closeAllSessions()",
 			"setNotifyValue(false, for:",
 			"onReadyToSendWriteWithoutResponse",
@@ -2808,7 +2810,8 @@ final class FakeBLECentral: MobileBluetoothCentralProvider {
     func stopScan() { stopCount += 1 }
     func retrievePeripheral(identifier: UUID) -> MobileBluetoothPeripheral? { nil }
     func connect(_ peripheral: MobileBluetoothPeripheral) {}
-    func cancelConnection(_ peripheral: MobileBluetoothPeripheral) {}
+    @discardableResult
+    func cancelConnection(_ peripheral: MobileBluetoothPeripheral) -> Bool { false }
     func dispose() { disposed = true; onStateChange = nil; onDiscover = nil; onConnect = nil; onFailToConnect = nil; onDisconnect = nil }
     func emitState(_ next: MobileBluetoothCentralState) { state = next; onStateChange?(next) }
     func emitDiscover(_ ad: MobileBluetoothAdvertisement) { onDiscover?(ad) }
@@ -3079,13 +3082,18 @@ final class FakeGattCentral: MobileBluetoothCentralProvider {
     var connectedIDs: [UUID] = []
     var cancelledIDs: [UUID] = []
     var retrieved: [UUID: FakeGattPeripheral] = [:]
+    var asyncDisconnect = false
     var disposed = false
 
     func startScan(serviceUUIDs: [String]) {}
     func stopScan() {}
     func retrievePeripheral(identifier: UUID) -> MobileBluetoothPeripheral? { retrieved[identifier] }
     func connect(_ peripheral: MobileBluetoothPeripheral) { connectedIDs.append(peripheral.identifier) }
-    func cancelConnection(_ peripheral: MobileBluetoothPeripheral) { cancelledIDs.append(peripheral.identifier) }
+    @discardableResult
+    func cancelConnection(_ peripheral: MobileBluetoothPeripheral) -> Bool {
+        cancelledIDs.append(peripheral.identifier)
+        return asyncDisconnect
+    }
     func dispose() { disposed = true; onStateChange = nil; onDiscover = nil; onConnect = nil; onFailToConnect = nil; onDisconnect = nil }
 }
 
@@ -3303,7 +3311,38 @@ enum BluetoothLEGattChecks {
         central.onConnect?(pTimeout)
         pTimeout.onDiscoverServices?(nil)
         pTimeout.onDiscoverCharacteristics?(sTimeout, nil)
-        precondition(ctrl.activeSessionCount == 1)
+        let sidReconn = outcome!.bluetoothLE!.sessionID!
+
+        central.asyncDisconnect = true
+        outcome = nil
+        ctrl.perform(MobileBluetoothLERequest(operation: "disconnect", sessionID: sidReconn), owner: "ownerC", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(outcome?.status == "completed" && ctrl.activeSessionCount == 0)
+
+        let connectsBefore = central.connectedIDs.count
+        outcome = nil
+        ctrl.perform(MobileBluetoothLERequest(operation: "connect", serviceUUIDs: [heartRate], deviceID: devT, timeoutMillis: 1500), owner: "ownerC", canApply: true, isForeground: { true }) { outcome = $0 }
+        precondition(outcome == nil && central.connectedIDs.count == connectsBefore)
+        central.onDisconnect?(pTimeout, nil)
+        precondition(outcome == nil && central.connectedIDs.count == connectsBefore + 1)
+        central.onConnect?(pTimeout)
+        pTimeout.onDiscoverServices?(nil)
+        pTimeout.onDiscoverCharacteristics?(sTimeout, nil)
+        precondition(outcome?.status == "completed" && ctrl.activeSessionCount == 1)
+        central.asyncDisconnect = false
+
+        weak var evictedPeripheral: FakeGattPeripheral?
+        do {
+            let (firstEvict, _, _, _) = makePeripheral(UUID())
+            evictedPeripheral = firstEvict
+            _ = scanAndDiscover(firstEvict)
+        }
+        precondition(evictedPeripheral != nil)
+        for _ in 0..<MobileBluetoothLEBounds.maxKnownDevices {
+            let (extra, _, _, _) = makePeripheral(UUID())
+            _ = scanAndDiscover(extra)
+        }
+        precondition(ctrl.knownDeviceCount == MobileBluetoothLEBounds.maxKnownDevices && evictedPeripheral == nil)
+
         ctrl.dispose()
         precondition(ctrl.activeSessionCount == 0 && central.disposed)
         _ = battery
