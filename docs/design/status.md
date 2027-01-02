@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- Linux GTK 4 (`render/linux`, `render/nativeframe`, `nativeui`,
+  `cmd/gofastr-native`) expands desktop file actions and system integrations:
+  - **Multi-file and folder import (`files/v1` `multi-import`, `folder-import`)**:
+    adds portal-capable `GtkFileDialog.open_multiple` / `select_folder` (with
+    `GtkFileChooserNative` fallback) backed by `hostfiles.TransferMultiImport`
+    and `winhost.TransferPortalFolderImport` (`openat`/`O_NOFOLLOW` traversal,
+    refusing symlinks, directory cycles, non-regular entries, and over-depth
+    trees), with modal cancellable progress dialogs and owner-loss cleanup.
+  - **Rich PNG clipboard (`clipboard/v1` `write-image`, `read-image`)**:
+    adds bounded PNG writes (`gdk_content_provider_new_for_bytes`, up to 1 MiB
+    and 2048 px per side) and asynchronous Wayland bounded PNG reads
+    (`ReadClipboardImageAsync`, returning `unsupported` when no `image/png` is
+    present and cancelling on timeout or owner loss).
+  - **Single-file desktop sharing (`sharing/v1` `files`)**:
+    advertises `files` only when GTK 4.12+ `GtkFileLauncher` symbols resolve,
+    staging one validated bounded document inside a UID/mode-verified,
+    `os.OpenRoot`-pinned `0700`/`0600` subdirectory of the app's private data
+    directory and launching `GtkFileLauncher` with `always-ask = true` (routing
+    through XDG Desktop Portal `OpenURI.OpenFile` where available) under a 30 s
+    deadline. Multi-file batches and requests with a non-empty `Text` payload
+    return `unsupported` without staging; `Title` is not separately forwarded,
+    and `text` / `stream-files` remain unadvertised.
+  - **Notification-area tray icon (`NotificationAreaIcon` /
+    `--notification-area-icon`)**:
+    exports a StatusNotifierItem (`/StatusNotifierItem`) and Canonical DBusMenu
+    (`/MenuBar`) over a private session D-Bus connection for the primary window
+    when `org.kde.StatusNotifierWatcher` is present (re-registering on watcher
+    restarts, and remaining idle without failing when absent). Exposes
+    **Open**, the active primary pane's `Screen.NotificationAreaMenu` entries
+    (with monotonic item IDs and modal/busy/pane re-validation), and **Close**
+    (routing through unsaved-draft guards).
+  - Verified with `GOWORK=off` Go unit tests, `-race` tests, CLI inspect
+    profile parity checks, cross-compilation for macOS and Windows
+    (`CGO_ENABLED=0`), `internal/repocheck`, and an in-process `dbus-daemon`
+    StatusNotifierItem/DBusMenu integration test. Live Wayland/X11 desktop
+    environment runs, XDG Desktop Portal chooser dialogs, desktop panel tray
+    rendering, and Orca screen-reader checks are **NOT RUN**.
 - Native Android [Google Play Billing](../iap.md#android-google-play-billing)
   (`iap/v1`) adds consumable one-time products (`consumables` in
   `--play-billing-config`), unfinished-purchase reconciliation via `updates`

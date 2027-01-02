@@ -591,6 +591,33 @@ rejected requests never create temporary files or open the chooser. Continuation
 settlement, live-draft retention, and byte-identical result retry follow the
 same contract as [AppKit text sharing](#appkit-text-sharing).
 
+### Linux GTK 4 PNG clipboard and file sharing
+
+The Linux GTK 4 renderer (`render/linux`) advertises `write` and `write-image`
+under `clipboard/v1` (plus asynchronous bounded `read` and `read-image` on
+Wayland displays), `open` under `open-url/v1`, and `files` under `sharing/v1`
+when GTK 4.12+ `GtkFileLauncher` symbols resolve.
+
+`write-image` validates bounded PNGs (up to 1 MiB and 2048 pixels per side)
+before calling `gdk_content_provider_new_for_bytes` and
+`gdk_clipboard_set_content`. On Wayland, `read-image` streams `image/png`
+asynchronously up to 1 MiB + 1 byte under a 5-second timeout and `GCancellable`,
+settling `G_IO_ERROR_NOT_SUPPORTED` as `EffectUnsupported` and oversized or
+corrupt PNGs as `EffectFailed`.
+
+For `sharing/v1` (`files`), GTK verifies owner UID and `0700` permissions on
+`<DataDir(app.ID)>/share/`, pins it with `os.OpenRoot`, prunes staged
+directories older than 15 minutes, stages one validated document (`0700`/`0600`),
+and launches `GtkFileLauncher` with `always-ask = true` (routing through XDG
+Desktop Portal `OpenURI.OpenFile` where available) under a 30-second deadline.
+Multi-file requests (`len(Files) > 1`) and requests with a non-empty `Text`
+payload settle cleanly as `EffectUnsupported` without staging files; `Title` is
+not separately forwarded by `GtkFileLauncher`, and `text` / `stream-files`
+remain unadvertised. Cancellation, dismissal, provider failure, timeout, or
+owner loss deletes the staged copy immediately through the pinned root;
+completed handoff confirms desktop chooser handoff only (recipient delivery is
+unconfirmed) and retains the staged copy for 15 minutes.
+
 ### Windows OS media transport controls (`media-controls/v1`)
 
 Win32 (`render/windows`) and Windows GPU (`render/desktop`) advertise

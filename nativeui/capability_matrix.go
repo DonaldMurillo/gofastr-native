@@ -91,7 +91,7 @@ var capabilityMatrix = map[Capability]CapabilitySpec{
 	CapabilitySecureStorage:          {Capability: CapabilitySecureStorage, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "Secure Enclave/Keystore hardware backing, biometric enrollment invalidation, and lockout require a physical device"},
 	CapabilitySecureTextField:        {Capability: CapabilitySecureTextField, Renderers: allRenderers, Verification: VerifyEmulator},
 	CapabilityShare:                  {Capability: CapabilityShare, Renderers: mobileWebRenderers, Verification: VerifyEmulator},
-	CapabilitySharing:                {Capability: CapabilitySharing, Renderers: []string{"android", "appkit", "gpu", "uikit", "webview", "win32"}, Verification: VerifyEmulator},
+	CapabilitySharing:                {Capability: CapabilitySharing, Renderers: []string{"android", "appkit", "gpu", "gtk", "uikit", "webview", "win32"}, Verification: VerifyEmulator},
 	CapabilitySheets:                 {Capability: CapabilitySheets, Renderers: allRenderers, Verification: VerifyEmulator},
 	CapabilitySignInWithApple:        {Capability: CapabilitySignInWithApple, Renderers: []string{"uikit"}, Verification: VerifyRealDevice, RealDeviceReason: "Sign in with Apple authorization sheets and signed Apple ID entitlements require a physical device"},
 	CapabilitySlider:                 {Capability: CapabilitySlider, Renderers: allRenderers, Verification: VerifyEmulator},
