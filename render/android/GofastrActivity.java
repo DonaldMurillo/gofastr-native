@@ -4835,12 +4835,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             syncPictureInPictureLayout();
             if (this == current) {
                 syncDisplayRoot(this);
-                if (movesControls) restoreFocus();
             }
             if (shouldAutoScrollOnRefresh(screen.optJSONObject("composer"))) {
                 scrollContentToBottom();
             }
             if(editor!=null && editor.optBoolean("restored")) { JSONObject form=screen.optJSONObject("form"),draft=form==null?null:form.optJSONObject("draft");if(draft!=null)status(draft.optString("restored")); }
+            if(movesControls) restoreFocus();
             settleReadingPlace(readingPlace);
         }
         boolean consumeInitialComposerAutoScroll() {
