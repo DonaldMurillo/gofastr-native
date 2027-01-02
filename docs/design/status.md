@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- UIKit supports [foreground video playback](../../render/ios/docs/services.md#foreground-video-playback)
+  through `video/v1` (`play-local`, `play-stream`, `seek`) using
+  `AVKit.AVPlayerViewController` and `AVFoundation.AVPlayer` mounted on
+  `NativeScreenController` as a child view controller with
+  `allowsPictureInPicturePlayback = false`, `updatesNowPlayingInfoCenter = false`,
+  segment-by-segment POSIX `lstat`/`realpath` app-sandbox local file validation,
+  strict credential-free `https://` stream validation, generation-fenced
+  callbacks, audio-session activation/deactivation, and pause/teardown on
+  disappear, modal presentation, audio interruption, route loss, backgrounding,
+  protected-screen retirement, or disposal. The iOS WebView bridge remains
+  isolated. Go unit tests, CLI inspection profile checks, and macOS Swift
+  contract/UIKit runtime checks cover the implementation; physical-device
+  hardware video decode and audio-interruption verification is NOT RUN
+  (`real-device-required`).
 - UIKit supports [media controls](../../render/ios/docs/services.md#media-controls)
   through `media-controls/v1` (`publish`, `clear`, `observe-controls`) using
   public `MediaPlayer` APIs (`MPNowPlayingInfoCenter.default()` and

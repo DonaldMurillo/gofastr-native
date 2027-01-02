@@ -103,7 +103,7 @@ var capabilityMatrix = map[Capability]CapabilitySpec{
 	CapabilitySystemHandoff:          {Capability: CapabilitySystemHandoff, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "mail, SMS, and dialer handoffs require installed system carrier and messaging apps on a physical device"},
 	CapabilityTable:                  {Capability: CapabilityTable, Renderers: allRenderers, Verification: VerifyEmulator},
 	CapabilityTextToSpeech:           {Capability: CapabilityTextToSpeech, Renderers: []string{"android", "gpu", "uikit", "win32"}, Verification: VerifyRealDevice, RealDeviceReason: "audible speech output, installed OS voices, and audio focus require a physical device"},
-	CapabilityVideo:                  {Capability: CapabilityVideo, Renderers: []string{"android"}, Verification: VerifyRealDevice, RealDeviceReason: "hardware video decode, picture-in-picture, and background playback require a physical device"},
+	CapabilityVideo:                  {Capability: CapabilityVideo, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "hardware video decode, picture-in-picture, and background playback require a physical device"},
 	CapabilityView:                   {Capability: CapabilityView, Renderers: viewRenderers, Verification: VerifyEmulator},
 	CapabilityViewPatch:              {Capability: CapabilityViewPatch, Renderers: viewRenderers, Verification: VerifyUnit},
 	CapabilityViewport:               {Capability: CapabilityViewport, Renderers: viewRenderers, Verification: VerifyRealDevice, RealDeviceReason: "safe-area insets, dynamic browser/OS chrome, and virtual keyboard occlusion require a physical phone viewport"},

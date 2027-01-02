@@ -112,7 +112,7 @@ func InspectProfiles() []InspectProfile {
 	notifOps := []string{"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"}
 
 	uikit := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
-		"photos", "browser", "open-url", "app-settings", "keep-awake", "screen-orientation", "status-bar", "window-brightness", "motion", "media-controls", "contacts", "notifications", "repeating-notifications", "notification-actions", "quick-actions", "spotlight", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review"}, controls, viewCaps)...)
+		"photos", "browser", "open-url", "app-settings", "keep-awake", "screen-orientation", "status-bar", "window-brightness", "motion", "media-controls", "contacts", "notifications", "repeating-notifications", "notification-actions", "quick-actions", "spotlight", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review", "video"}, controls, viewCaps)...)
 	setSupport(uikit, "unavailable", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "system-handoff", "widgets", "widget-actions")
 
 	android := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live",
@@ -178,6 +178,7 @@ func InspectProfiles() []InspectProfile {
 			string(nativeui.CapabilityWindowBrightness):  {string(brightness.Set), string(brightness.Reset)},
 			string(nativeui.CapabilityMotion):            {motion.Accelerometer, motion.Gyroscope, motion.Compass},
 			string(nativeui.CapabilityMediaControls):     {string(mediacontrols.Publish), string(mediacontrols.Clear), mediacontrols.ObserveControls},
+			string(nativeui.CapabilityVideo):             {video.PlayLocal, video.PlayStream, video.Seek},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
 			string(nativeui.CapabilityNavigation):        {"deferred-open", "replace"},

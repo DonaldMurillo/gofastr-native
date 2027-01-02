@@ -410,6 +410,7 @@ struct MobileScreen: Decodable {
     var view: MobileViewNode?
     var theme: MobileScreenTheme?
     var filePreview: MobileFilePreview?
+    var video: MobileVideoPlayer?
     var images: [MobileImage]?
     var attachments: [MobileAttachment]?
     var composer: MobileComposer?
@@ -749,16 +750,23 @@ final class MobileHost {
     var supportsFolderImport: Bool { folderImportEnabled && backend.fileStreams != nil }
     var supportsMediaPick: Bool { mediaPickEnabled && backend.fileStreams != nil }
 
+    let appDataDirectory: URL
+    var makeVideoBackend: (() -> MobileVideoPlayerBackend)? = nil
+
     init(_ backend: GofastrNativeBackend, foreground: MobileForegroundCoordinator = MobileForegroundCoordinator(),
          bookmarkStore: MobileBookmarkStore = MobileBookmarkStore(),
+         appDataDirectory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+             .appendingPathComponent("app", isDirectory: true),
          motionProvider: MobileMotionProvider = MobileMotionEnvironment.makeDefaultProvider()) {
         self.backend = backend
         self.foreground = foreground
         self.bookmarkStore = bookmarkStore
+        self.appDataDirectory = appDataDirectory
         self.motionProvider = motionProvider
         self.foreground.onModalPresentation = { [weak self] source in
             guard self != nil, let screen = source as? NativeScreenController else { return }
             screen.releaseScreenOverrides()
+            screen.suspendVideoForModal()
         }
     }
 
@@ -851,7 +859,7 @@ final class MobileHost {
             "presentation/v1": "available", "files/v1": "available", "pdf-preview/v1": "available", "live/v1": "available", "privacy/v1": "available",
             "sectioned-list/v1": "available", "list-reorder/v1": "available",
             "lifecycle/v1": "available", "table/v1": "available", "grid/v1": "available", "rich-text/v1": "available", "view/v1": "available", "view-patch/v1": "available",
-            "viewport/v1": "available",
+            "viewport/v1": "available", "video/v1": "available",
             "motion/v1": motionProvider.availableOperations().isEmpty ? "unavailable" : "available",
             "photos/v1": backend.fileStreams != nil ? "available" : "unavailable"
         ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
@@ -919,6 +927,7 @@ final class MobileHost {
         if capabilities["window-brightness/v1"] == "available" {
             operations["window-brightness/v1"] = ["set", "reset"].filter { GofastrServiceRunner.windowBrightnessOperations.contains($0) }
         }
+        operations["video/v1"] = ["play-local", "play-stream", "seek"]
         if capabilities["media-controls/v1"] == "available" {
             operations["media-controls/v1"] = ["publish", "clear", "observe-controls"]
         }
@@ -1448,16 +1457,19 @@ public final class GofastrNativeRenderer {
             self.host.mediaControls.handleWillEnterForeground()
             if !self.stopped && !self.privacyLockPending && self.host.active && !self.host.privacyShielded {
                 self.host.setMotionActive(true)
+                self.retainedScreens.forEach { $0.resumeVideoForActiveScene() }
             }
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)
+            self.retainedScreens.forEach { $0.suspendVideoForScene() }
             self.host.setMotionActive(false, preservePermissionPrompt: true)
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)
+            self.retainedScreens.forEach { $0.suspendVideoForScene() }
             self.host.mediaControls.handleDidEnterBackground()
             self.host.setMotionActive(false, preservePermissionPrompt: false)
         })
@@ -1468,6 +1480,7 @@ public final class GofastrNativeRenderer {
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)
+            self.retainedScreens.forEach { $0.disposeVideoForScene() }
             self.host.mediaControls.handleSceneDidDisconnect()
             self.host.stopMotion()
         })
@@ -1788,8 +1801,7 @@ public final class GofastrNativeRenderer {
         startQueued = true
         let backend = host.backend
         let outcome = startOutcome
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("app", isDirectory: true).path
+        let directory = host.appDataDirectory.path
         // For C libraries that read TZ. Go does not use it on iOS:
         // internal/localzone sets time.Local when the process loads.
         setenv("TZ", TimeZone.current.identifier, 0)
@@ -1957,6 +1969,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var filePreviewHeader: UIStackView?
     private var filePreviewText: UIStackView?
     private var pdfPreview: MobilePDFPreviewControl?
+    private var videoPlayerView: MobileVideoPlayerView?
+    private var videoContainer: UIView?
+    var videoPlayer: MobileVideoPlayerView? { videoPlayerView }
     private var mediaRefreshGeneration = MobileReadGeneration()
     private var componentViews: MobileComponentViews?
     private var viewTreeHost: MobileViewTreeHost?
@@ -2133,21 +2148,53 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.releaseBrightness(owner: keepAwakeOwner, in: viewIfLoaded?.window)
     }
 
+    func suspendVideoForModal() {
+        if videoPlayerView?.isPresentingFullScreen != true {
+            videoPlayerView?.pause()
+        }
+    }
+
+    func suspendVideoForScene() {
+        videoPlayerView?.suspend()
+    }
+
+    func disposeVideoForScene() {
+        videoPlayerView?.dispose()
+        videoPlayerView = nil
+        videoContainer = nil
+    }
+
+    func resumeVideoForActiveScene() {
+        guard !privacyRevoked, isViewLoaded, host.active else { return }
+        if videoPlayerView?.isPresentingFullScreen == true {
+            videoPlayerView?.resume()
+            return
+        }
+        guard liveVisible, view.window != nil, navigationController == nil || navigationController?.topViewController === self else { return }
+        videoPlayerView?.resume()
+    }
+
     override func present(_ viewControllerToPresent: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
         releaseScreenOverrides()
+        if videoPlayerView?.shouldPreservePlayback(forPresenting: viewControllerToPresent) != true {
+            videoPlayerView?.pause()
+        }
         super.present(viewControllerToPresent, animated: flag, completion: completion)
     }
 
     deinit {
         let host = self.host
         let owner = keepAwakeOwner
+        let video = videoPlayerView
         if Thread.isMainThread {
+            video?.dispose()
             host.keepAwake.release(owner: owner)
             host.releaseOrientation(owner: owner, in: nil)
             host.releaseStatusBar(owner: owner, from: nil, in: nil)
             host.releaseBrightness(owner: owner, in: nil)
         } else {
             DispatchQueue.main.async {
+                video?.dispose()
                 host.keepAwake.release(owner: owner)
                 host.releaseOrientation(owner: owner, in: nil)
                 host.releaseStatusBar(owner: owner, from: nil, in: nil)
@@ -2175,7 +2222,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         else if let preview = screen.filePreview { buildFilePreview(preview) }
         else if let richText = screen.richText, !richText.isEmpty { buildRichText(richText) }
         else if let content = screen.text { buildText(content) }
-        else if screen.components?.isEmpty == false || screen.progress != nil { buildText("") }
+        else if screen.components?.isEmpty == false || screen.progress != nil || screen.video != nil { buildText("") }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -2213,6 +2260,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewDidAppear(animated)
         applyTheme(allowSharedChrome: true)
         liveVisible = true
+        if host.active { videoPlayerView?.resume() }
         syncLiveActivity()
         yieldAutoScrollToScrollTarget()
         if !didInitialAutoScroll, screen.composer?.autoScroll == true {
@@ -2409,6 +2457,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         attachmentList?.stop()
         mediaRefreshGeneration.cancel()
         pdfPreview?.suspend()
+        // A swipe back can still be cancelled here; closeSession() disposes the player.
+        if isBeingRemovedFromHierarchy || videoPlayerView?.isPresentingFullScreen != true {
+            videoPlayerView?.suspend()
+        }
         componentViews?.dispose()
         if viewTreeHost != nil, screen.composer?.autoScroll == true, let scroll = activeScrollView {
             composerReturnsToBottom = isScrollNearBottom(scroll)
@@ -2649,6 +2701,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         header.addArrangedSubview(listHeader)
         listHeaderLabel = listHeader
         addComponents(to: header)
+        addVideo(to: header)
         if let filters = list.filters, !filters.isEmpty {
             let disclosure = MobileDisclosureGroup("Filters", identifier: "native.filters")
             disclosure.layoutChanged = { [weak self] in self?.sizeListHeader() }
@@ -2715,6 +2768,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         header.isLayoutMarginsRelativeArrangement = true
         header.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20)
         addComponents(to: header)
+        addVideo(to: header)
         if let filters = list.filters, !filters.isEmpty {
             let disclosure = MobileDisclosureGroup("Filters", identifier: "native.filters")
             disclosure.layoutChanged = { [weak self] in self?.sizeListHeader() }
@@ -2779,13 +2833,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 return self.tableState.activationDestination(forRowID: rowID, in: latest, busy: false) == destination
             }
         }
-        view.addSubview(tableView)
+        let container = UIStackView(arrangedSubviews: [makePaddedVideoContainer(), tableView])
+        container.axis = .vertical
+        container.spacing = 0
+        container.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(container)
         let bottomAnchor = attachComposerBar(defaultBottom: view.bottomAnchor)
         NSLayoutConstraint.activate([
-            tableView.topAnchor.constraint(equalTo: view.topAnchor),
-            tableView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            container.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            container.bottomAnchor.constraint(equalTo: bottomAnchor),
+            container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
         sortableTable = tableView
     }
@@ -2846,6 +2904,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.tableState.reconcile(with: freshTable)
             self.applyChrome()
             self.syncComposer(model.composer)
+            self.updateScreenVideo(model.video)
             self.sortableTable?.update(table: freshTable, state: self.tableState, busy: self.busy)
             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
             else if let anchor { self.sortableTable?.restoreScroll(anchor) }
@@ -2868,6 +2927,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.tableState.reconcile(with: freshTable)
                 self.applyChrome()
                 self.syncComposer(model.composer)
+                self.updateScreenVideo(model.video)
                 self.sortableTable?.update(table: freshTable, state: self.tableState, busy: self.busy)
                 if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
                 else if let anchor { self.sortableTable?.restoreScroll(anchor) }
@@ -2997,23 +3057,27 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self?.liveVisible == true && hostView?.containsComponentEvent(event) == true
             }
         }
-        view.addSubview(hostView)
+        let container = UIStackView(arrangedSubviews: [makePaddedVideoContainer(), hostView])
+        container.axis = .vertical
+        container.spacing = 0
+        container.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(container)
         // The guide's top is the safe area's bottom while the keyboard is away.
         let defaultBottom = screen.theme?.fullBleed == true ? view.bottomAnchor : view.keyboardLayoutGuide.topAnchor
         let bottomAnchor = attachComposerBar(defaultBottom: defaultBottom)
         if screen.theme?.fullBleed == true {
             NSLayoutConstraint.activate([
-                hostView.topAnchor.constraint(equalTo: view.topAnchor),
-                hostView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                hostView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                hostView.bottomAnchor.constraint(equalTo: bottomAnchor),
+                container.topAnchor.constraint(equalTo: view.topAnchor),
+                container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                container.bottomAnchor.constraint(equalTo: bottomAnchor),
             ])
         } else {
             NSLayoutConstraint.activate([
-                hostView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-                hostView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-                hostView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-                hostView.bottomAnchor.constraint(equalTo: bottomAnchor),
+                container.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                container.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+                container.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+                container.bottomAnchor.constraint(equalTo: bottomAnchor),
             ])
         }
         hostView.applyTheme(screen.theme, localization: screen.localization)
@@ -3210,6 +3274,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.applyTheme(allowSharedChrome: self.liveVisible && self.view.window != nil)
                         self.applyChrome()
                         self.syncComposer(model.composer)
+                        self.updateScreenVideo(model.video)
                         self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
                         self.syncContentScrollView()
                         self.attachComposerScrollObserverIfNeeded()
@@ -3260,6 +3325,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.applyTheme(allowSharedChrome: self.liveVisible && self.view.window != nil)
             self.applyChrome()
             self.syncComposer(model.composer)
+            self.updateScreenVideo(model.video)
             self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
             self.syncContentScrollView()
             self.attachComposerScrollObserverIfNeeded()
@@ -3278,6 +3344,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.applyTheme(allowSharedChrome: self.liveVisible && self.view.window != nil)
                 self.applyChrome()
                 self.syncComposer(model.composer)
+                self.updateScreenVideo(model.video)
                 self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
                 self.syncContentScrollView()
                 self.attachComposerScrollObserverIfNeeded()
@@ -3313,6 +3380,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.applyChrome()
             self.syncComposer(model.composer)
             self.richTextView?.update(spans: spans)
+            self.updateScreenVideo(model.video)
             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
         }) { return }
         host.render(screen.route, values: [:]) { [weak self] result in
@@ -3325,6 +3393,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.applyChrome()
                 self.syncComposer(model.composer)
                 self.richTextView?.update(spans: spans)
+                self.updateScreenVideo(model.video)
                 if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
             }
         }
@@ -3332,6 +3401,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     private func showList() {
         componentViews?.reconcile(screen.components ?? [])
+        updateScreenVideo(screen.video)
         if let list = screen.list, list.isSectioned, !list.isEmpty, let text = list.header, !text.isEmpty {
             listHeaderLabel?.text = text
             listHeaderLabel?.isHidden = false
@@ -3559,7 +3629,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let layoutChanged = (collectionGrid != nil) != (list.grid != nil)
         let selectionBindingChanged = screen.list?.selection?.key != list.selection?.key
         let filtersChanged = screen.list?.filters != list.filters
-        let contentChanged = screen.list != list || screen.components != model.components || screen.progress != model.progress || pendingFocusRowID != nil
+        let contentChanged = screen.list != list || screen.components != model.components || screen.progress != model.progress || screen.video != model.video || pendingFocusRowID != nil
         let localizationChanged = screen.localization != model.localization
         let footerChanged = loadingFooterRevision != nil || (screen.live != nil) != (model.live != nil) || readMessage != message || localizationChanged
         readMessage = message
@@ -3584,6 +3654,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             search = nil
             componentViews?.dispose()
             componentViews = nil
+            videoPlayerView?.dispose()
+            videoPlayerView = nil
+            videoContainer = nil
             status.removeFromSuperview()
             inputs.removeAll()
             fieldErrors.removeAll()
@@ -4124,6 +4197,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         clearSecureFields()
         mediaRefreshGeneration.cancel()
         pdfPreview?.update(nil)
+        videoPlayerView?.dispose()
+        videoPlayerView = nil
+        videoContainer = nil
         host.foreground.cancelPrint(for: self)
         host.foreground.cancelPasskeys(for: self)
         host.foreground.cancelAudioRoute(for: self)
@@ -4183,6 +4259,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         screen.progress = nil
         screen.filePreview = nil
         pdfPreview?.update(nil)
+        screen.video = nil
+        videoPlayerView?.dispose()
+        videoPlayerView = nil
+        videoContainer = nil
         screen.images = nil
         screen.attachments = nil
         screen.composer = nil
@@ -4238,6 +4318,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         attachmentList?.stop()
         mediaRefreshGeneration.cancel()
         pdfPreview?.suspend()
+        videoPlayerView?.suspend()
         if preservePermissionPrompts { componentViews?.suspendForPermissionPrompts() }
         else { componentViews?.dispose() }
         pendingSearch?.cancel()
@@ -4252,9 +4333,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func resumeVisibleReads() {
-        guard !privacyRevoked, isViewLoaded, liveVisible, view.window != nil, navigationController?.topViewController === self else { return }
+        guard !privacyRevoked, isViewLoaded else { return }
+        if videoPlayerView?.isPresentingFullScreen == true, host.active {
+            videoPlayerView?.resume()
+        }
+        guard liveVisible, view.window != nil, navigationController?.topViewController === self else { return }
         updateBack()
         progressView?.update(screen.progress, animated: false)
+        videoPlayerView?.resume()
         componentViews?.activate(screen.components ?? [])
         viewTreeHost?.activate(screen.view, components: screen.components ?? [])
         returnComposerToBottomIfNeeded()
@@ -4749,6 +4835,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.liveVersion = reply.dataVersion ?? model.live?.version
                 self.renderedMutationRevision = self.host.mutationRevision
                 self.progressView?.update(model.progress, animated: true)
+                self.updateScreenVideo(model.video)
                 if let textLabel = self.textLabel {
                     let text = model.text ?? ""
                     textLabel.text = text
@@ -4771,6 +4858,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
             self.screen.progress = model.progress
             self.progressView?.update(model.progress, animated: true)
+            self.screen.video = model.video
+            self.updateScreenVideo(model.video)
             self.screen.images = model.images
             self.imageGallery?.update(model.images ?? [])
             self.screen.attachments = model.attachments
@@ -5449,6 +5538,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if includeComponents {
             addComponents(to: stack)
         }
+        addVideo(to: stack)
         let gallery = MobileImageGallery()
         gallery.compact = screen.form?.style == "document"
         gallery.open = { [weak self] destination in self?.openDestination(destination) }
@@ -5460,6 +5550,59 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         attachments.update(screen.attachments ?? [])
         stack.addArrangedSubview(attachments)
         attachmentList = attachments
+    }
+
+    private func makeVideoPlayerView() -> MobileVideoPlayerView {
+        let playerView = MobileVideoPlayerView(
+            appDataDirectory: host.appDataDirectory,
+            playbackBackend: host.makeVideoBackend?()
+        )
+        playerView.attach(to: self)
+        playerView.setForegroundPlayCheck { [weak self, weak playerView] in
+            guard let self, let playerView else { return false }
+            guard self.host.active else { return false }
+            if let scene = self.viewIfLoaded?.window?.windowScene, scene.activationState == .background {
+                return false
+            }
+            if playerView.isPresentingFullScreen {
+                return playerView.playerViewController.viewIfLoaded?.window != nil || self.viewIfLoaded?.window != nil
+            }
+            return self.liveVisible && self.viewIfLoaded?.window != nil && self.presentedViewController == nil
+        }
+        playerView.setVisibilityCheck { [weak self] in
+            guard let self else { return false }
+            if let scene = self.viewIfLoaded?.window?.windowScene, scene.activationState == .background {
+                return false
+            }
+            return self.host.active && self.liveVisible && self.viewIfLoaded?.window != nil &&
+                (self.navigationController == nil || self.navigationController?.topViewController === self)
+        }
+        playerView.update(screen.video)
+        videoPlayerView = playerView
+        if host.active, liveVisible, viewIfLoaded?.window != nil,
+           navigationController == nil || navigationController?.topViewController === self {
+            playerView.resume()
+        }
+        return playerView
+    }
+
+    private func makePaddedVideoContainer() -> UIView {
+        let wrapper = UIStackView(arrangedSubviews: [makeVideoPlayerView()])
+        wrapper.axis = .vertical
+        wrapper.isLayoutMarginsRelativeArrangement = true
+        wrapper.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20)
+        wrapper.isHidden = screen.video == nil
+        videoContainer = wrapper
+        return wrapper
+    }
+
+    private func addVideo(to stack: UIStackView) {
+        stack.addArrangedSubview(makeVideoPlayerView())
+    }
+
+    private func updateScreenVideo(_ model: MobileVideoPlayer?) {
+        videoPlayerView?.update(model)
+        videoContainer?.isHidden = model == nil
     }
 
     private func addComponents(to stack: UIStackView) {
@@ -5505,6 +5648,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             self.screen.progress = model.progress
             self.progressView?.update(model.progress, animated: true)
+            self.screen.video = model.video
+            self.updateScreenVideo(model.video)
             self.screen.images = model.images
             self.imageGallery?.update(model.images ?? [])
             self.screen.attachments = model.attachments
@@ -5557,7 +5702,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func refreshImages() {
-        guard host.active, imageGallery != nil else { return }
+        guard host.active, imageGallery != nil || videoPlayerView != nil else { return }
         let ticket = mediaRefreshGeneration.begin()
         let origin = instance
         let route = screen.route
@@ -5576,6 +5721,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             self.screen.progress = model.progress
             self.progressView?.update(model.progress, animated: true)
+            self.screen.video = model.video
+            self.updateScreenVideo(model.video)
             self.screen.images = model.images
             self.imageGallery?.update(model.images ?? [])
             self.screen.attachments = model.attachments
@@ -6031,7 +6178,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     else if self.screen.richText != nil { self.refreshRichText() }
                     else if self.screen.progress != nil { self.refreshProgress() }
                     else if self.componentViews != nil && self.screen.form == nil && self.screen.filePreview == nil { self.refreshComponents() }
-                    else if self.screen.filePreview != nil { self.refreshImages() }
+                    else if self.screen.filePreview != nil || self.screen.video != nil { self.refreshImages() }
                 } else {
                     self.discardQueuedViewActions()
                 }
@@ -6394,7 +6541,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     else if self.screen.richText != nil { self.refreshRichText() }
                     else if self.screen.progress != nil { self.refreshProgress() }
                     else if self.componentViews != nil && self.screen.form == nil && self.screen.filePreview == nil { self.refreshComponents() }
-                    else if self.screen.filePreview != nil { self.refreshImages() }
+                    else if self.screen.filePreview != nil || self.screen.video != nil { self.refreshImages() }
                 } else {
                     self.discardQueuedViewActions()
                 }
