@@ -1307,7 +1307,8 @@ class ViewDrawFixture {
         int getWidth(){return 200;} int getHeight(){return 200;} ViewGroup getParent(){return parent;} void setLayoutParams(ViewGroup.LayoutParams p){} ViewGroup.LayoutParams getLayoutParams(){return null;} void bringToFront(){} boolean performHapticFeedback(int k){return true;}
     }
     static class ViewGroup extends View {
-        static class LayoutParams { static final int MATCH_PARENT = -1; LayoutParams(int w, int h){} }
+        static class LayoutParams { static final int MATCH_PARENT = -1; int width, height; LayoutParams(int w, int h){ width = w; height = h; } }
+        static class MarginLayoutParams extends LayoutParams { int leftMargin, topMargin, rightMargin, bottomMargin; MarginLayoutParams(int w, int h){ super(w, h); } }
         final List<View> children = new ArrayList<>();
         ViewGroup(Context c){super(c);} public boolean onInterceptTouchEvent(MotionEvent e){return false;}
         int getChildCount(){return children.size();} View getChildAt(int i){return children.get(i);} int indexOfChild(View v){return children.indexOf(v);}
@@ -1317,9 +1318,9 @@ class ViewDrawFixture {
         void removeView(View v){if(children.remove(v)){v.parent=null; v.onDetachedFromWindow();}}
         void requestDisallowInterceptTouchEvent(boolean d){}
     }
-    static class FrameLayout extends ViewGroup { FrameLayout(Context c){super(c);} }
-    static class LinearLayout extends ViewGroup { LinearLayout(Context c){super(c);} }
-    static class ScrollView extends FrameLayout { ScrollView(Context c){super(c);} @Override void addView(View v,int i,LayoutParams p){check(children.isEmpty(),"two scroll children"); super.addView(v,i,p);} }
+    static class FrameLayout extends ViewGroup { static class LayoutParams extends MarginLayoutParams { int gravity; LayoutParams(int w, int h){ super(w, h); } } FrameLayout(Context c){super(c);} }
+    static class LinearLayout extends ViewGroup { static class LayoutParams extends MarginLayoutParams { float weight; int gravity; LayoutParams(int w, int h){ super(w, h); } } LinearLayout(Context c){super(c);} }
+    static class ScrollView extends FrameLayout { ScrollView(Context c){super(c);} @Override void addView(View v,int i,ViewGroup.LayoutParams p){check(children.isEmpty(),"two scroll children"); super.addView(v,i,p);} }
     static class HorizontalScrollView extends ScrollView { HorizontalScrollView(Context c){super(c);} }
     static class ScrubGaugeOverlay extends View { ScrubGaugeOverlay(Context c){super(c);} }
     static class Paint { static final int ANTI_ALIAS_FLAG=1; enum Style{STROKE} enum Cap{ROUND} enum Join{ROUND} Paint(int f){} void setStyle(Style s){} void setStrokeCap(Cap c){} void setStrokeJoin(Join j){} void setColor(int c){} void setStrokeWidth(float w){} }
@@ -1457,6 +1458,7 @@ class ViewBoardFixture {
     }
     static class ViewGroup extends View {
         static class LayoutParams { int width, height; LayoutParams(int w, int h) { width = w; height = h; } }
+        static class MarginLayoutParams extends LayoutParams { int leftMargin, topMargin, rightMargin, bottomMargin; MarginLayoutParams(int w, int h) { super(w, h); } }
         final List<View> kids = new ArrayList<>();
         int getChildCount() { return kids.size(); } int indexOfChild(View v) { return kids.indexOf(v); }
         void removeView(View v) { if (!kids.remove(v)) return; v.parent = null; if (v.touched) { v.touched = false; v.touchCancels++; } }
@@ -1464,7 +1466,8 @@ class ViewBoardFixture {
         void addView(View v, int at, LayoutParams p) { kids.add(at, v); v.parent = this; v.params = p; } void addView(View v, LayoutParams p) { addView(v, kids.size(), p); }
         String order() { StringBuilder b = new StringBuilder(); for (View k : kids) b.append(((Named) k).name).append(' '); return b.toString().trim(); }
     }
-    static class LinearLayout extends ViewGroup {} static class FrameLayout extends ViewGroup { static class LayoutParams extends ViewGroup.LayoutParams { LayoutParams(int w, int h) { super(w, h); } } }
+    static class LinearLayout extends ViewGroup { static class LayoutParams extends MarginLayoutParams { float weight; int gravity; LayoutParams(int w, int h) { super(w, h); } } }
+    static class FrameLayout extends ViewGroup { static class LayoutParams extends MarginLayoutParams { int gravity; LayoutParams(int w, int h) { super(w, h); } } }
     static class Named extends LinearLayout { final String name; Named(String n) { name = n; } }
     static class ScrubGaugeOverlay extends View {} static class DrawOverlayView extends View {}
     // A scroll area with a position between 0 and max along its own axis.

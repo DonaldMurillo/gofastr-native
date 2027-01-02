@@ -132,10 +132,46 @@ API level 24.
   If Android destroys the video surface, the adapter releases its media player
   and keeps the playback position for the next surface.
 
+## Native iOS (UIKit) adapter
+
+`render/ios/GofastrVideo.swift` implements foreground playback using standard
+Apple `AVKit` (`AVPlayerViewController`) and `AVFoundation` (`AVPlayer`,
+`AVPlayerItem`, `AVAudioSession`) APIs with no external dependencies.
+
+- `MobileHost` advertises `video/v1` as `available` with operations
+  `play-local`, `play-stream`, and `seek`. Picture-in-Picture is not advertised
+  on UIKit (`allowsPictureInPicturePlayback = false`,
+  `canStartPictureInPictureAutomaticallyFromInline = false`), so Go gracefully
+  strips `allowPictureInPicture` on the wire for inline playback.
+  `MobileHelloNegotiation` drops `video/v1` on legacy runtimes that do not know
+  the capability or reject its operations.
+- `AVPlayerViewController` is embedded as a child view controller of
+  `NativeScreenController` with `showsPlaybackControls = true`,
+  `updatesNowPlayingInfoCenter = false` (preventing private media metadata from
+  leaking to the Lock Screen / Control Center), and VoiceOver accessibility
+  labels derived from `PosterLabel`, `Title`, or `"Video player"`.
+- `MobileVideoValidation` re-validates every source on iOS: streams must use
+  `https://` without credentials, userinfo, whitespace, or backslashes, and
+  local paths are checked segment-by-segment with POSIX `lstat`/`realpath`
+  inside the app’s private data directory (`Application Support/app`) so `..`,
+  escaping symlinks, dangling symlinks, directories, and unreadable files are
+  rejected without exposing raw paths or OS error messages.
+- Foreground-only lifecycle: playback activates `AVAudioSession` (`.playback` /
+  `.moviePlayback`) only while visible and playing, and pauses and deactivates
+  the audio session on screen disappearance (except during the player’s own
+  fullscreen transition), modal presentation, audio interruption, headphone
+  unplug (`oldDeviceUnavailable`), app backgrounding/deactivation, screen
+  navigation, protected-screen retirement, or disposal.
+- Same-source refreshes (`render-media` / `render-screen`) preserve playback
+  position and user mute changes unless the Go model’s `Muted` value changes.
+  Source swaps and disposal advance a generation counter to fence late KVO and
+  `NotificationCenter` callbacks.
+
 ## Verification status
 
 - Go contract, protocol negotiation, and runtime operation-gating unit tests
-  pass with `GOWORK=off`.
+  (including UIKit negotiation and `CapabilityMatrix` checks) pass with
+  `GOWORK=off`.
 - Controlled JVM fixture tests compile unmodified
   `render/android/VideoPlayer.java` and the `GofastrActivity.java` video
   mount/lifecycle/PiP wiring against stubbed Android media/view classes,
@@ -149,11 +185,20 @@ API level 24.
   preservation during PiP, `onStop`/dismiss/dispose teardown, detached/retired/
   modal/protected-player rejection, exception safety, and selective legacy
   `hello` downgrade.
+- Executable macOS Swift tests (`TestVideoPlayerSwiftContracts` and
+  `TestVideoPlayerUIKitRuntime`) verify real Go-marshaled `video.Player`
+  decoding, `PlaybackEvent` round-trip validation, POSIX local-path and symlink
+  sandbox enforcement, HTTPS stream validation, state-machine generation
+  fencing, audio-session lifecycle, legacy `hello` downgrade, and Mac Catalyst
+  `AVPlayerViewController` child containment, accessibility labels, and screen
+  lifecycle teardown in macOS CI.
 - `TestAndroidVideoPictureInPictureCompilesAgainstSDK` and
   `TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` compiled
   `VideoPlayer`, `VideoPlayer$Api26`, `VideoPlayer$PictureInPictureHost`, and
   `GofastrActivity` against Android SDK `android-36` and generated Go bindings;
   CI has no Android SDK job, so SDK compilation is **NOT RUN** in CI.
-- Android emulator playback, live Android PiP window interaction on emulator or
-  physical hardware, `scripts/android_smoke.py --services`, physical-device
-  codec/stream/audio-focus acceptance, and TalkBack runtime checks: **NOT RUN**.
+- Physical-device hardware decode, iOS/Android playback, live PiP window
+  interaction, audio-route/interruption behavior, VoiceOver/TalkBack runtime
+  checks, and `scripts/android_smoke.py --services`: **NOT RUN**
+  (`Pending real-device check`).
+

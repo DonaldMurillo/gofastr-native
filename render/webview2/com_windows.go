@@ -30,7 +30,11 @@ const (
 	slotRelease        = 2
 )
 
-// call invokes method slot of the COM interface obj.
+// call invokes method slot of the COM interface obj. Convert pointers in the
+// argument list: that keeps them on the heap, where a stack move cannot
+// leave WebView2 writing to an old address.
+//
+//go:uintptrescapes
 func call(obj uintptr, slot int, args ...uintptr) uintptr {
 	table := *(*uintptr)(ptr(obj))
 	method := *(*uintptr)(ptr(table + uintptr(slot)*unsafe.Sizeof(uintptr(0))))

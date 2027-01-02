@@ -1,6 +1,10 @@
 package nativeui
 
 func viewReferencesAction(node View, action string) bool {
+	return viewReferencesActionPtr(&node, action)
+}
+
+func viewReferencesActionPtr(node *View, action string) bool {
 	if action == "" {
 		return false
 	}
@@ -10,8 +14,8 @@ func viewReferencesAction(node View, action string) bool {
 	if viewControlAction(node, action) {
 		return true
 	}
-	for _, child := range node.Children {
-		if viewReferencesAction(child, action) {
+	for i := range node.Children {
+		if viewReferencesActionPtr(&node.Children[i], action) {
 			return true
 		}
 	}
@@ -19,6 +23,10 @@ func viewReferencesAction(node View, action string) bool {
 }
 
 func viewHasAction(node View, action string) bool {
+	return viewHasActionPtr(&node, action)
+}
+
+func viewHasActionPtr(node *View, action string) bool {
 	if node.Kind == ViewOverlay && !node.Open && (node.Bindings == nil || node.Bindings.OpenKey == "") {
 		// A closed overlay shows nothing, so neither it nor its content acts.
 		// One bound to local state may be open on the client.
@@ -30,15 +38,15 @@ func viewHasAction(node View, action string) bool {
 	if !node.Disabled && viewControlAction(node, action) {
 		return true
 	}
-	for _, child := range node.Children {
-		if viewHasAction(child, action) {
+	for i := range node.Children {
+		if viewHasActionPtr(&node.Children[i], action) {
 			return true
 		}
 	}
 	return false
 }
 
-func viewControlAction(node View, action string) bool {
+func viewControlAction(node *View, action string) bool {
 	switch node.Kind {
 	case ViewButton, ViewSwitch, ViewSlider, ViewPicker:
 		if node.Action == action {
@@ -56,7 +64,7 @@ func viewControlAction(node View, action string) bool {
 	return viewGestureAction(node, action)
 }
 
-func viewGestureAction(node View, action string) bool {
+func viewGestureAction(node *View, action string) bool {
 	g := node.Gestures
 	if g == nil {
 		return false
@@ -88,36 +96,27 @@ func viewGestureAction(node View, action string) bool {
 	return false
 }
 
-func viewDestinations(node View, out *[]string) {
-	if node.Destination != "" {
-		*out = append(*out, node.Destination)
-	}
-	for _, child := range node.Children {
-		viewDestinations(child, out)
-	}
-}
-
-func viewHasSlot(node View, componentID string) bool {
+func viewHasSlot(node *View, componentID string) bool {
 	if node.Kind == ViewSlot && node.ComponentID == componentID {
 		return true
 	}
-	for _, child := range node.Children {
-		if viewHasSlot(child, componentID) {
+	for i := range node.Children {
+		if viewHasSlot(&node.Children[i], componentID) {
 			return true
 		}
 	}
 	return false
 }
 
-func viewHasActiveSlot(node View, componentID string) bool {
+func viewHasActiveSlot(node *View, componentID string) bool {
 	if node.Kind == ViewOverlay && !node.Open && (node.Bindings == nil || node.Bindings.OpenKey == "") {
 		return false
 	}
 	if !node.Disabled && node.Kind == ViewSlot && node.ComponentID == componentID {
 		return true
 	}
-	for _, child := range node.Children {
-		if viewHasActiveSlot(child, componentID) {
+	for i := range node.Children {
+		if viewHasActiveSlot(&node.Children[i], componentID) {
 			return true
 		}
 	}
@@ -130,7 +129,7 @@ func componentHasAction(screen Screen, action string) bool {
 			if id != action {
 				continue
 			}
-			if screen.View != nil && viewHasSlot(*screen.View, component.ID) && !viewHasActiveSlot(*screen.View, component.ID) {
+			if screen.View != nil && viewHasSlot(screen.View, component.ID) && !viewHasActiveSlot(screen.View, component.ID) {
 				continue
 			}
 			return true

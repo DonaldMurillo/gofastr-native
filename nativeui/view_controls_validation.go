@@ -59,7 +59,7 @@ func validBase64(s string) bool {
 	return padding <= 2
 }
 
-func validateImageNode(node View) error {
+func validateImageNode(node *View) error {
 	if node.ImageSource != "" && !validImageSource(node.ImageSource) {
 		return errors.New("nativeui: image source must be a bounded data:image URI, asset:<name> or https:// URL")
 	}
@@ -81,7 +81,7 @@ func validateViewControlAction(kind, field, action string, actions map[string]Ha
 	return nil
 }
 
-func validateTextInputNode(node View, actions map[string]Handle) error {
+func validateTextInputNode(node *View, actions map[string]Handle) error {
 	if node.MaxLength < 0 || node.MaxLength > maxTextInputBytes {
 		return fmt.Errorf("nativeui: text-input maxLength must be 0..%d", maxTextInputBytes)
 	}
@@ -118,8 +118,8 @@ func validateTextInputNode(node View, actions map[string]Handle) error {
 	return validateActionValues(node.Values)
 }
 
-func validateSliderNode(node View, actions map[string]Handle) error {
-	for _, v := range []float64{node.Min, node.Max, node.Step, node.SliderValue} {
+func validateSliderNode(node *View, actions map[string]Handle) error {
+	for _, v := range [4]float64{node.Min, node.Max, node.Step, node.SliderValue} {
 		if !validRange(v, -maxSliderMagnitude, maxSliderMagnitude) {
 			return errors.New("nativeui: slider numbers must be finite and within ±1e9")
 		}
@@ -142,7 +142,7 @@ func validateSliderNode(node View, actions map[string]Handle) error {
 	return validateActionValues(node.Values)
 }
 
-func validatePickerNode(node View, actions map[string]Handle) error {
+func validatePickerNode(node *View, actions map[string]Handle) error {
 	if len(node.Options) == 0 || len(node.Options) > maxPickerOptions {
 		return fmt.Errorf("nativeui: picker requires 1..%d options", maxPickerOptions)
 	}
@@ -173,7 +173,7 @@ func validatePickerNode(node View, actions map[string]Handle) error {
 	return validateActionValues(node.Values)
 }
 
-func viewVectorAndText(node View) (vector, text bool) {
+func viewVectorAndText(node *View) (vector, text bool) {
 	switch node.Kind {
 	case ViewVector:
 		vector = true
@@ -182,8 +182,8 @@ func viewVectorAndText(node View) (vector, text bool) {
 	case ViewBadge, ViewButton, ViewSwitch, ViewTextInput, ViewSlider, ViewPicker:
 		text = strings.TrimSpace(node.Label) != ""
 	}
-	for _, child := range node.Children {
-		childVector, childText := viewVectorAndText(child)
+	for i := range node.Children {
+		childVector, childText := viewVectorAndText(&node.Children[i])
 		vector = vector || childVector
 		text = text || childText
 	}

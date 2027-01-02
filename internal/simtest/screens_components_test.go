@@ -72,7 +72,8 @@ func runSharedMobileScreens(t *testing.T, platform mobileui.Platform) {
 		shot("editor-light"),
 		chromedp.Evaluate[chromedp.Void](`window.__originalPortMessage = window.__simPort.onmessage; window.__simPort.onmessage = event => {
 			const request = JSON.parse(event.data);
-			if (request.method === 'POST' && new URL(request.url).pathname === '/_mobile/actions' && JSON.parse(atob(request.body || '')).kind === 'action') {
+			const raw = typeof request.textBody === 'string' ? request.textBody : atob(request.body || '');
+			if (request.method === 'POST' && new URL(request.url).pathname === '/_mobile/actions' && JSON.parse(raw).kind === 'action') {
 				window.__releaseSubmit = () => window.__originalPortMessage(event);
 			} else window.__originalPortMessage(event);
 		}`),

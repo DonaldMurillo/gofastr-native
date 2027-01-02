@@ -36,14 +36,22 @@ open another note. A new-note draft reopens at startup. To resume a draft for an
 existing note, select that note in the list. The body uses explicit newlines
 and scrolls long lines horizontally.
 
-## Windows notification-area menu
+## Desktop notification-area menu
 
 Run the native Notes screens with the notification-area icon enabled.
+
+Windows (Win32):
 
 ```powershell
 $env:GOWORK = 'off'
 $env:CGO_ENABLED = '0'
 go run ./cmd/gofastr-native run --platform windows --renderer native --notification-area-icon --pkg ./examples/notes/notesnative
+```
+
+Linux (GTK 4, when a StatusNotifierWatcher desktop tray host is running):
+
+```sh
+GOWORK=off CGO_ENABLED=0 go run ./cmd/gofastr-native run --platform linux --renderer native --notification-area-icon --pkg ./examples/notes/notesnative
 ```
 
 Open or create a note and edit its title or body. Open the icon's context

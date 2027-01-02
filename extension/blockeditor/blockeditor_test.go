@@ -3259,6 +3259,11 @@ func TestPictureSessions(t *testing.T) {
 		}
 	}
 	mustErrIf(t, cancelled != 2, "cancelled loads = %d, want 2", cancelled)
+	// The load that waited for a slot also reported to held once it ran. Left
+	// there, it would count as the start of an upload below.
+	for len(held) > 0 {
+		<-held
+	}
 
 	photo := testJPEG(t, 640, 480)
 	var res struct {

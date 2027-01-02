@@ -124,6 +124,7 @@ type smtcCOM struct {
 	vtable *[36]uintptr
 }
 
+//go:uintptrescapes
 func (obj *smtcCOM) call(slot int, args ...uintptr) uint32 {
 	hr, _, _ := syscall.SyscallN(obj.vtable[slot], append([]uintptr{uintptr(unsafe.Pointer(obj))}, args...)...)
 	return uint32(hr)

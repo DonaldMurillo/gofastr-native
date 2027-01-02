@@ -41,6 +41,7 @@ final class MobileViewTreeHost: UIView {
     /// The tree Go sent; currentTree is the tree shown, with local state
     /// resolved into it.
     private var serverTree: MobileViewNode?
+    private var stampedServerTree: MobileViewNode?
     private var currentTree: MobileViewNode?
     private var localStore: MobileLocalStore?
     /// Sequence runs by their node's scope key.
@@ -102,6 +103,11 @@ final class MobileViewTreeHost: UIView {
     private var overlayLayers: [MobileViewOverlayLayer] = []
     private var mountedOverlays: [MobileViewOverlayLayer] = []
 
+    fileprivate struct FlexEntry: Equatable {
+        let viewID: ObjectIdentifier
+        let ratio: CGFloat
+    }
+
     fileprivate final class MountedNode {
         var node: MobileViewNode
         let key: String?
@@ -119,6 +125,8 @@ final class MobileViewTreeHost: UIView {
         var dividerHeight: NSLayoutConstraint?
         var sizeConstraints: [NSLayoutConstraint] = []
         var flexConstraints: [NSLayoutConstraint] = []
+        var flexSignature: [FlexEntry] = []
+        var flexAxis: NSLayoutConstraint.Axis?
         var paddingConstraints: [NSLayoutConstraint] = []
         var dropHighlight: UIView?
         var dropBanner: UILabel?
@@ -334,13 +342,16 @@ final class MobileViewTreeHost: UIView {
         serverTree = tree
         guard let tree, Self.usesLocal(tree) else {
             localStore = nil
+            stampedServerTree = nil
             mountTree(tree, componentsChanged: componentsChanged)
             return
         }
         let store = localStore ?? MobileLocalStore()
         localStore = store
         store.sync(tree)
-        mountTree(store.resolve(tree), componentsChanged: componentsChanged)
+        let stamped = store.stampSourceKeys(tree)
+        stampedServerTree = stamped
+        mountTree(store.resolve(stamped), componentsChanged: componentsChanged)
     }
 
     /// Whether a tree declares local state or runs a sequence anywhere.
@@ -354,7 +365,7 @@ final class MobileViewTreeHost: UIView {
     @discardableResult
     func runLocal(_ m: MobileLocalMutation?, control: MobileLocalValue? = nil) -> Bool {
         guard active, let m, let store = localStore, store.apply(m, control: control) else { return false }
-        mountTree(store.resolve(serverTree), componentsChanged: false)
+        mountTree(store.resolve(stampedServerTree ?? serverTree), componentsChanged: false)
         return true
     }
 
@@ -465,6 +476,7 @@ final class MobileViewTreeHost: UIView {
         cancelActiveScrub()
         localStore = nil
         serverTree = nil
+        stampedServerTree = nil
         cancelAllHolds(recordCooldownIfFired: false)
         if let root = rootMounted { cancelDrawSubtree(root) }
         interactiveHoldViews.forEach { $0.cancelPendingTouch() }
@@ -1161,15 +1173,27 @@ final class MobileViewTreeHost: UIView {
     private func reconcileStackChildren(_ m: MountedNode, stack: UIStackView, nextChildren: [MobileViewNode], componentsChanged: Bool) {
         let nextMounted = matchChildren(existing: m.children, next: nextChildren, componentsChanged: componentsChanged)
         let keepSet = Set(nextMounted.map { ObjectIdentifier($0.rootView) })
-        for v in stack.arrangedSubviews where !keepSet.contains(ObjectIdentifier(v)) {
-            stack.removeArrangedSubview(v)
-            v.removeFromSuperview()
+        var arranged: [UIView] = []
+        arranged.reserveCapacity(nextMounted.count)
+        for v in stack.arrangedSubviews {
+            if keepSet.contains(ObjectIdentifier(v)) {
+                arranged.append(v)
+            } else {
+                stack.removeArrangedSubview(v)
+                v.removeFromSuperview()
+            }
         }
         for (idx, child) in nextMounted.enumerated() {
-            if idx < stack.arrangedSubviews.count && stack.arrangedSubviews[idx] === child.rootView {
+            let v = child.rootView
+            if idx < arranged.count && arranged[idx] === v {
                 continue
             }
-            stack.insertArrangedSubview(child.rootView, at: min(idx, stack.arrangedSubviews.count))
+            if let existingIdx = arranged.firstIndex(where: { $0 === v }) {
+                arranged.remove(at: existingIdx)
+            }
+            let target = min(idx, arranged.count)
+            stack.insertArrangedSubview(v, at: target)
+            arranged.insert(v, at: target)
         }
         m.children = nextMounted
     }
@@ -1192,17 +1216,38 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func updateFlexConstraints(_ m: MountedNode, stack: UIStackView, axis: NSLayoutConstraint.Axis) {
-        NSLayoutConstraint.deactivate(m.flexConstraints)
-        m.flexConstraints.removeAll()
-        guard stack.distribution != .fillEqually else { return }
         var flexViews: [(UIView, CGFloat)] = []
-        for child in m.children {
-            if let flex = child.node.style?.flex, flex > 0 {
-                flexViews.append((child.rootView, CGFloat(flex)))
+        if stack.distribution != .fillEqually {
+            for child in m.children {
+                if let flex = child.node.style?.flex, flex > 0 {
+                    flexViews.append((child.rootView, CGFloat(flex)))
+                }
             }
         }
-        guard flexViews.count > 1 else { return }
+        if flexViews.count <= 1 {
+            if !m.flexConstraints.isEmpty {
+                NSLayoutConstraint.deactivate(m.flexConstraints)
+                m.flexConstraints.removeAll()
+            }
+            m.flexSignature.removeAll()
+            m.flexAxis = nil
+            return
+        }
         let first = flexViews[0]
+        var nextSig: [FlexEntry] = []
+        nextSig.reserveCapacity(flexViews.count)
+        nextSig.append(FlexEntry(viewID: ObjectIdentifier(first.0), ratio: 1))
+        for next in flexViews.dropFirst() {
+            nextSig.append(FlexEntry(viewID: ObjectIdentifier(next.0), ratio: next.1 / first.1))
+        }
+        // UIKit drops a constraint when a dragged card leaves the stack, also when a refused drop puts it back.
+        if m.flexAxis == axis && m.flexSignature == nextSig && m.flexConstraints.allSatisfy({ $0.isActive }) {
+            return
+        }
+        if !m.flexConstraints.isEmpty {
+            NSLayoutConstraint.deactivate(m.flexConstraints)
+            m.flexConstraints.removeAll()
+        }
         for next in flexViews.dropFirst() {
             let ratio = next.1 / first.1
             let c = (axis == .vertical)
@@ -1210,6 +1255,8 @@ final class MobileViewTreeHost: UIView {
                 : next.0.widthAnchor.constraint(equalTo: first.0.widthAnchor, multiplier: ratio)
             m.flexConstraints.append(c)
         }
+        m.flexSignature = nextSig
+        m.flexAxis = axis
         NSLayoutConstraint.activate(m.flexConstraints)
     }
 

@@ -113,7 +113,7 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 	args = append(args, swiftCompileFlags(t.sdk, release, r.dryRun)...)
 	args = append(args, "-module-name", "GofastrHost",
 		"-target", t.triple, "-sdk", sdk, "-F", slice, "-framework", a.Prefix,
-		"-framework", "Contacts", "-framework", "ContactsUI", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-Xlinker", "-weak_framework", "-Xlinker", "ActivityKit", "-Xlinker", "-weak_framework", "-Xlinker", "CoreSpotlight", "-lresolv",
+		"-framework", "Contacts", "-framework", "ContactsUI", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-Xlinker", "-weak_framework", "-Xlinker", "ActivityKit", "-Xlinker", "-weak_framework", "-Xlinker", "CoreSpotlight", "-Xlinker", "-weak_framework", "-Xlinker", "CoreNFC", "-lresolv",
 		"-o", filepath.Join(appDir, a.Exe))
 	args = append(append(args, iosFrameworkArgs(a.Extensions)...), sources...)
 	if a.IOSAppIntents != "" && !a.iosControlsOnly {
@@ -162,7 +162,7 @@ func swiftCompileFlags(sdk string, release, dryRun bool) []string {
 }
 
 func appendSimulatorEntitlements(r *runner, a app, iosWork string, t iosTarget, args []string) ([]string, error) {
-	if t.device || (!a.Push && a.AppGroup == "" && !a.SecureStorage && len(a.IOSAssociatedDomains()) == 0) {
+	if t.device || (!a.Push && a.AppGroup == "" && !a.SecureStorage && !a.IOSNFC && len(a.IOSAssociatedDomains()) == 0) {
 		return args, nil
 	}
 	entitlements := filepath.Join(iosWork, "SimulatorLinked.entitlements")
@@ -199,6 +199,9 @@ func (a app) iosBindPackages() []string {
 		packages = append(packages, "github.com/DonaldMurillo/gofastr-native/render/ios/iosfilebind")
 		if a.IOSAppIntents != "" {
 			packages = append(packages, "github.com/DonaldMurillo/gofastr-native/render/ios/iosintentbind")
+		}
+		if len(a.IOSBackgroundJobs) > 0 {
+			packages = append(packages, "github.com/DonaldMurillo/gofastr-native/device/jobs")
 		}
 		for _, d := range a.Extensions {
 			for _, bind := range d.manifest.IOS.Bind {

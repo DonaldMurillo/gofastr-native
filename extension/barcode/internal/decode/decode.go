@@ -70,12 +70,75 @@ func Supported(request scanner.Request) []scanner.Symbology {
 	return result
 }
 
+type rotatableLuminanceSource struct {
+	gozxing.LuminanceSource
+	pixels    []byte
+	dataWidth int
+	left      int
+	top       int
+}
+
+func newRotatableLuminanceSource(pixels []byte, width, height int) (gozxing.LuminanceSource, error) {
+	base, err := gozxing.NewPlanarYUVLuminanceSource(pixels, width, height, 0, 0, width, height, false)
+	if err != nil {
+		return nil, err
+	}
+	return &rotatableLuminanceSource{
+		LuminanceSource: base,
+		pixels:          pixels,
+		dataWidth:       width,
+	}, nil
+}
+
+func (s *rotatableLuminanceSource) IsRotateSupported() bool {
+	return true
+}
+
+func (s *rotatableLuminanceSource) Invert() gozxing.LuminanceSource {
+	return gozxing.LuminanceSourceInvert(s)
+}
+
+func (s *rotatableLuminanceSource) Crop(left, top, width, height int) (gozxing.LuminanceSource, error) {
+	cropped, err := s.LuminanceSource.Crop(left, top, width, height)
+	if err != nil {
+		return nil, err
+	}
+	return &rotatableLuminanceSource{
+		LuminanceSource: cropped,
+		pixels:          s.pixels,
+		dataWidth:       s.dataWidth,
+		left:            s.left + left,
+		top:             s.top + top,
+	}, nil
+}
+
+func (s *rotatableLuminanceSource) RotateCounterClockwise() (gozxing.LuminanceSource, error) {
+	width := s.GetWidth()
+	height := s.GetHeight()
+	rotated := make([]byte, width*height)
+	for j := 0; j < width; j++ {
+		x := s.left + width - 1 - j
+		rowOff := j * height
+		for i := 0; i < height; i++ {
+			rotated[rowOff+i] = s.pixels[(s.top+i)*s.dataWidth+x]
+		}
+	}
+	return newRotatableLuminanceSource(rotated, height, width)
+}
+
 // Luminance decodes one row-major luminance byte per pixel.
 func Luminance(request scanner.Request, pixels []byte, width, height int) (scanner.Result, error) {
+	if err := request.Validate(); err != nil {
+		return scanner.Result{}, err
+	}
 	if !validDimensions(width, height) || len(pixels) != width*height {
 		return scanner.Result{}, errors.New("barcode: invalid luminance dimensions")
 	}
-	return Image(request, &image.Gray{Pix: pixels, Stride: width, Rect: image.Rect(0, 0, width, height)})
+	source, err := newRotatableLuminanceSource(pixels, width, height)
+	if err != nil {
+		return scanner.Result{}, err
+	}
+	return decodeSource(request, source)
 }
 
 // Image searches a bounded image for one code the request accepts. It does
@@ -87,65 +150,103 @@ func Image(request scanner.Request, img image.Image) (scanner.Result, error) {
 	if img == nil || !validDimensions(img.Bounds().Dx(), img.Bounds().Dy()) {
 		return scanner.Result{}, errors.New("barcode: invalid image dimensions")
 	}
-	wanted := Supported(request)
-	if len(wanted) == 0 {
-		return scanner.Result{}, ErrNotFound
+	var source gozxing.LuminanceSource
+	if gray, ok := img.(*image.Gray); ok && gray.Stride == gray.Rect.Dx() && len(gray.Pix) == gray.Rect.Dx()*gray.Rect.Dy() {
+		var err error
+		source, err = newRotatableLuminanceSource(gray.Pix, gray.Rect.Dx(), gray.Rect.Dy())
+		if err != nil {
+			return scanner.Result{}, err
+		}
+	} else {
+		source = gozxing.NewLuminanceSourceFromImage(img)
 	}
-	source := gozxing.NewLuminanceSourceFromImage(img)
-	bitmap, err := gozxing.NewBinaryBitmap(gozxing.NewHybridBinarizer(source))
-	if err != nil {
-		return scanner.Result{}, err
-	}
+	return decodeSource(request, source)
+}
+
+func decodeHints(wanted []scanner.Symbology) map[gozxing.DecodeHintType]interface{} {
 	var possible []gozxing.BarcodeFormat
 	for _, symbology := range wanted {
 		if format, ok := upcean[symbology]; ok {
 			possible = append(possible, format)
 		}
 	}
-	hints := map[gozxing.DecodeHintType]interface{}{
+	return map[gozxing.DecodeHintType]interface{}{
 		gozxing.DecodeHintType_TRY_HARDER:       true,
 		gozxing.DecodeHintType_POSSIBLE_FORMATS: possible,
 		gozxing.DecodeHintType_ALLOWED_LENGTHS:  []int{14},
 	}
+}
+
+func decodeWithReader(
+	request scanner.Request,
+	wanted []scanner.Symbology,
+	bitmap *gozxing.BinaryBitmap,
+	reader gozxing.Reader,
+	hints map[gozxing.DecodeHintType]interface{},
+) (scanner.Result, bool, error) {
+	decoded, err := reader.Decode(bitmap, hints)
+	if err != nil {
+		return scanner.Result{}, false, nil
+	}
+	symbology, ok := formats[decoded.GetBarcodeFormat()]
+	if !ok || !contains(wanted, symbology) {
+		return scanner.Result{}, false, nil
+	}
+	text := decoded.GetText()
+	// The ITF reader accepts any length above the longest allowed one,
+	// so a longer generic ITF code is not ITF-14.
+	if symbology == scanner.ITF14 && len(text) != 14 {
+		return scanner.Result{}, false, nil
+	}
+	if symbology == scanner.Code128 {
+		if text, err = gs1(reader, bitmap, decoded); err != nil {
+			return scanner.Result{}, false, err
+		}
+	}
+	result := scanner.Result{Value: text, Symbology: symbology}
+	if request.Accept(result) != nil {
+		return scanner.Result{}, false, nil
+	}
+	return result, true, nil
+}
+
+func decodePDF417(request scanner.Request, source gozxing.LuminanceSource) (scanner.Result, bool) {
+	width, height := source.GetWidth(), source.GetHeight()
+	gray := &image.Gray{Pix: source.GetMatrix(), Stride: width, Rect: image.Rect(0, 0, width, height)}
+	pdfBitmap := zxinggo.NewBinaryBitmap(binarizer.NewHybrid(zxinggo.NewGrayImageLuminanceSource(gray)))
+	decoded, err := pdf417.NewPDF417Reader().Decode(pdfBitmap, &zxinggo.DecodeOptions{TryHarder: true})
+	if err != nil {
+		return scanner.Result{}, false
+	}
+	result := scanner.Result{Value: decoded.Text, Symbology: scanner.PDF417}
+	return result, request.Accept(result) == nil
+}
+
+func decodeSource(request scanner.Request, source gozxing.LuminanceSource) (scanner.Result, error) {
+	wanted := Supported(request)
+	if len(wanted) == 0 {
+		return scanner.Result{}, ErrNotFound
+	}
+	bitmap, err := gozxing.NewBinaryBitmap(gozxing.NewHybridBinarizer(source))
+	if err != nil {
+		return scanner.Result{}, err
+	}
+	hints := decodeHints(wanted)
 	for _, entry := range readers {
 		if !overlaps(entry.symbologies, wanted) {
 			continue
 		}
-		reader := entry.reader(hints)
-		decoded, err := reader.Decode(bitmap, hints)
+		result, ok, err := decodeWithReader(request, wanted, bitmap, entry.reader(hints), hints)
 		if err != nil {
-			continue
+			return scanner.Result{}, err
 		}
-		symbology, ok := formats[decoded.GetBarcodeFormat()]
-		if !ok || !contains(wanted, symbology) {
-			continue
-		}
-		text := decoded.GetText()
-		// The ITF reader accepts any length above the longest allowed one,
-		// so a longer generic ITF code is not ITF-14.
-		if symbology == scanner.ITF14 && len(text) != 14 {
-			continue
-		}
-		if symbology == scanner.Code128 {
-			if text, err = gs1(reader, bitmap, decoded); err != nil {
-				return scanner.Result{}, err
-			}
-		}
-		result := scanner.Result{Value: text, Symbology: symbology}
-		if request.Accept(result) == nil {
+		if ok {
 			return result, nil
 		}
 	}
 	if contains(wanted, scanner.PDF417) {
-		width, height := source.GetWidth(), source.GetHeight()
-		gray := &image.Gray{Pix: source.GetMatrix(), Stride: width, Rect: image.Rect(0, 0, width, height)}
-		pdfBitmap := zxinggo.NewBinaryBitmap(binarizer.NewHybrid(zxinggo.NewGrayImageLuminanceSource(gray)))
-		decoded, err := pdf417.NewPDF417Reader().Decode(pdfBitmap, &zxinggo.DecodeOptions{TryHarder: true})
-		if err == nil {
-			result := scanner.Result{Value: decoded.Text, Symbology: scanner.PDF417}
-			if request.Accept(result) == nil {
-				return result, nil
-			}
+		if result, ok := decodePDF417(request, source); ok {
+			return result, nil
 		}
 	}
 	return scanner.Result{}, ErrNotFound

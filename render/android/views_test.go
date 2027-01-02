@@ -716,7 +716,15 @@ func TestAndroidViewLocalStoreAndRunnerGuards(t *testing.T) {
 		return mustMarshalQuote(t, map[string]any{"runKey": "#die", "triggerKey": "rolls", "triggerValue": trigger,
 			"sequence": []any{map[string]any{"kind": "spin", "durationMs": duration}, map[string]any{"kind": "spin", "durationMs": 100}}})
 	}
+	sync := javaSectionBetween(t, readAndroidSrc(t, "ViewTree.java"), "    private void collectSequences(", "    private final Runnable seqTick")
 	runViewPureJava(t, "ViewLocalGuardFixture", "", `
+    static class Mounted {
+        static class MountedNode { final JSONObject node; final List<MountedNode> children = new ArrayList<>(); MountedNode(JSONObject n) { node = n; } }
+        final List<MountedNode> sequenceNodes = new ArrayList<>(); MountedNode rootMounted;
+        final SeqRunner seqRunner = new SeqRunner(); java.util.function.DoubleSupplier sequenceClock = () -> 0;
+        boolean isReducedMotion() { return false; } void applySeqPose(MountedNode m, double now) {} void scheduleSequences() {}
+`+sync+`
+    }
     static JSONObject m(String k, String op, double num) { return new JSONObject().put("key", k).put("op", op).put("number", num).put("scope", "#root"); }
     static double n(LocalStore s, String k) { LocalValue v = s.value("#root", k); check(v != null, "no " + k); return v.number; }
     public static void main(String[] args) {
@@ -757,6 +765,17 @@ func TestAndroidViewLocalStoreAndRunnerGuards(t *testing.T) {
         check(runner.running(), "retrigger");
         runner.sync(List.of(), 160, false);
         check(!runner.running() && runner.runs.isEmpty(), "pruned");
+
+        // A container mounts after its children, yet its sequence still completes before theirs.
+        Mounted mounted = new Mounted();
+        JSONObject parentAnim = new JSONObject(`+anim(100, "")+`).put("runKey", "#parent").put("triggerKey", "");
+        JSONObject childAnim = new JSONObject(`+anim(100, "")+`).put("runKey", "#child").put("triggerKey", "");
+        mounted.rootMounted = new Mounted.MountedNode(new JSONObject().put("animation", parentAnim));
+        mounted.rootMounted.children.add(new Mounted.MountedNode(new JSONObject().put("animation", childAnim)));
+        mounted.sequenceNodes.add(mounted.rootMounted.children.get(0)); mounted.sequenceNodes.add(mounted.rootMounted);
+        mounted.syncSequences();
+        List<SeqRunner.Due> both = mounted.seqRunner.step(150);
+        check(both.size() == 2 && "#parent".equals(both.get(0).key) && "#child".equals(both.get(1).key), "completions in tree order");
         System.out.println("PASS");
     }`)
 }

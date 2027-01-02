@@ -1,6 +1,7 @@
 package widget
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/tui/cell"
@@ -28,10 +29,12 @@ type TextArea struct {
 
 type textAreaState struct {
 	scroller
-	cursor int // byte offset
-	left   int // first visible column
-	want   int // column Up and Down aim for, -1 to use the cursor's
-	at     layout.Point
+	cursor     int // byte offset
+	left       int // first visible column
+	want       int // column Up and Down aim for, -1 to use the cursor's
+	at         layout.Point
+	cachedVal  string
+	lineStarts []int
 }
 
 func (TextArea) NewState() any                                           { return &textAreaState{want: -1} }
@@ -45,40 +48,59 @@ type textLine struct {
 	units      []unit
 }
 
-func splitLines(m uni.Method, s string) []textLine {
-	var out []textLine
-	start := 0
-	for {
-		end := strings.IndexByte(s[start:], '\n')
-		if end < 0 {
-			end = len(s)
-		} else {
-			end += start
-		}
-		us := units(m, s[start:end])
-		for i := range us {
-			us[i].start += start
-			us[i].end += start
-		}
-		out = append(out, textLine{start, end, us})
-		if end == len(s) {
-			return out
-		}
-		start = end + 1
+func (st *textAreaState) ensureLines(s string) {
+	if st.lineStarts != nil && st.cachedVal == s {
+		return
 	}
+	starts := st.lineStarts[:0]
+	starts = append(starts, 0)
+	for pos := 0; pos < len(s); {
+		nl := strings.IndexByte(s[pos:], '\n')
+		if nl < 0 {
+			break
+		}
+		pos += nl + 1
+		starts = append(starts, pos)
+	}
+	st.lineStarts = starts
+	st.cachedVal = s
 }
 
-// locate returns the line holding offset and the column of offset in it.
-func locate(lines []textLine, offset int) (row, col int) {
-	for row = len(lines) - 1; row > 0 && lines[row].start > offset; row-- {
+func (st *textAreaState) lineBounds(s string, row int) (start, end int) {
+	start = st.lineStarts[row]
+	if row+1 < len(st.lineStarts) {
+		return start, st.lineStarts[row+1] - 1
 	}
-	for _, u := range lines[row].units {
+	return start, len(s)
+}
+
+func (st *textAreaState) rowOf(offset int) int {
+	row := sort.SearchInts(st.lineStarts, offset+1) - 1
+	if row < 0 {
+		return 0
+	}
+	return row
+}
+
+func (st *textAreaState) lineAt(m uni.Method, s string, row int) textLine {
+	start, end := st.lineBounds(s, row)
+	us := units(m, s[start:end])
+	for i := range us {
+		us[i].start += start
+		us[i].end += start
+	}
+	return textLine{start: start, end: end, units: us}
+}
+
+func colOf(l textLine, offset int) int {
+	col := 0
+	for _, u := range l.units {
 		if u.start >= offset {
 			break
 		}
 		col += u.width
 	}
-	return row, col
+	return col
 }
 
 // offsetAt returns the offset nearest column col on line l.
@@ -101,10 +123,13 @@ func (t TextArea) Draw(n *view.Node, c *view.Canvas) {
 		style = pick(t.FocusStyle, Theme.InputFocus)
 	}
 	c.Fill(layout.Rect{W: size.W, H: size.H}, style)
-	lines := splitLines(c.Method(), t.Value)
+	st.ensureLines(t.Value)
+	numLines := len(st.lineStarts)
 	st.cursor = min(st.cursor, len(t.Value))
-	row, col := locate(lines, st.cursor)
-	st.view, st.total = size.H, len(lines)
+	row := st.rowOf(st.cursor)
+	cursorLine := st.lineAt(c.Method(), t.Value, row)
+	col := colOf(cursorLine, st.cursor)
+	st.view, st.total = size.H, numLines
 	st.reveal(row, row)
 	if col < st.left {
 		st.left = col
@@ -115,9 +140,16 @@ func (t TextArea) Draw(n *view.Node, c *view.Canvas) {
 	if t.Value == "" && t.Placeholder != "" {
 		c.Text(0, 0, t.Placeholder, merge(style, Theme.Placeholder))
 	}
-	for r := 0; r < size.H && st.offset+r < len(lines); r++ {
+	for r := 0; r < size.H && st.offset+r < numLines; r++ {
+		lineIdx := st.offset + r
+		var line textLine
+		if lineIdx == row {
+			line = cursorLine
+		} else {
+			line = st.lineAt(c.Method(), t.Value, lineIdx)
+		}
 		x := -st.left
-		for _, u := range lines[st.offset+r].units {
+		for _, u := range line.units {
 			if u.width > 0 && x >= 0 && x+u.width <= size.W {
 				c.Set(x, r, t.Value[u.start:u.end], u.width, style)
 			}
@@ -131,130 +163,172 @@ func (t TextArea) Cursor(n *view.Node) (layout.Point, bool) {
 	return n.State().(*textAreaState).at, true
 }
 
+type textAreaEditCtx struct {
+	ta            TextArea
+	st            *textAreaState
+	method        uni.Method
+	value         string
+	cur           int
+	row           int
+	numLines      int
+	lineStart     int
+	lineEnd       int
+	curLine       textLine
+	curLineLoaded bool
+}
+
+func (c *textAreaEditCtx) loadCurLine() textLine {
+	if !c.curLineLoaded {
+		c.curLine = c.st.lineAt(c.method, c.value, c.row)
+		c.curLineLoaded = true
+	}
+	return c.curLine
+}
+
+func (c *textAreaEditCtx) edit(v string, at int) {
+	c.st.cursor, c.st.want = at, -1
+	if c.ta.OnChange != nil && v != c.value {
+		c.ta.OnChange(v)
+	}
+}
+
+func (c *textAreaEditCtx) insert(text string) {
+	if c.ta.OnChange != nil {
+		text = limitInsert(text, c.value, c.ta.MaxLength)
+		c.edit(c.value[:c.cur]+text+c.value[c.cur:], c.cur+len(text))
+	}
+}
+
+func (c *textAreaEditCtx) vertical(to int) {
+	if c.st.want < 0 {
+		c.st.want = colOf(c.loadCurLine(), c.cur)
+	}
+	to = min(max(to, 0), c.numLines-1)
+	c.st.cursor = offsetAt(c.st.lineAt(c.method, c.value, to), c.st.want)
+}
+
+func (c *textAreaEditCtx) prev() int {
+	line := c.loadCurLine()
+	for i := len(line.units) - 1; i >= 0; i-- {
+		if line.units[i].start < c.cur {
+			return line.units[i].start
+		}
+	}
+	return max(c.lineStart-1, 0) // join with the line above
+}
+
+func (c *textAreaEditCtx) next() int {
+	line := c.loadCurLine()
+	for _, u := range line.units {
+		if u.end > c.cur {
+			return u.end
+		}
+	}
+	return min(c.lineEnd+1, len(c.value))
+}
+
+func (c *textAreaEditCtx) handleVerticalKey(k input.Key) bool {
+	switch k.Code {
+	case input.KeyUp:
+		if c.row == 0 {
+			c.st.cursor, c.st.want = c.lineStart, -1
+		} else {
+			c.vertical(c.row - 1)
+		}
+		return true
+	case input.KeyDown:
+		if c.row == c.numLines-1 {
+			c.st.cursor, c.st.want = c.lineEnd, -1
+		} else {
+			c.vertical(c.row + 1)
+		}
+		return true
+	case input.KeyPageUp:
+		c.vertical(c.row - max(c.st.view-1, 1))
+		return true
+	case input.KeyPageDown:
+		c.vertical(c.row + max(c.st.view-1, 1))
+		return true
+	}
+	return false
+}
+
+func (c *textAreaEditCtx) handleKey(k input.Key) bool {
+	if c.handleVerticalKey(k) {
+		return true
+	}
+	c.st.want = -1
+	ctrl, alt := k.Mods&input.ModCtrl != 0, k.Mods&input.ModAlt != 0
+	switch {
+	case k.Code == input.KeyLeft, k.Code == input.KeyRune && ctrl && k.Rune == 'b':
+		c.st.cursor = c.prev()
+	case k.Code == input.KeyRight, k.Code == input.KeyRune && ctrl && k.Rune == 'f':
+		c.st.cursor = c.next()
+	case k.Code == input.KeyHome && ctrl:
+		c.st.cursor = 0
+	case k.Code == input.KeyEnd && ctrl:
+		c.st.cursor = len(c.value)
+	case k.Code == input.KeyHome, k.Code == input.KeyRune && ctrl && k.Rune == 'a':
+		c.st.cursor = c.lineStart
+	case k.Code == input.KeyEnd, k.Code == input.KeyRune && ctrl && k.Rune == 'e':
+		c.st.cursor = c.lineEnd
+	case k.Code == input.KeyBackspace:
+		at := c.prev()
+		c.edit(c.value[:at]+c.value[c.cur:], at)
+	case k.Code == input.KeyDelete, k.Code == input.KeyRune && ctrl && k.Rune == 'd':
+		c.edit(c.value[:c.cur]+c.value[c.next():], c.cur)
+	case k.Code == input.KeyRune && ctrl && k.Rune == 'k':
+		end := c.lineEnd
+		if c.cur == end {
+			end = c.next() // at the end of a line, join the next one
+		}
+		c.edit(c.value[:c.cur]+c.value[end:], c.cur)
+	case k.Code == input.KeyEnter && k.Mods == 0:
+		c.insert("\n")
+	case k.Code == input.KeyRune && !ctrl && !alt:
+		c.insert(string(k.Rune))
+	default:
+		return false
+	}
+	return true
+}
+
 func (t TextArea) Handle(n *view.Node, e view.Event) bool {
 	if paste, ok := e.(view.PasteEvent); ok && t.OnPaste != nil && t.OnPaste(paste.Text) {
 		return true
 	}
 	st := n.State().(*textAreaState)
 	value := t.Value
-	lines := splitLines(n.Tree().Method, value)
+	method := n.Tree().Method
+	st.ensureLines(value)
 	st.cursor = min(st.cursor, len(value))
-	cur := st.cursor
-	row, col := locate(lines, cur)
-	line := lines[row]
-
-	edit := func(v string, at int) {
-		st.cursor, st.want = at, -1
-		if t.OnChange != nil && v != value {
-			t.OnChange(v)
-		}
+	row := st.rowOf(st.cursor)
+	lineStart, lineEnd := st.lineBounds(value, row)
+	ctx := textAreaEditCtx{
+		ta: t, st: st, method: method, value: value,
+		cur: st.cursor, row: row, numLines: len(st.lineStarts),
+		lineStart: lineStart, lineEnd: lineEnd,
 	}
-	insert := func(text string) {
-		if t.OnChange != nil {
-			text = limitInsert(text, value, t.MaxLength)
-			edit(value[:cur]+text+value[cur:], cur+len(text))
-		}
-	}
-	vertical := func(to int) {
-		if st.want < 0 {
-			st.want = col
-		}
-		to = min(max(to, 0), len(lines)-1)
-		st.cursor = offsetAt(lines[to], st.want)
-	}
-	prev := func() int {
-		for i := len(line.units) - 1; i >= 0; i-- {
-			if line.units[i].start < cur {
-				return line.units[i].start
-			}
-		}
-		return max(line.start-1, 0) // join with the line above
-	}
-	next := func() int {
-		for _, u := range line.units {
-			if u.end > cur {
-				return u.end
-			}
-		}
-		return min(line.end+1, len(value))
-	}
-
 	switch e := e.(type) {
 	case view.PasteEvent:
 		if t.OnChange == nil {
 			return false
 		}
-		insert(pasteText(e.Text, true))
+		ctx.insert(pasteText(e.Text, true))
 		return true
 	case *view.PointerEvent:
 		switch {
 		case e.Kind == view.Wheel:
 			st.by(wheel(e))
 		case (e.Kind == view.Press || e.Kind == view.Drag) && e.Button == input.ButtonLeft:
-			r := min(max(st.offset+e.Local.Y, 0), len(lines)-1)
-			st.cursor, st.want = offsetAt(lines[r], e.Local.X+st.left), -1
+			r := min(max(st.offset+e.Local.Y, 0), ctx.numLines-1)
+			st.cursor, st.want = offsetAt(st.lineAt(method, value, r), e.Local.X+st.left), -1
 		default:
 			return e.Kind == view.Release
 		}
 		return true
 	case view.KeyEvent:
-		k := e.Key
-		ctrl, alt := k.Mods&input.ModCtrl != 0, k.Mods&input.ModAlt != 0
-		switch {
-		case k.Code == input.KeyUp:
-			if row == 0 {
-				st.cursor, st.want = line.start, -1
-			} else {
-				vertical(row - 1)
-			}
-			return true
-		case k.Code == input.KeyDown:
-			if row == len(lines)-1 {
-				st.cursor, st.want = line.end, -1
-			} else {
-				vertical(row + 1)
-			}
-			return true
-		case k.Code == input.KeyPageUp:
-			vertical(row - max(st.view-1, 1))
-			return true
-		case k.Code == input.KeyPageDown:
-			vertical(row + max(st.view-1, 1))
-			return true
-		}
-		st.want = -1
-		switch {
-		case k.Code == input.KeyLeft, k.Code == input.KeyRune && ctrl && k.Rune == 'b':
-			st.cursor = prev()
-		case k.Code == input.KeyRight, k.Code == input.KeyRune && ctrl && k.Rune == 'f':
-			st.cursor = next()
-		case k.Code == input.KeyHome && ctrl:
-			st.cursor = 0
-		case k.Code == input.KeyEnd && ctrl:
-			st.cursor = len(value)
-		case k.Code == input.KeyHome, k.Code == input.KeyRune && ctrl && k.Rune == 'a':
-			st.cursor = line.start
-		case k.Code == input.KeyEnd, k.Code == input.KeyRune && ctrl && k.Rune == 'e':
-			st.cursor = line.end
-		case k.Code == input.KeyBackspace:
-			at := prev()
-			edit(value[:at]+value[cur:], at)
-		case k.Code == input.KeyDelete, k.Code == input.KeyRune && ctrl && k.Rune == 'd':
-			edit(value[:cur]+value[next():], cur)
-		case k.Code == input.KeyRune && ctrl && k.Rune == 'k':
-			end := line.end
-			if cur == end {
-				end = next() // at the end of a line, join the next one
-			}
-			edit(value[:cur]+value[end:], cur)
-		case k.Code == input.KeyEnter && k.Mods == 0:
-			insert("\n")
-		case k.Code == input.KeyRune && !ctrl && !alt:
-			insert(string(k.Rune))
-		default:
-			return false
-		}
-		return true
+		return ctx.handleKey(e.Key)
 	}
 	return false
 }

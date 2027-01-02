@@ -1,6 +1,14 @@
 import UIKit
 import {{.Prefix}}
-
+{{if .IOSBackgroundJobs}}
+private final class GofastrJobsProgressSink: NSObject, JobsProgressSinkProtocol {
+    let handler: (Int64, Int64, String) -> Bool
+    init(_ handler: @escaping (Int64, Int64, String) -> Bool) { self.handler = handler }
+    func onProgress(_ completed: Int64, total: Int64, label: String?) -> Bool {
+        handler(completed, total, label ?? "")
+    }
+}
+{{end}}
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     let renderer = GofastrNativeRenderer(backend: GofastrNativeBackend(
@@ -79,6 +87,35 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 throw error ?? NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: "Background refresh failed."])
             }
         }, cancel: { {{.Prefix}}CancelBackgroundRefresh() })
+{{end}}{{if .IOSBackgroundJobs}}        GofastrNamedBackgroundJobs.register(ready: renderer.afterStart, prepare: { name, timeoutMillis in
+            var error: NSError?
+            guard let run = {{.Prefix}}PrepareBackgroundJob(name, timeoutMillis, &error) else {
+                throw error ?? NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing background job run."])
+            }
+            var activeSink: GofastrJobsProgressSink?
+            return GofastrBackgroundJobWork(
+                execute: {
+                    defer {
+                        run.setProgressSink(nil)
+                        _ = activeSink
+                        activeSink = nil
+                    }
+                    try run.execute()
+                },
+                cancel: { run.cancel() },
+                setProgressListener: { listener in
+                    if let listener {
+                        let sink = GofastrJobsProgressSink(listener)
+                        activeSink = sink
+                        run.setProgressSink(sink)
+                    } else {
+                        activeSink = nil
+                        run.setProgressSink(nil)
+                    }
+                },
+                lastErrorCode: { run.lastErrorCode() }
+            )
+        })
 {{end}}        return true
     }
 

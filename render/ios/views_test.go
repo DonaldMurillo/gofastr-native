@@ -1587,6 +1587,26 @@ enum ViewPrimitiveChecks {
         precondition(faded.alpha == 0.5, "a cancelled drag keeps the opacity, got \(faded.alpha)")
         faded.alpha = 1
         sent.removeLast()
+        // A refused drop into another column leaves the flex shares of both columns as they were.
+        let shares = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        shares.reducesMotion = { true }
+        func share(_ id: String, _ flex: Int) -> String {
+            #"{"id":"share-\#(id)","kind":"box","style":{"flex":\#(flex)},"gestures":{"draggable":{"payload":"\#(id)"}}}"#
+        }
+        func pile(_ id: String, _ cards: String) -> String {
+            #"{"id":"pile-\#(id)","kind":"vstack","style":{"width":140},"gestures":{"dropTarget":{"action":"move","positions":{"containerId":"shares-\#(id)"}}},"children":[{"id":"shares-\#(id)","kind":"vstack","children":[\#(cards)]}]}"#
+        }
+        let piles = node(#"{"kind":"hstack","align":"top","children":[\#(pile("one", share("a", 1) + "," + share("b", 2))),\#(pile("two", share("c", 1)))]}"#)
+        func heights() -> [CGFloat] {
+            shares.reconcile(piles, components: [])
+            shares.layoutIfNeeded()
+            return ["share-a", "share-b"].map { id in all(shares).first(where: { $0.accessibilityIdentifier == id })?.bounds.height.rounded() ?? -1 }
+        }
+        let asked = heights()
+        shares.pickUp(nodeID: "share-a")
+        precondition(shares.dropPicked(on: "pile-two", besideID: "share-c", after: true) && shares.arrangedPlace(ofNode: "share-b") == 0, "the card moves to the other column")
+        shares.actionRejected()
+        precondition(shares.arrangedPlace(ofNode: "share-a") == 0 && heights() == asked && asked[0] > 0 && abs(asked[1] - 2 * asked[0]) <= 2, "a refused drop keeps the flex shares: \(asked) became \(heights())")
         // Without dragging: pick a node up, then drop it before or after an item.
         host.pickUp(nodeID: "card-c")
         precondition(host.dropPicked(on: "column-todo", besideID: "card-a", after: false), "the picked-up node drops before an item")

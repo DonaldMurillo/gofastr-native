@@ -187,7 +187,8 @@ func TestNotesLivePagingWebView(t *testing.T) {
 				chromedp.Evaluate[chromedp.Void](`window.__deviceOriginalPort = window.__simPort.onmessage;
 					window.__simPort.onmessage = event => {
 						const request = JSON.parse(event.data);
-						if (request.method === 'POST' && new URL(request.url).pathname === '/_mobile/actions' && JSON.parse(atob(request.body || '')).kind === 'open-collection') {
+						const raw = typeof request.textBody === 'string' ? request.textBody : atob(request.body || '');
+						if (request.method === 'POST' && new URL(request.url).pathname === '/_mobile/actions' && JSON.parse(raw).kind === 'open-collection') {
 							window.__simPort.postMessage(JSON.stringify({ id: request.id, error: 'Read outage fixture' }));
 						} else window.__deviceOriginalPort(event);
 					}`),
@@ -280,7 +281,7 @@ func TestMobileHistoryWaitsForDurableDraft(t *testing.T) {
 					window.__simPort.onmessage = event => {
 						const message = JSON.parse(event.data);
 						if (message.method === 'POST' && new URL(message.url).pathname === '/_mobile/actions') {
-							const command = JSON.parse(atob(message.body || ''));
+							const command = JSON.parse(typeof message.textBody === 'string' ? message.textBody : atob(message.body || ''));
 							window.__historyCommands.push(command.kind);
 							if (command.kind === 'leave') window.__historyLeave = command;
 							if (command.kind === 'leave' && command.choice === 'keep' && !window.__releaseHistory) {
@@ -377,7 +378,7 @@ func TestMobileBackgroundCheckpointWaitsForDiscard(t *testing.T) {
 					window.__simPort.onmessage = event => {
 						const message = JSON.parse(event.data);
 						if (message.method === 'POST' && new URL(message.url).pathname === '/_mobile/actions') {
-							const command = JSON.parse(atob(message.body || ''));
+							const command = JSON.parse(typeof message.textBody === 'string' ? message.textBody : atob(message.body || ''));
 							window.__discardCommands.push(command);
 							if (command.kind === 'leave' && command.choice === 'discard' && !window.__releaseDiscard) {
 								window.__heldDiscard = event;
@@ -430,7 +431,7 @@ func TestRetainedCollectionRecoversReadWithoutReplayingActions(t *testing.T) {
 					window.__simPort.onmessage = event => {
 						const message = JSON.parse(event.data);
 						if (message.method === 'POST' && new URL(message.url).pathname === '/_mobile/actions') {
-							const command = JSON.parse(atob(message.body || ''));
+							const command = JSON.parse(typeof message.textBody === 'string' ? message.textBody : atob(message.body || ''));
 							window.__recoveryCommands.push({ kind: command.kind, route: command.route });
 							if (command.kind === 'watch' && window.__retireOnce) {
 								window.__retireOnce = false;
@@ -533,7 +534,7 @@ func TestNotesContactsPickerWebView(t *testing.T) {
 		window.__simPort.onmessage = event => {
 			const message = JSON.parse(event.data);
 			if (message.method === 'POST' && new URL(message.url).pathname === '/_mobile/actions') {
-				const command = JSON.parse(atob(message.body));
+				const command = JSON.parse(typeof message.textBody === 'string' ? message.textBody : atob(message.body || ''));
 				if (command.kind === 'service-result') picked = command.requestId;
 				if (command.kind === 'complete' && command.requestId === picked) {
 					window.__completions.push([command.revision, command.unappliedRevision]);

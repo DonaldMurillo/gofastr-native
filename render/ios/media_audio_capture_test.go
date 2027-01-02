@@ -23,6 +23,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/photos"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
+	"github.com/DonaldMurillo/gofastr-native/device/video"
 	"github.com/DonaldMurillo/gofastr-native/extension/capture"
 	extphotos "github.com/DonaldMurillo/gofastr-native/extension/photos"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -2848,5 +2849,672 @@ const arkitFoundationChecks = `
  precondition(GofastrARStatus.message(tracking: nil, surfaces: 2, detectsPlanes: true, unplaced: nil, navigable: false) == "Found 2 surfaces.")
  precondition(GofastrARStatus.message(tracking: nil, surfaces: 0, detectsPlanes: false, unplaced: nil, navigable: false) == "Tracking.")
  }
+}
+`
+
+func TestVideoPlayerWiring(t *testing.T) {
+	forbidTokens(t, readSource(t, Sources, "GofastrServiceRunner.swift"), "video/v1 must not be exposed via WebView service runner", "video/v1")
+	requireTokenMap(t, map[string][]string{
+		"GofastrVideo.swift": {
+			"import AVFoundation",
+			"import AVKit",
+			"AVPlayerViewController",
+			"AVPlayerViewControllerDelegate",
+			"allowsPictureInPicturePlayback = false",
+			"updatesNowPlayingInfoCenter = false",
+			"canStartPictureInPictureAutomaticallyFromInline = false",
+			"AVAudioSession.interruptionNotification",
+			"AVAudioSession.routeChangeNotification",
+			"AVAudioSession.mediaServicesWereResetNotification",
+			"static func resolveLocalFile(",
+			"static func validateStreamURL(",
+			"func shouldPreservePlayback(forPresenting",
+		},
+		"GofastrNative.swift": {
+			`"video/v1": "available"`,
+			`operations["video/v1"] = ["play-local", "play-stream", "seek"]`,
+			"var video: MobileVideoPlayer?",
+			"private var videoPlayerView: MobileVideoPlayerView?",
+			"screen.suspendVideoForModal()",
+			"suspendVideoForScene()",
+			"disposeVideoForScene()",
+			"resumeVideoForActiveScene()",
+			"UIScene.didActivateNotification",
+			"videoPlayerView?.shouldPreservePlayback(forPresenting:",
+			"videoPlayerView?.pause()",
+			"videoPlayerView?.resume()",
+			"videoPlayerView?.suspend()",
+			"videoPlayerView?.dispose()",
+			"makePaddedVideoContainer()",
+			"setForegroundPlayCheck",
+			"|| screen.video != nil",
+		},
+		"GofastrComponents.swift": {
+			`"video/v1"`,
+			`"picture-in-picture"`,
+		},
+	}, "%s is missing video/v1 wiring")
+	disappear := swiftMethodBody(t, readSource(t, Sources, "GofastrNative.swift"), "override func viewWillDisappear(")
+	if strings.Contains(disappear, "videoPlayerView?.dispose()") || !strings.Contains(disappear, "videoPlayerView?.suspend()") {
+		t.Fatal("viewWillDisappear must suspend video, not dispose it: a cancelled swipe back returns to the same player")
+	}
+}
+
+//gofastr:ci-uikit
+func TestVideoPlayerSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	localPlayer := video.Player{
+		LocalPath:             "clips/intro.mp4",
+		Title:                 "Intro clip",
+		InitialPositionMillis: 1500,
+		Muted:                 true,
+		Loop:                  false,
+		AutoPlay:              true,
+		PosterLabel:           "Opening frame",
+	}
+	streamPlayer := video.Player{
+		StreamURL:             "https://media.example.com:8443/live/stream.m3u8?token=abc",
+		Title:                 "Live stream",
+		InitialPositionMillis: 0,
+		Muted:                 false,
+		Loop:                  true,
+		AutoPlay:              false,
+	}
+	eventsOut := filepath.Join(dir, "events.json")
+	runFoundationChecks(t, "video-checks", "", videoFoundationChecks, "video contract checks do not compile", "video contract check regression", nil,
+		writeJSON(t, dir, "local.json", localPlayer),
+		writeJSON(t, dir, "stream.json", streamPlayer),
+		eventsOut,
+	)
+	raw, err := os.ReadFile(eventsOut)
+	must(t, err)
+	var events []video.PlaybackEvent
+	must(t, json.Unmarshal(raw, &events))
+	if len(events) < 6 {
+		t.Fatalf("expected >= 6 playback events, got %d", len(events))
+	}
+	for i, ev := range events {
+		if err := ev.Validate(); err != nil {
+			t.Fatalf("event[%d] invalid (%+v): %v", i, ev, err)
+		}
+		if ev.PictureInPicture {
+			t.Fatalf("event[%d] unexpectedly reported pictureInPicture=true: %+v", i, ev)
+		}
+	}
+}
+
+//gofastr:ci-uikit
+func TestVideoPlayerUIKitRuntime(t *testing.T) {
+	runUIKitCatalystChecks(t, videoUIKitCatalystChecks)
+}
+
+const videoFoundationChecks = `
+final class FakeVideoBackend: MobileVideoPlayerBackend {
+    var loads: [(url: URL, isStream: Bool, muted: Bool, token: Int)] = []
+    var playCount = 0
+    var pauseCount = 0
+    var seeks: [Int64] = []
+    var mutedHistory: [Bool] = []
+    var teardownCount = 0
+    var position: Int64 = 0
+    var onPause: (() -> Void)?
+
+    func load(url: URL, isStream: Bool, muted: Bool, token: Int) {
+        loads.append((url, isStream, muted, token))
+    }
+    func play() { playCount += 1 }
+    func pause() {
+        pauseCount += 1
+        onPause?()
+    }
+    func seek(toMillis millis: Int64) { seeks.append(millis); position = millis }
+    func setMuted(_ muted: Bool) { mutedHistory.append(muted) }
+    func currentPositionMillis() -> Int64 { position }
+    func teardown() { teardownCount += 1 }
+}
+
+final class FakeVideoAudioSession: MobileVideoAudioSessionControlling {
+    var activateCount = 0
+    var deactivateCount = 0
+    var allowActivation = true
+
+    func activatePlaybackSession() -> Bool {
+        guard allowActivation else { return false }
+        activateCount += 1
+        return true
+    }
+    func deactivatePlaybackSession() { deactivateCount += 1 }
+}
+
+@main
+enum VideoFoundationChecks {
+    static func main() throws {
+        let localPlayer = try JSONDecoder().decode(MobileVideoPlayer.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let streamPlayer = try JSONDecoder().decode(MobileVideoPlayer.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        let eventsOut = URL(fileURLWithPath: CommandLine.arguments[3])
+
+        precondition(localPlayer.localPath == "clips/intro.mp4" && localPlayer.initialPositionMillis == 1500 && localPlayer.muted == true && localPlayer.autoPlay == true && localPlayer.posterLabel == "Opening frame")
+        precondition(streamPlayer.streamUrl == "https://media.example.com:8443/live/stream.m3u8?token=abc" && streamPlayer.loop == true && (streamPlayer.muted ?? false) == false)
+
+        for good in ["clip.mp4", "clips/intro.MP4", "sub/dir/movie.m4v", "a/b/c.webm"] {
+            precondition(MobileVideoValidation.validLocalPathSyntax(good), "expected valid local path: \(good)")
+        }
+        for bad in ["", "/clip.mp4", "clip.mp4/", "a//b.mp4", "../a.mp4", "a/../b.mp4", "./a.mp4", "a/./b.mp4", "a\\b.mp4", "a:b.mp4", "a?b.mp4", "a#b.mp4", "clip.avi", ".mp4", "clips/.mp4", " clip.mp4", "clip.mp4 ", "a/\u{0000}b.mp4", "a/b\n.mp4"] {
+            precondition(!MobileVideoValidation.validLocalPathSyntax(bad), "expected invalid local path: \(bad)")
+        }
+
+        for good in ["https://media.example.com/a.mp4", "https://media.example.com:8443/a.mp4?k=v#t", "https://127.0.0.1/clip.mp4", "https://[::1]:8443/clip.mp4", "https://localhost/clip.mp4"] {
+            precondition(MobileVideoValidation.validateStreamURL(good) != nil, "expected valid stream URL: \(good)")
+        }
+        for bad in ["", "http://media.example.com/a.mp4", "HTTPS://media.example.com/a.mp4", "file:///a.mp4", "content://media/1", "javascript:alert(1)", "data:video/mp4;base64,AA==", "https://user:pass@media.example.com/a.mp4", "https://user@media.example.com/a.mp4", "https://media.example.com:/a.mp4", "https://media.example.com:0/a.mp4", "https://media.example.com:70000/a.mp4", "https://media.example.com\\a.mp4", "https://media.example.com/a b.mp4", "https://sub.example.123/a.mp4", "https://-bad.example.com/a.mp4"] {
+            precondition(MobileVideoValidation.validateStreamURL(bad) == nil, "expected invalid stream URL: \(bad)")
+        }
+
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("gofastr-video-test-\(UUID().uuidString)", isDirectory: true)
+        let appDir = root.appendingPathComponent("app", isDirectory: true)
+        let outsideDir = root.appendingPathComponent("outside", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: appDir.appendingPathComponent("clips", isDirectory: true), withIntermediateDirectories: true)
+        try fm.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+
+        let insideFile = appDir.appendingPathComponent("clips/intro.mp4")
+        let insideSecond = appDir.appendingPathComponent("clips/second.mp4")
+        let outsideFile = outsideDir.appendingPathComponent("secret.mp4")
+        try Data("mp4-1".utf8).write(to: insideFile)
+        try Data("mp4-2".utf8).write(to: insideSecond)
+        try Data("secret".utf8).write(to: outsideFile)
+
+        let escapeLink = appDir.appendingPathComponent("clips/escape.mp4")
+        try fm.createSymbolicLink(at: escapeLink, withDestinationURL: outsideFile)
+        let escapeDirLink = appDir.appendingPathComponent("escapedir")
+        try fm.createSymbolicLink(at: escapeDirLink, withDestinationURL: outsideDir)
+        let danglingLink = appDir.appendingPathComponent("clips/dangling.mp4")
+        try fm.createSymbolicLink(at: danglingLink, withDestinationURL: outsideDir.appendingPathComponent("missing.mp4"))
+        let insideLink = appDir.appendingPathComponent("clips/alias.mp4")
+        try fm.createSymbolicLink(at: insideLink, withDestinationURL: insideFile)
+        let dirAsFile = appDir.appendingPathComponent("clips/folder.mp4")
+        try fm.createDirectory(at: dirAsFile, withIntermediateDirectories: true)
+
+        if case .success(let resolved) = MobileVideoValidation.resolveLocalFile(appDataDirectory: appDir, localPath: "clips/intro.mp4") {
+            precondition(resolved.path.hasSuffix("/clips/intro.mp4"))
+        } else {
+            preconditionFailure("expected inside local file to resolve")
+        }
+        if case .success = MobileVideoValidation.resolveLocalFile(appDataDirectory: appDir, localPath: "clips/alias.mp4") {} else {
+            preconditionFailure("expected in-sandbox symlink to resolve")
+        }
+        precondition(MobileVideoValidation.resolveLocalFile(appDataDirectory: appDir, localPath: "clips/escape.mp4") == .failure(.unsupported))
+        precondition(MobileVideoValidation.resolveLocalFile(appDataDirectory: appDir, localPath: "escapedir/secret.mp4") == .failure(.unsupported))
+        precondition(MobileVideoValidation.resolveLocalFile(appDataDirectory: appDir, localPath: "escapedir/nonexistent.mp4") == .failure(.unsupported))
+        precondition(MobileVideoValidation.resolveLocalFile(appDataDirectory: appDir, localPath: "clips/dangling.mp4") == .failure(.unsupported))
+        precondition(MobileVideoValidation.resolveLocalFile(appDataDirectory: appDir, localPath: "clips/missing.mp4") == .failure(.unavailable))
+        precondition(MobileVideoValidation.resolveLocalFile(appDataDirectory: appDir, localPath: "clips/folder.mp4") == .failure(.unavailable))
+
+        precondition(MobileVideoValidation.clampPosition(-50, durationMillis: 1000) == 0)
+        precondition(MobileVideoValidation.clampPosition(1500, durationMillis: 1000) == 1000)
+        precondition(MobileVideoValidation.clampPosition(500, durationMillis: 0) == 500)
+        precondition(MobileVideoValidation.clampPosition(Int64(Int32.max) + 99, durationMillis: 0) == Int64(Int32.max))
+
+        precondition(MobileVideoValidation.mapErrorCode(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet, isStream: true) == .network)
+        precondition(MobileVideoValidation.mapErrorCode(domain: NSURLErrorDomain, code: NSURLErrorTimedOut, isStream: false) == .unavailable)
+        precondition(MobileVideoValidation.mapErrorCode(domain: "AVFoundationErrorDomain", code: -11821, isStream: true) == .decode)
+        precondition(MobileVideoValidation.mapErrorCode(domain: "AVFoundationErrorDomain", code: -11828, isStream: false) == .unsupported)
+        precondition(MobileVideoValidation.mapErrorCode(domain: "AVFoundationErrorDomain", code: -11819, isStream: false) == .unavailable)
+        precondition(MobileVideoValidation.mapErrorCode(domain: NSCocoaErrorDomain, code: 260, isStream: false) == .unavailable)
+
+        let backend = FakeVideoBackend()
+        let audio = FakeVideoAudioSession()
+        let controller = MobileVideoPlaybackController(appDataDirectory: appDir, backend: backend, audioSession: audio)
+        var recordedEvents: [MobileVideoPlaybackEvent] = []
+        controller.onStateChange = { event, _ in recordedEvents.append(event) }
+
+        controller.update(localPlayer)
+        precondition(controller.state == .loading && backend.loads.count == 1 && !backend.loads[0].isStream && audio.activateCount == 0)
+        precondition(controller.accessibilityLabel == "Opening frame")
+        let token1 = backend.loads[0].token
+
+        // Prepare while offscreen must not start autoPlay or take audio session.
+        controller.handlePrepared(token: token1, durationMillis: 10_000)
+        precondition(controller.state == .ready && controller.positionMillis == 1500 && backend.seeks == [1500] && backend.playCount == 0 && audio.activateCount == 0)
+
+        // Offscreen suspend before first reveal preserves one-shot autoPlay; becoming visible triggers it.
+        controller.suspend()
+        precondition(controller.state == .ready && backend.playCount == 0)
+        controller.resume()
+        precondition(controller.state == .playing && backend.playCount == 1 && audio.activateCount == 1 && controller.hasActiveAudioSession)
+
+        // Interruption while a new autoPlay source is still loading must cancel pending autoplay so delayed prepare stays .ready.
+        let interruptBackend = FakeVideoBackend()
+        let interruptAudio = FakeVideoAudioSession()
+        let interruptController = MobileVideoPlaybackController(appDataDirectory: appDir, backend: interruptBackend, audioSession: interruptAudio)
+        interruptController.resume()
+        interruptController.update(localPlayer)
+        precondition(interruptController.state == .loading && interruptBackend.loads.count == 1)
+        let interruptToken = interruptBackend.loads[0].token
+        interruptController.handleAudioInterruptionBegan()
+        interruptController.handlePrepared(token: interruptToken, durationMillis: 8_000)
+        precondition(interruptController.state == .ready && interruptBackend.playCount == 0 && interruptAudio.activateCount == 0)
+        let readyPauseBefore = interruptBackend.pauseCount
+        interruptController.pause()
+        precondition(interruptController.state == .ready && interruptBackend.pauseCount == readyPauseBefore + 1)
+        interruptController.dispose()
+
+        // User unmutes manually; same-source refresh with unchanged model mute preserves user choice.
+        controller.handleExternalMuteChange(token: token1, muted: false)
+        precondition(!controller.muted)
+        controller.update(localPlayer)
+        precondition(!controller.muted && backend.loads.count == 1)
+
+        // Changing model mute applies new setting without reloading.
+        let unmutedModel = MobileVideoPlayer(localPath: "clips/intro.mp4", title: "Intro clip", initialPositionMillis: 1500, muted: false, loop: true, autoPlay: true, posterLabel: "Opening frame")
+        controller.update(unmutedModel)
+        precondition(!controller.muted && controller.loop && backend.loads.count == 1)
+        let remutedModel = MobileVideoPlayer(localPath: "clips/intro.mp4", title: "Intro clip", initialPositionMillis: 1500, muted: true, loop: true, autoPlay: true, posterLabel: "Opening frame")
+        controller.update(remutedModel)
+        precondition(controller.muted && backend.loads.count == 1)
+
+        // Loop replays on end when visible and playing, including when AVPlayer pauses at item end before DidPlayToEndTime fires.
+        controller.handlePlaybackEnded(token: token1)
+        precondition(controller.state == .playing && backend.playCount == 2 && backend.seeks.last == 0)
+        controller.handleExternalPlayStateChange(token: token1, playing: false, positionMillis: 10_000)
+        precondition(controller.state == .paused && !controller.hasActiveAudioSession)
+        controller.handlePlaybackEnded(token: token1)
+        precondition(controller.state == .playing && backend.playCount == 3 && backend.seeks.last == 0)
+
+        // Explicit pause with synchronous KVO callback must NOT be mistaken for an external pause or restarted by queued completion.
+        backend.position = 4200
+        backend.onPause = { [weak controller] in
+            controller?.handleExternalPlayStateChange(token: token1, playing: false, positionMillis: 4200)
+        }
+        controller.pause()
+        backend.onPause = nil
+        precondition(controller.state == .paused && controller.positionMillis == 4200 && !controller.hasActiveAudioSession)
+        controller.handlePlaybackEnded(token: token1)
+        precondition(controller.state == .paused && backend.playCount == 3)
+
+        // Play again, then audio interruption & route loss pause cleanly.
+        controller.play()
+        precondition(controller.state == .playing && controller.hasActiveAudioSession)
+        controller.handleAudioInterruptionBegan()
+        precondition(controller.state == .paused && !controller.hasActiveAudioSession)
+        controller.play()
+        controller.handleAudioRouteUnavailable()
+        precondition(controller.state == .paused && !controller.hasActiveAudioSession)
+
+        // Suspend blocks offscreen external play attempts.
+        controller.suspend()
+        let pauseBefore = backend.pauseCount
+        controller.handleExternalPlayStateChange(token: token1, playing: true, positionMillis: 4500)
+        precondition(controller.state == .paused && backend.pauseCount == pauseBefore + 1 && !controller.hasActiveAudioSession)
+
+        // Modal obstruction pauses and blocks behind-modal play, then allows user play after dismissal without re-calling resume.
+        controller.resume()
+        var modalPresented = false
+        controller.canPlayInForeground = { !modalPresented }
+        controller.play()
+        precondition(controller.state == .playing && controller.hasActiveAudioSession)
+        modalPresented = true
+        controller.pause()
+        precondition(controller.state == .paused && !controller.hasActiveAudioSession && controller.visible)
+        let modalPauseBefore = backend.pauseCount
+        controller.handleExternalPlayStateChange(token: token1, playing: true, positionMillis: 4600)
+        precondition(controller.state == .paused && backend.pauseCount == modalPauseBefore + 1)
+        modalPresented = false
+        precondition(controller.state == .paused)
+        controller.handleExternalPlayStateChange(token: token1, playing: true, positionMillis: 4700)
+        precondition(controller.state == .playing && controller.hasActiveAudioSession)
+        controller.canPlayInForeground = nil
+
+        // Non-looping end transitions to ended even when AVPlayer reports paused before DidPlayToEndTime.
+        let nonLooping = MobileVideoPlayer(localPath: "clips/intro.mp4", title: "Intro clip", muted: true, loop: false)
+        controller.update(nonLooping)
+        controller.handleExternalPlayStateChange(token: token1, playing: false, positionMillis: 10_000)
+        precondition(controller.state == .paused)
+        controller.handlePlaybackEnded(token: token1)
+        precondition(controller.state == .ended && controller.positionMillis == 10_000 && !controller.hasActiveAudioSession)
+
+        // Seek out of ended transitions to paused and clamps.
+        let clamped = controller.seek(toMillis: 5000)
+        precondition(clamped == 5000 && controller.state == .paused)
+
+        // Source swap fences stale callbacks from token1.
+        controller.update(streamPlayer)
+        precondition(controller.state == .loading && backend.loads.count == 2 && backend.loads[1].isStream)
+        let token2 = backend.loads[1].token
+        precondition(token2 > token1)
+        controller.handlePrepared(token: token1, durationMillis: 99_000)
+        precondition(controller.state == .loading && controller.durationMillis == 0)
+        controller.handlePlaybackError(token: token1, domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        precondition(controller.state == .loading)
+
+        // Current-token error transitions to safe error state and tears down backend.
+        controller.handlePlaybackError(token: token2, domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        precondition(controller.state == .error && controller.errorCode == .network && !controller.statusMessage.contains("media.example.com"))
+
+        // Invalid config produces safe unsupported error.
+        controller.update(MobileVideoPlayer(localPath: "clips/escape.mp4"))
+        precondition(controller.state == .error && controller.errorCode == .unsupported && !controller.statusMessage.contains("escape.mp4"))
+
+        // Disposal is idempotent and fences late callbacks.
+        let teardownBefore = backend.teardownCount
+        controller.dispose()
+        controller.dispose()
+        precondition(controller.disposed && controller.state == .idle && backend.teardownCount == teardownBefore + 1)
+        controller.handlePrepared(token: token2, durationMillis: 5000)
+        precondition(controller.state == .idle)
+
+        let encoded = try JSONEncoder().encode(recordedEvents)
+        try encoded.write(to: eventsOut)
+
+        // Legacy and selective hello downgrade checks for video/v1.
+        var legacy = MobileHelloNegotiation(
+            capabilities: ["navigation/v1": "available", "video/v1": "available"],
+            operations: ["video/v1": ["play-local", "play-stream", "seek"]]
+        )
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["video/v1"] == nil && legacy.operations.isEmpty)
+
+        var oldCap = MobileHelloNegotiation(
+            capabilities: ["navigation/v1": "available", "video/v1": "available"],
+            operations: ["video/v1": ["play-local", "play-stream", "seek"]]
+        )
+        precondition(oldCap.downgradeForErrorMessage(#"nativeui: invalid capability "video/v1""#))
+        precondition(oldCap.capabilities["video/v1"] == nil && oldCap.operations["video/v1"] == nil)
+
+        var oldOps = MobileHelloNegotiation(
+            capabilities: ["navigation/v1": "available", "video/v1": "available"],
+            operations: ["video/v1": ["play-local", "play-stream", "seek"]]
+        )
+        precondition(oldOps.downgradeForErrorMessage(#"nativeui: invalid operation "seek" for capability "video/v1""#))
+        precondition(oldOps.capabilities["video/v1"] == nil && oldOps.operations["video/v1"] == nil)
+
+        var pipOnly = MobileHelloNegotiation(
+            capabilities: ["navigation/v1": "available", "video/v1": "available"],
+            operations: ["video/v1": ["play-local", "play-stream", "seek", "picture-in-picture"]]
+        )
+        precondition(pipOnly.downgradeForErrorMessage(#"nativeui: invalid operation "picture-in-picture" for capability "video/v1""#))
+        precondition(pipOnly.capabilities["video/v1"] == "available" && pipOnly.operations["video/v1"] == ["play-local", "play-stream", "seek"])
+    }
+}
+`
+
+const videoUIKitCatalystChecks = `
+import UIKit
+import AVFoundation
+import AVKit
+
+final class PoppingNavigationController: UINavigationController {
+    var reportsPopped = false
+    override var viewControllers: [UIViewController] {
+        get { reportsPopped ? [] : super.viewControllers }
+        set { super.viewControllers = newValue }
+    }
+}
+
+final class StubCatalystVideoBackend: MobileVideoPlayerBackend {
+    var position: Int64 = 0
+    func load(url: URL, isStream: Bool, muted: Bool, token: Int) {}
+    func play() {}
+    func pause() {}
+    func seek(toMillis millis: Int64) { position = millis }
+    func setMuted(_ muted: Bool) {}
+    func currentPositionMillis() -> Int64 { position }
+    func teardown() {}
+}
+
+final class VideoCatalystApp: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = VideoCatalystScene.self
+        return configuration
+    }
+}
+
+final class VideoCatalystScene: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        let win = UIWindow(windowScene: scene as! UIWindowScene)
+        window = win
+        RunLoop.main.perform {
+            do {
+                try VideoCatalystChecks.run(window: win)
+                exit(EXIT_SUCCESS)
+            } catch {
+                FileHandle.standardError.write(Data("VideoCatalystChecks error: \(error)\n".utf8))
+                exit(EXIT_FAILURE)
+            }
+        }
+    }
+}
+
+@main
+enum VideoCatalystChecks {
+    static func main() { UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(VideoCatalystApp.self)) }
+
+    static func run(window: UIWindow) throws {
+        let fm = FileManager.default
+        let appDir = fm.temporaryDirectory.appendingPathComponent("gofastr-uikit-video-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: appDir) }
+        try fm.createDirectory(at: appDir.appendingPathComponent("clips", isDirectory: true), withIntermediateDirectories: true)
+        try Data("stub".utf8).write(to: appDir.appendingPathComponent("clips/demo.mp4"))
+
+        let backend = GofastrNativeBackend(
+            start: { _ in },
+            stop: {},
+            root: { "/" },
+            render: { _, _ in #"{"version":1}"# },
+            dispatch: { _, _, _ in #"{"version":1}"# },
+            command: { _ in #"{"version":1}"# }
+        )
+
+        // 1. Real MobileAVPlayerBackend + AVPlayerViewController configuration, containment, accessibility, and teardown.
+        let realHost = MobileHost(backend, appDataDirectory: appDir)
+        realHost.active = true
+        let screenJSON = #"{"route":"/watch","title":"Watch","video":{"localPath":"clips/demo.mp4","title":"Demo clip","posterLabel":"Opening scene","muted":true}}"#
+        let screen = try JSONDecoder().decode(MobileScreen.self, from: Data(screenJSON.utf8))
+        let realController = NativeScreenController(screen, host: realHost)
+        let realNav = UINavigationController(rootViewController: realController)
+        window.rootViewController = realNav
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        realController.loadViewIfNeeded()
+
+        guard let realVideoView = realController.videoPlayer else {
+            preconditionFailure("expected MobileVideoPlayerView to be mounted on video-only screen")
+        }
+        precondition(!realVideoView.isHidden)
+        precondition(realVideoView.accessibilityIdentifier == "native.video.root")
+        precondition(realVideoView.titleLabel.accessibilityIdentifier == "native.video.title" && realVideoView.titleLabel.text == "Demo clip" && !realVideoView.titleLabel.isHidden)
+        precondition(realVideoView.playerContainer.accessibilityIdentifier == "native.video.surface" && realVideoView.playerContainer.accessibilityLabel == "Opening scene")
+        precondition(realVideoView.statusLabel.accessibilityIdentifier == "native.video.status" && realVideoView.statusLabel.isHidden)
+
+        let avvc = realVideoView.playerViewController
+        precondition(avvc.parent === realController, "AVPlayerViewController must be attached as child VC")
+        precondition(avvc.showsPlaybackControls)
+        precondition(!avvc.allowsPictureInPicturePlayback)
+        precondition(!avvc.updatesNowPlayingInfoCenter)
+        if #available(iOS 14.2, *) {
+            precondition(!avvc.canStartPictureInPictureAutomaticallyFromInline)
+        }
+        precondition(avvc.videoGravity == .resizeAspect)
+        precondition(realVideoView.shouldPreservePlayback(forPresenting: avvc))
+        precondition(!realVideoView.shouldPreservePlayback(forPresenting: UIViewController()))
+
+        // Missing file renders safe error banner and hides broken surface.
+        realVideoView.update(MobileVideoPlayer(localPath: "clips/missing.mp4", title: "Missing"))
+        precondition(realVideoView.playbackController.state == .error && realVideoView.playbackController.errorCode == .unavailable)
+        precondition(realVideoView.playerContainer.isHidden && !realVideoView.statusLabel.isHidden && !(realVideoView.statusLabel.text ?? "").contains("missing.mp4"))
+
+        // Close session disposes video player and detaches AVPlayerViewController cleanly.
+        realController.closeSession()
+        precondition(realController.videoPlayer == nil)
+        precondition(realVideoView.playbackController.disposed)
+        precondition(avvc.parent == nil && avvc.player == nil)
+
+        // 2. Deterministic UIKit lifecycle checks (modal pause/dismiss, fullscreen across viewWillDisappear, suspend/resume).
+        let host = MobileHost(backend, appDataDirectory: appDir)
+        host.active = true
+        host.makeVideoBackend = { StubCatalystVideoBackend() }
+
+        let controller = NativeScreenController(screen, host: host)
+        let nav = PoppingNavigationController(rootViewController: controller)
+        window.rootViewController = nav
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        controller.loadViewIfNeeded()
+        controller.viewWillAppear(false)
+        controller.viewDidAppear(false)
+        window.layoutIfNeeded()
+
+        guard let videoView = controller.videoPlayer else {
+            preconditionFailure("expected MobileVideoPlayerView on deterministic lifecycle screen")
+        }
+        precondition(controller.view.window != nil && videoView.playbackController.visible)
+
+        let tok = videoView.playbackController.generation
+        videoView.playbackController.handlePrepared(token: tok, durationMillis: 5000)
+        videoView.playbackController.play()
+        precondition(videoView.playbackController.state == .playing)
+
+        let sheet = UIViewController()
+        sheet.modalPresentationStyle = .pageSheet
+        controller.present(sheet, animated: false)
+        precondition(videoView.playbackController.state == .paused && videoView.playbackController.visible)
+        videoView.playbackController.handleExternalPlayStateChange(token: tok, playing: true, positionMillis: 100)
+        precondition(videoView.playbackController.state == .paused, "must not resume while modal is presented")
+
+        sheet.dismiss(animated: false)
+        let deadline = Date().addingTimeInterval(2)
+        while controller.presentedViewController != nil && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(controller.presentedViewController == nil)
+        precondition(videoView.playbackController.state == .paused && videoView.playbackController.visible)
+        videoView.playbackController.handleExternalPlayStateChange(token: tok, playing: true, positionMillis: 200)
+        precondition(videoView.playbackController.state == .playing, "user play after modal dismissal must succeed")
+
+        // Fullscreen playback remains playable after viewWillDisappear clears liveVisible, but still pauses on backgrounding.
+        videoView.setFullScreenPresentation(true)
+        controller.viewWillDisappear(false)
+        precondition(videoView.playbackController.visible && videoView.playbackController.state == .playing)
+        videoView.playbackController.pause()
+        precondition(videoView.playbackController.state == .paused)
+        videoView.playbackController.handleExternalPlayStateChange(token: tok, playing: true, positionMillis: 300)
+        precondition(videoView.playbackController.state == .playing, "fullscreen pause -> Play must succeed")
+        host.active = false
+        controller.suspendReads()
+        precondition(!videoView.playbackController.visible && videoView.playbackController.state == .paused)
+        videoView.playbackController.handleExternalPlayStateChange(token: tok, playing: true, positionMillis: 350)
+        precondition(videoView.playbackController.state == .paused, "backgrounded fullscreen must not resume")
+        host.active = true
+        controller.resumeVisibleReads()
+        precondition(videoView.playbackController.visible)
+        videoView.setFullScreenPresentation(false)
+        controller.viewWillAppear(false)
+        controller.viewDidAppear(false)
+
+        nav.reportsPopped = true
+        controller.viewWillDisappear(true)
+        nav.reportsPopped = false
+        precondition(!videoView.playbackController.disposed && !videoView.playbackController.visible)
+        controller.viewWillAppear(true)
+        controller.viewDidAppear(true)
+        precondition(controller.videoPlayer === videoView && videoView.playbackController.visible, "a cancelled swipe back must keep the player")
+
+        controller.suspendReads()
+        precondition(!videoView.playbackController.visible && videoView.playbackController.state == .paused)
+
+        controller.resumeVisibleReads()
+        precondition(videoView.playbackController.visible)
+        controller.closeSession()
+
+        // 3. Mixed-content layouts: grid, sortable table, and view tree must all mount and attach AVPlayerViewController.
+        let mixedScreens: [(String, String)] = [
+            ("grid", #"{"route":"/grid","title":"Grid","list":{"grid":{"columns":2},"rows":[{"id":"r1","title":"One","destination":"/one"}]},"video":{"localPath":"clips/demo.mp4","title":"Grid clip"}}"#),
+            ("table", #"{"route":"/table","title":"Table","table":{"columns":[{"id":"name","label":"Name"}],"rows":[{"id":"r1","cells":["Alpha"]}]},"video":{"localPath":"clips/demo.mp4","title":"Table clip"}}"#),
+            ("view", #"{"route":"/view","title":"View","view":{"kind":"text","text":"Hello"},"video":{"localPath":"clips/demo.mp4","title":"View clip"}}"#),
+        ]
+        for (name, json) in mixedScreens {
+            let mixed = try JSONDecoder().decode(MobileScreen.self, from: Data(json.utf8))
+            let vc = NativeScreenController(mixed, host: realHost)
+            vc.loadViewIfNeeded()
+            guard let mounted = vc.videoPlayer else {
+                preconditionFailure("expected MobileVideoPlayerView on mixed \(name) layout")
+            }
+            precondition(!mounted.isHidden && mounted.playerViewController.parent === vc, "missing child VC on mixed \(name) layout")
+            vc.closeSession()
+            precondition(vc.videoPlayer == nil && mounted.playbackController.disposed && mounted.playerViewController.parent == nil)
+        }
+
+        // 4. In-place list -> grid layout refresh on an already-visible screen must activate replacement and survive header reattach.
+        let gridRefreshResponse = #"{"version":1,"screen":{"route":"/items","title":"Items","list":{"grid":{"columns":2},"rows":[{"id":"r1","title":"One","destination":"/one"}]},"video":{"localPath":"clips/demo.mp4","title":"Grid clip","muted":true}}}"#
+        let switchBackend = GofastrNativeBackend(
+            start: { _ in },
+            stop: {},
+            root: { "/items" },
+            render: { _, _ in gridRefreshResponse },
+            dispatch: { _, _, _ in #"{"version":1}"# },
+            command: nil
+        )
+        let switchHost = MobileHost(switchBackend, appDataDirectory: appDir)
+        switchHost.active = true
+        switchHost.makeVideoBackend = { StubCatalystVideoBackend() }
+        let listJSON = #"{"route":"/items","title":"Items","list":{"refreshable":true,"rows":[{"id":"r1","title":"One","destination":"/one"}]},"video":{"localPath":"clips/demo.mp4","title":"List clip","muted":true}}"#
+        let listScreen = try JSONDecoder().decode(MobileScreen.self, from: Data(listJSON.utf8))
+        let listVC = NativeScreenController(listScreen, host: switchHost)
+        let listNav = UINavigationController(rootViewController: listVC)
+        window.rootViewController = listNav
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        listVC.loadViewIfNeeded()
+        listVC.viewWillAppear(false)
+        listVC.viewDidAppear(false)
+        window.layoutIfNeeded()
+        let firstPlayer = listVC.videoPlayer
+        precondition(firstPlayer != nil && firstPlayer?.playbackController.visible == true)
+        switchHost.mutationRevision += 1
+        listVC.resumeVisibleReads()
+        let switchDeadline = Date().addingTimeInterval(2)
+        while (listVC.videoPlayer === firstPlayer || listVC.videoPlayer == nil) && Date() < switchDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        window.layoutIfNeeded()
+        guard let replacement = listVC.videoPlayer, replacement !== firstPlayer else {
+            preconditionFailure("expected replacement video player after list -> grid layout change")
+        }
+        precondition(firstPlayer?.playbackController.disposed == true)
+        precondition(replacement.playbackController.visible, "replacement video player must be resumed on visible screen")
+
+        // Temporary header detach/reattach (as during grid reload) suspends then restores visibility without autoplay.
+        let rTok = replacement.playbackController.generation
+        replacement.playbackController.handlePrepared(token: rTok, durationMillis: 4000)
+        replacement.playbackController.play()
+        precondition(replacement.playbackController.state == .playing)
+        guard let parentStack = replacement.superview as? UIStackView else {
+            preconditionFailure("expected grid video view inside header UIStackView")
+        }
+        precondition(replacement.window != nil, "expected grid header video attached to window after layout")
+        replacement.removeFromSuperview()
+        precondition(!replacement.playbackController.visible && replacement.playbackController.state == .paused)
+        parentStack.addArrangedSubview(replacement)
+        precondition(replacement.playbackController.visible && replacement.playbackController.state == .paused, "reattached header video must restore visibility while staying paused")
+        replacement.playbackController.handleExternalPlayStateChange(token: rTok, playing: true, positionMillis: 500)
+        precondition(replacement.playbackController.state == .playing, "user play after grid header reattach must succeed")
+        listVC.closeSession()
+
+        // 5. Protected screen retirement also clears and disposes video.
+        let protectedJSON = #"{"route":"/secret","title":"Secret","protection":{"lockRoute":"/lock"},"video":{"streamUrl":"https://media.example.com/private.mp4","title":"Private clip"}}"#
+        let protectedScreen = try JSONDecoder().decode(MobileScreen.self, from: Data(protectedJSON.utf8))
+        let protectedController = NativeScreenController(protectedScreen, host: realHost)
+        protectedController.loadViewIfNeeded()
+        guard let protectedVideo = protectedController.videoPlayer else {
+            preconditionFailure("expected protected video player")
+        }
+        precondition(protectedVideo.playerViewController.parent === protectedController)
+        protectedController.retireProtectedScreen()
+        precondition(protectedController.videoPlayer == nil && protectedVideo.playbackController.disposed && protectedVideo.playerViewController.parent == nil)
+    }
 }
 `

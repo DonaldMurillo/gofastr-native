@@ -102,13 +102,13 @@ func TestUIKitNotificationReplyDelivery(t *testing.T) {
 	runner := readSource(t, Sources, "GofastrServiceRunner.swift")
 	_, nativeCaps, ok := strings.Cut(runner, "static func nativeCapabilities()")
 	nativeCaps, _, _ = strings.Cut(nativeCaps, "private static var speechCapabilities")
-	if !ok || !strings.Contains(nativeCaps, `"notification-actions/v1": "available"`) {
-		t.Fatal("UIKit nativeCapabilities() must advertise notification-actions/v1")
+	if !ok || !strings.Contains(nativeCaps, `"notification-actions/v1": "available"`) || !strings.Contains(nativeCaps, `"repeating-notifications/v1": "available"`) {
+		t.Fatal("UIKit nativeCapabilities() must advertise notification-actions/v1 and repeating-notifications/v1")
 	}
 	_, sharedCaps, ok := strings.Cut(runner, "public static func capabilities()")
 	sharedCaps, _, _ = strings.Cut(sharedCaps, "public func perform(")
-	if !ok || strings.Contains(sharedCaps, `"notification-actions/v1"`) {
-		t.Fatal("shared WebView capabilities() must exist and not advertise notification-actions/v1")
+	if !ok || strings.Contains(sharedCaps, `"notification-actions/v1"`) || strings.Contains(sharedCaps, `"repeating-notifications/v1"`) {
+		t.Fatal("shared WebView capabilities() must exist and not advertise notification-actions/v1 or repeating-notifications/v1")
 	}
 
 	app := mustVal(nativeui.New("/messages", nativeui.Route{Path: "/messages", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
@@ -1252,8 +1252,14 @@ enum IOSNotificationChecks {
         var overMaxBytes = baseSchedule
         overMaxBytes.actions = [MobileNotificationAction(id: "r", label: "Reply", route: "/messages", reply: MobileNotificationReplyInput(placeholder: "Reply", maxBytes: 1025))]
         rejects { try overMaxBytes.validate() }
-        var repeating = baseSchedule; repeating.repeat = "every-24-hours"
-        rejects { try repeating.validate() }
+        var repeatingDaily = baseSchedule; repeatingDaily.repeat = "every-24-hours"
+        try repeatingDaily.validate()
+        var repeatingWeekly = baseSchedule; repeatingWeekly.repeat = "every-7-days"
+        try repeatingWeekly.validate()
+        var badRepeat = baseSchedule; badRepeat.repeat = "every-minute"
+        rejects { try badRepeat.validate() }
+        var cancelWithRepeat = MobileNotificationRequest(operation: "cancel", identifier: "messages:1", title: nil, body: nil, route: nil, date: nil, time: nil, repeat: "every-24-hours")
+        rejects { try cancelWithRepeat.validate() }
         let cancelMidAdd = MobileNotificationScheduleCancellation()
         var midAddRequest: UNNotificationRequest?
         center.onAdd = { req, finishAdd in

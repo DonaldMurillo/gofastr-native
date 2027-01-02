@@ -189,53 +189,134 @@ func (r *Renderer) inlineImage(placement ImagePlacement) {
 	r.cursorValid, r.last = false, ""
 }
 
-func (r *Renderer) sixel(pixels *image.NRGBA) {
-	r.out = append(r.out, "\x1bP0;1;0q\"1;1"...)
-	r.number(";", pixels.Bounds().Dx())
-	r.number(";", pixels.Bounds().Dy())
+func (r *Renderer) quantizeSixel(pixels *image.NRGBA, w, h int) ([]int16, [216]bool) {
+	total := w * h
+	if cap(r.sixelQuant) < total {
+		r.sixelQuant = make([]int16, total)
+	}
+	quant := r.sixelQuant[:total]
 	var palette [216]bool
-	indexAt := func(col, row int) int {
-		pixel := pixels.NRGBAAt(col, row)
-		if pixel.A < 128 {
-			return -1
-		}
-		return int(pixel.R)*5/255*36 + int(pixel.G)*5/255*6 + int(pixel.B)*5/255
-	}
-	for row := 0; row < pixels.Bounds().Dy(); row++ {
-		for col := 0; col < pixels.Bounds().Dx(); col++ {
-			if index := indexAt(col, row); index >= 0 {
-				palette[index] = true
+	pix := pixels.Pix
+	stride := pixels.Stride
+	for row := 0; row < h; row++ {
+		pixOff := row * stride
+		qOff := row * w
+		for col := 0; col < w; col++ {
+			if pix[pixOff+3] < 128 {
+				quant[qOff+col] = -1
+			} else {
+				idx := int(pix[pixOff])*5/255*36 + int(pix[pixOff+1])*5/255*6 + int(pix[pixOff+2])*5/255
+				quant[qOff+col] = int16(idx)
+				palette[idx] = true
 			}
+			pixOff += 4
 		}
 	}
+	return quant, palette
+}
+
+func (r *Renderer) writeSixelPalette(palette *[216]bool) {
 	for index, used := range palette {
 		if !used {
 			continue
 		}
-		r.number("#", index)
-		r.out = append(r.out, ";2"...)
-		r.number(";", index/36*20)
-		r.number(";", index/6%6*20)
-		r.number(";", index%6*20)
+		r.out = append(r.out, '#')
+		r.out = append(r.out, decByte[index]...)
+		r.out = append(r.out, ";2;"...)
+		r.out = append(r.out, decByte[index/36*20]...)
+		r.out = append(r.out, ';')
+		r.out = append(r.out, decByte[index/6%6*20]...)
+		r.out = append(r.out, ';')
+		r.out = append(r.out, decByte[index%6*20]...)
 	}
-	for band := 0; band < pixels.Bounds().Dy(); band += 6 {
-		for index, used := range palette {
-			if !used {
+}
+
+func collectSixelBandColors(quant []int16, w, band, rows int, colors *[216]uint8, lastCol *[216]int) int {
+	for i := range lastCol {
+		lastCol[i] = -1
+	}
+	nColors := 0
+	for bit := 0; bit < rows; bit++ {
+		qRow := quant[(band+bit)*w : (band+bit+1)*w]
+		for col, idx := range qRow {
+			if idx < 0 {
 				continue
 			}
-			r.number("#", index)
-			for col := 0; col < pixels.Bounds().Dx(); col++ {
-				bits := byte(0)
-				for bit := 0; bit < 6 && band+bit < pixels.Bounds().Dy(); bit++ {
-					if indexAt(col, band+bit) == index {
-						bits |= 1 << bit
-					}
-				}
-				r.out = append(r.out, '?'+bits)
+			if lastCol[idx] < 0 {
+				colors[nColors] = uint8(idx)
+				nColors++
 			}
-			r.out = append(r.out, '$')
+			if col > lastCol[idx] {
+				lastCol[idx] = col
+			}
 		}
-		if band+6 < pixels.Bounds().Dy() {
+	}
+	return nColors
+}
+
+func (r *Renderer) flushSixelRun(ch byte, runLen int) {
+	if runLen == 0 {
+		return
+	}
+	if runLen >= 4 {
+		r.out = append(r.out, '!')
+		r.out = appendDec(r.out, runLen)
+		r.out = append(r.out, ch)
+		return
+	}
+	for k := 0; k < runLen; k++ {
+		r.out = append(r.out, ch)
+	}
+}
+
+func (r *Renderer) writeSixelBandColor(quant []int16, w, band, rows, idx, lastCol int) {
+	r.out = append(r.out, '#')
+	r.out = append(r.out, decByte[idx]...)
+	var runChar byte
+	runLen := 0
+	target := int16(idx)
+	for col := 0; col <= lastCol; col++ {
+		bits := byte(0)
+		for bit := 0; bit < rows; bit++ {
+			if quant[(band+bit)*w+col] == target {
+				bits |= 1 << bit
+			}
+		}
+		ch := '?' + bits
+		if ch == runChar {
+			runLen++
+			continue
+		}
+		r.flushSixelRun(runChar, runLen)
+		runChar = ch
+		runLen = 1
+	}
+	r.flushSixelRun(runChar, runLen)
+	r.out = append(r.out, '$')
+}
+
+func (r *Renderer) sixel(pixels *image.NRGBA) {
+	bounds := pixels.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	r.out = append(r.out, "\x1bP0;1;0q\"1;1"...)
+	r.number(";", w)
+	r.number(";", h)
+	if w <= 0 || h <= 0 {
+		r.out = append(r.out, "\x1b\\"...)
+		return
+	}
+	quant, palette := r.quantizeSixel(pixels, w, h)
+	r.writeSixelPalette(&palette)
+	var bandColors [216]uint8
+	var bandLastCol [216]int
+	for band := 0; band < h; band += 6 {
+		rows := min(6, h-band)
+		nColors := collectSixelBandColors(quant, w, band, rows, &bandColors, &bandLastCol)
+		for ci := 0; ci < nColors; ci++ {
+			idx := int(bandColors[ci])
+			r.writeSixelBandColor(quant, w, band, rows, idx, bandLastCol[idx])
+		}
+		if band+6 < h {
 			r.out = append(r.out, '-')
 		}
 	}

@@ -4240,6 +4240,33 @@
     return cur;
   };
 
+  const ensureOwnedViewChildren = (parent, owned) => {
+    if (!Array.isArray(parent?.children)) return null;
+    if (!owned.has(parent.children)) {
+      parent.children = parent.children.slice();
+      owned.add(parent.children);
+    }
+    return parent.children;
+  };
+
+  const resolveOwnedViewPath = (root, path, depth, owned) => {
+    let cur = root;
+    for (let i = 0; i < depth; i++) {
+      const idx = path[i];
+      const kids = ensureOwnedViewChildren(cur, owned);
+      if (!kids || idx < 0 || idx >= kids.length) return null;
+      let child = kids[idx];
+      if (!child || typeof child !== 'object') return null;
+      if (!owned.has(child)) {
+        child = { ...child };
+        kids[idx] = child;
+        owned.add(child);
+      }
+      cur = child;
+    }
+    return cur;
+  };
+
   // Mirrors Go's omitempty: zero values leave the model, as in a fresh snapshot.
   const setOrDelete = (target, key, value) => {
     if (value === undefined || value === null || value === '' || value === false || value === 0) delete target[key];
@@ -4249,8 +4276,10 @@
   const applyViewPatch = (base, patch) => {
     if (!base || !patch || typeof patch !== 'object') return null;
     if (patch.replaceRoot) return cloneJSON(patch.replaceRoot);
-    let next = cloneJSON(base);
     const ops = Array.isArray(patch.ops) ? patch.ops : [];
+    const owned = new Set();
+    let next = { ...base };
+    owned.add(next);
     for (const op of ops) {
       if (!op || typeof op !== 'object') return null;
       const path = Array.isArray(op.path) ? op.path : [];
@@ -4258,15 +4287,19 @@
         if (!op.node) return null;
         if (path.length === 0) {
           next = cloneJSON(op.node);
+          owned.add(next);
           continue;
         }
-        const parent = resolveViewPath(next, path, path.length - 1);
+        const parent = resolveOwnedViewPath(next, path, path.length - 1, owned);
+        const kids = ensureOwnedViewChildren(parent, owned);
         const idx = path[path.length - 1];
-        if (!Array.isArray(parent?.children) || idx < 0 || idx >= parent.children.length) return null;
-        parent.children[idx] = cloneJSON(op.node);
+        if (!kids || idx < 0 || idx >= kids.length) return null;
+        const cloned = cloneJSON(op.node);
+        kids[idx] = cloned;
+        owned.add(cloned);
         continue;
       }
-      const target = resolveViewPath(next, path, path.length);
+      const target = resolveOwnedViewPath(next, path, path.length, owned);
       if (!target) return null;
       switch (op.op) {
         case 'set-text':
@@ -4348,17 +4381,22 @@
           setOrDelete(target, 'dismissAction', op.dismissAction);
           if (op.dismissLocalMutation) target.dismissLocalMutation = cloneJSON(op.dismissLocalMutation); else delete target.dismissLocalMutation;
           break;
-        case 'remove':
-          if (!Array.isArray(target.children) || !Number.isInteger(op.index) || op.index < 0 || op.index >= target.children.length) return null;
-          target.children.splice(op.index, 1);
-          if (target.children.length === 0) delete target.children;
+        case 'remove': {
+          const kids = ensureOwnedViewChildren(target, owned);
+          if (!kids || !Number.isInteger(op.index) || op.index < 0 || op.index >= kids.length) return null;
+          kids.splice(op.index, 1);
+          if (kids.length === 0) delete target.children;
           break;
+        }
         case 'insert': {
           if (!op.node || !Number.isInteger(op.index)) return null;
-          const kids = Array.isArray(target.children) ? target.children : [];
+          const kids = Array.isArray(target.children) ? ensureOwnedViewChildren(target, owned) : [];
           if (op.index < 0 || op.index > kids.length) return null;
-          kids.splice(op.index, 0, cloneJSON(op.node));
+          const cloned = cloneJSON(op.node);
+          kids.splice(op.index, 0, cloned);
           target.children = kids;
+          owned.add(kids);
+          owned.add(cloned);
           break;
         }
         case 'reorder': {
@@ -4373,6 +4411,7 @@
             reordered.push(kids[src]);
           }
           target.children = reordered;
+          owned.add(reordered);
           break;
         }
         default:
@@ -5530,7 +5569,9 @@
   // and back to what opened it when it closes.
   const hydrateViewControls = (scope) => {
     if (!scope || typeof scope.querySelectorAll !== 'function') return;
-    for (const el of scope.querySelectorAll('[data-gfw-image-mask]')) {
+    const masks = Array.from(scope.querySelectorAll('[data-gfw-image-mask]'));
+    if (scope.hasAttribute?.('data-gfw-image-mask')) masks.unshift(scope);
+    for (const el of masks) {
       const url = el.getAttribute('data-gfw-image-mask');
       const mask = el.children?.[0];
       if (!mask || el.dataset.gfwMaskApplied === url || /["\\\s]/.test(url)) continue;
@@ -5545,7 +5586,9 @@
       el.dataset.gfwMaskApplied = url;
       el.setAttribute('data-gfw-image-state', 'loaded');
     }
-    for (const overlay of scope.querySelectorAll('[data-gfw-overlay]')) {
+    const overlays = Array.from(scope.querySelectorAll('[data-gfw-overlay]'));
+    if (scope.hasAttribute?.('data-gfw-overlay')) overlays.unshift(scope);
+    for (const overlay of overlays) {
       const open = overlay.hasAttribute('data-gfw-open');
       const was = viewOverlayState.get(overlay) === true;
       viewOverlayState.set(overlay, open);
@@ -5789,6 +5832,108 @@
     }
   };
 
+  // Not set-gestures: a gesture can change the role of every ancestor.
+  const DIRECT_LEAF_PATCH_OPS = new Set([
+    'set-text', 'set-label', 'set-checked', 'set-disabled',
+    'set-style', 'set-typography', 'set-vector',
+    'set-animation', 'set-accessibility', 'set-image', 'set-value',
+    'set-slider', 'set-picker',
+  ]);
+  const DIRECT_CONTAINER_KINDS = new Set(['vstack', 'hstack', 'zstack', 'box', 'scroll', 'grid']);
+
+  const resolveMountedViewEl = (rootEl, model, path) => {
+    let el = rootEl;
+    let node = model;
+    if (!el || !node) return null;
+    const rootKind = node.kind || 'box';
+    if (el.getAttribute?.('data-gfw-vkind') !== rootKind) return null;
+    if (node.id && el.getAttribute?.('data-gfw-vid') !== node.id) return null;
+    for (let i = 0; i < path.length; i++) {
+      const parentKind = node.kind || 'box';
+      if (!DIRECT_CONTAINER_KINDS.has(parentKind) || !Array.isArray(node.children)) return null;
+      const idx = path[i];
+      if (!Number.isInteger(idx) || idx < 0 || idx >= node.children.length) return null;
+      let seen = 0;
+      let childEl = null;
+      const domKids = el.children || [];
+      for (let j = 0; j < domKids.length; j++) {
+        if (isViewA11yBar(domKids[j])) continue;
+        if (seen === idx) {
+          childEl = domKids[j];
+          break;
+        }
+        seen++;
+      }
+      if (!childEl) return null;
+      const childNode = node.children[idx];
+      if (!childNode) return null;
+      const childKind = childNode.kind || 'box';
+      if (childEl.getAttribute?.('data-gfw-vkind') !== childKind) return null;
+      if (childNode.id && childEl.getAttribute?.('data-gfw-vid') !== childNode.id) return null;
+      el = childEl;
+      node = childNode;
+    }
+    return { el, prevNode: node };
+  };
+
+  const viewHasUnkeyedNode = (node) => {
+    if (!node || typeof node !== 'object') return false;
+    if (!node.id) return true;
+    return Array.isArray(node.children) && node.children.some(viewHasUnkeyedNode);
+  };
+
+  // Controls show what the person did before Go answers. Only a full reconcile
+  // puts back one that Go's tree leaves as it was.
+  const viewHasValueControl = (node) => !!node && (['switch', 'slider', 'picker', 'text-input'].includes(node.kind) ||
+    (Array.isArray(node.children) && node.children.some(viewHasValueControl)));
+
+  const tryApplyDirectViewPatch = (curChild, prevModel, nextModel, patch, compsById, adopted) => {
+    if (!curChild || !patch || patch.replaceRoot || !Array.isArray(patch.ops) || patch.ops.length === 0) return false;
+    if (viewUsesLocal(prevModel) || viewUsesLocal(nextModel)) return false;
+    if (viewHasValueControl(prevModel)) return false;
+    if (!adopted && viewHasUnkeyedNode(prevModel)) return false;
+    const targets = new Map();
+    for (const op of patch.ops) {
+      if (!op || !DIRECT_LEAF_PATCH_OPS.has(op.op)) return false;
+      const path = Array.isArray(op.path) ? op.path : [];
+      const resolved = resolveMountedViewEl(curChild, prevModel, path);
+      if (!resolved) return false;
+      const nextNode = resolveViewPath(nextModel, path, path.length);
+      if (!nextNode) return false;
+      const prevKind = resolved.prevNode.kind || 'box';
+      const nextKind = nextNode.kind || 'box';
+      if (prevKind !== nextKind || nextKind === 'overlay' || nextKind === 'slot') return false;
+      if ((resolved.prevNode.children && resolved.prevNode.children.length > 0) ||
+          (nextNode.children && nextNode.children.length > 0)) return false;
+      let entry = targets.get(resolved.el);
+      if (!entry) {
+        entry = { el: resolved.el, nextNode, textOnly: op.op === 'set-text' };
+        targets.set(resolved.el, entry);
+      } else {
+        entry.nextNode = nextNode;
+        if (op.op !== 'set-text') entry.textOnly = false;
+      }
+    }
+    let restyled = false;
+    for (const { el, nextNode, textOnly } of targets.values()) {
+      if (textOnly && nextNode.kind === 'text' && !Array.from(el.children || []).some(isViewA11yBar)) {
+        const nextText = nextNode.text || '';
+        if ((el.textContent ?? '') !== nextText) el.textContent = nextText;
+      } else {
+        const nextEl = buildViewElement(document, nextNode, compsById);
+        const mounted = reconcileViewElement(el, nextEl);
+        hydrateViewStyles(mounted);
+        hydrateViewControls(mounted);
+        restyled = true;
+      }
+    }
+    // A motion node styles the nodes it is bound to, and an actions bar names
+    // the drop targets, wherever they are in the tree.
+    if (restyled) hydrateViewMotion(curChild);
+    hydrateViewAccessibility(curChild);
+    return true;
+  };
+
   const refreshViewPatch = async (root, state, signal) => {
     const viewRoot = root.querySelector('[data-gfw-view]');
     if (!viewRoot || !state.viewModel || !state.instance || !state.viewRevision) return false;
@@ -5821,10 +5966,15 @@
     const readingPlace = autoScroll ? null : captureReadingPlace(root, state);
     const comps = reply.componentsUpdated ? (reply.components || []) : (state.config.components || []);
     const compsById = Object.fromEntries(comps.map(c => [c.id, c]));
-    const nextEl = buildLocalViewElement(state.localStore ||= { scopes: new Map() }, nextModel, compsById);
     const curChild = viewRoot.children?.[0];
-    if (curChild) reconcileViewElement(curChild, nextEl);
-    else viewRoot.replaceChildren(nextEl);
+    const directApplied = !reply.componentsUpdated && !(state.placements?.length) &&
+      tryApplyDirectViewPatch(curChild, state.viewModel, nextModel, reply.viewPatch, compsById, !!state.viewAdopted);
+    if (!directApplied) {
+      const nextEl = buildLocalViewElement(state.localStore ||= { scopes: new Map() }, nextModel, compsById);
+      if (curChild) reconcileViewElement(curChild, nextEl);
+      else viewRoot.replaceChildren(nextEl);
+      state.viewAdopted = true;
+    }
     state.viewModel = nextModel;
     state.placements = [];
     if (reply.dataVersion) state.dataVersion = reply.dataVersion;
@@ -5833,7 +5983,9 @@
       const headerEl = root.querySelector('[data-gfw-composer-header]');
       if (headerEl) renderComposerHeader(root, state, headerEl);
     }
-    hydrateLocalView(root, state, viewRoot);
+    if (!directApplied) {
+      hydrateLocalView(root, state, viewRoot);
+    }
     state.viewRevision = reply.viewRevision;
     settleReadingPlace(root, state, readingPlace, autoScroll);
     return true;

@@ -7,7 +7,7 @@ cmd/gofastr-native/android_libc.go androidLibcOverlay 71
 cmd/gofastr-native/android_libraries.go prepareAndroidLibraries 65
 cmd/gofastr-native/android_push.go mergeLibraryManifests 49
 cmd/gofastr-native/app_scaffold.go resolveNativeSource 29
-cmd/gofastr-native/buildflags.go (*buildFlags).validate 93
+cmd/gofastr-native/buildflags.go (*buildFlags).validate 91
 cmd/gofastr-native/bundle_module.go buildBundleModule 41
 cmd/gofastr-native/dev_command.go devCommand 28
 cmd/gofastr-native/device_features.go validateDeviceFeatures 48
@@ -47,7 +47,6 @@ device/nfc/nfc.go validateWriteRecord 40
 device/notifications/notifications.go (Request).Validate 32
 device/speech/availability.go (Request).AcceptCapabilities 27
 extension/arkit/arkit.go validate 28
-extension/barcode/internal/decode/decode.go Image 32
 extension/blockeditor/blockeditor.go RenderMarkdown 37
 extension/blockeditor/blockeditor.go Validate 26
 extension/blockeditor/blockeditor.go checkEventBindings 38
@@ -115,7 +114,7 @@ nativeui/app.go NewWithExtensions 33
 nativeui/app_dispatch.go (*App).dispatch 81
 nativeui/app_dispatch.go (*App).result 149
 nativeui/app_events.go (*AppEvents).handle 27
-nativeui/app_render.go (*App).Render 126
+nativeui/app_render.go (*App).Render 120
 nativeui/components.go availableAction 149
 nativeui/components.go componentValues 51
 nativeui/components.go fieldValueError 47
@@ -151,9 +150,6 @@ nativeui/view_local.go validateLocalMutation 31
 nativeui/view_local.go validateLocalState 30
 nativeui/view_local.go validateViewLocal 48
 nativeui/view_motion.go validateViewMotion 61
-nativeui/view_patch.go ApplyViewPatch 69
-nativeui/view_patch.go diffChildren 53
-nativeui/view_patch.go diffViewNode 44
 nativeui/view_style_validation.go validateVectorPath 31
 nativeui/view_style_validation.go validateViewStyle 40
 render/android/streambind/share.go ReadShareChunk 47
@@ -240,7 +236,7 @@ render/nativeframe/controller_lifecycle.go omitLegacyOperation 28
 render/nativeframe/controller_presentation.go (*Controller).apply 51
 render/nativeframe/model.go (Renderer).mapScreen 61
 render/nativeframe/services.go (*Controller).service 30
-render/nativeframe/services.go (DesktopServices).advertise 34
+render/nativeframe/services.go (DesktopServices).advertise 26
 render/tui/tui.go Run 41
 render/tui/widgets.go (*Session).buildFieldControl 60
 render/tui/widgets.go (*Session).buildForm 63
@@ -282,7 +278,6 @@ render/windows/window_frame_windows.go (*window).layoutPane 30
 render/windows/window_frame_windows.go (*window).show 61
 render/windows/window_frame_windows.go (*window).updatePane 28
 tui/app/app.go (*App).run 43
-tui/cell/image_renderer.go (*Renderer).sixel 32
 tui/cmd/tui-demo/main.go run 40
 tui/layout/layout.go Distribute 42
 tui/probe/probe.go (*Result).detect 28
@@ -295,4 +290,3 @@ tui/vt/vt.go (*Screen).dispatchCSI 65
 tui/widget/input.go (Input).Handle 74
 tui/widget/list.go (List).Handle 27
 tui/widget/text.go lines 29
-tui/widget/textarea.go (TextArea).Handle 51

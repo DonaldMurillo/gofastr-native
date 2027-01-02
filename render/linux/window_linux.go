@@ -110,11 +110,13 @@ type window struct {
 	dialogs       map[uintptr]func(int)
 	fileDialogs   map[uintptr]*gtkFileDialogPending
 	nativeDialogs map[uintptr]*gtkNativeDialogPending
-	// services handles clipboard/v1 and open-url/v1 requests for the active
-	// window or modal sheet.
+	// services handles clipboard/v1, open-url/v1, and sharing/v1 requests for the
+	// active window or modal sheet.
 	services       *serviceManager
 	clipboardReads map[uintptr]*gtkClipboardReadOp
 	uriLaunches    map[uintptr]*gtkURILaunchOp
+	fileShares     map[uintptr]*gtkFileShareOp
+	tray           *linuxTray
 	// reconciling is set while the window writes values into widgets,
 	// so their signals report no edits.
 	reconciling bool
@@ -201,6 +203,7 @@ var (
 	onClipboardRead     uintptr // GAsyncReadyCallback of gdk_clipboard_read_async
 	onClipboardBytes    uintptr // GAsyncReadyCallback of g_input_stream_read_bytes_async
 	onURILaunched       uintptr // GAsyncReadyCallback of gtk_uri_launcher_launch
+	onFileShared        uintptr // GAsyncReadyCallback of gtk_file_launcher_launch
 	onListHeader        uintptr // GtkSignalListItemFactory for section headers
 	compareListSections uintptr // GtkCustomSorter compares section keys
 	// onField handles a form widget's signals with two arguments:
@@ -235,12 +238,14 @@ var (
 	onDialogClose uintptr
 	// onPainted handles GdkFrameClock::after-paint for afterPaint.
 	onPainted uintptr
-	// onFileOpened and onFileSaved handle the separate GtkFileDialog async
-	// operations. onFileResponse handles GtkNativeDialog::response
-	// for the GtkFileChooserNative fallback.
-	onFileOpened   uintptr
-	onFileSaved    uintptr
-	onFileResponse uintptr
+	// onFileOpened, onFilesOpened, onFolderSelected, and onFileSaved handle
+	// the separate GtkFileDialog async operations. onFileResponse handles
+	// GtkNativeDialog::response for the GtkFileChooserNative fallback.
+	onFileOpened     uintptr
+	onFilesOpened    uintptr
+	onFolderSelected uintptr
+	onFileSaved      uintptr
+	onFileResponse   uintptr
 	// onWindowHide and onWindowActive re-mask secure fields when a window
 	// hides or loses focus.
 	onWindowHide   uintptr
@@ -554,8 +559,17 @@ func makeHandlers() {
 	onURILaunched = purego.NewCallback(func(launcher, result, data uintptr) {
 		handleURILaunchedCallback(launcher, result, data)
 	})
+	onFileShared = purego.NewCallback(func(launcher, result, data uintptr) {
+		handleFileSharedCallback(launcher, result, data)
+	})
 	onFileOpened = purego.NewCallback(func(dialog, result, data uintptr) {
 		finishGTKFileDialog(dialog, result, data, gtkFileDialogOpenFinish)
+	})
+	onFilesOpened = purego.NewCallback(func(dialog, result, data uintptr) {
+		finishGTKFileDialogMultiple(dialog, result, data)
+	})
+	onFolderSelected = purego.NewCallback(func(dialog, result, data uintptr) {
+		finishGTKFileDialog(dialog, result, data, gtkFileDialogSelectFolderFinish)
 	})
 	onFileSaved = purego.NewCallback(func(dialog, result, data uintptr) {
 		finishGTKFileDialog(dialog, result, data, gtkFileDialogSaveFinish)
@@ -617,6 +631,7 @@ func (w *window) activate() {
 		return
 	}
 	w.build()
+	w.startTray()
 	gtkWindowPresent(w.win)
 	w.controller.Start(w.dir)
 }

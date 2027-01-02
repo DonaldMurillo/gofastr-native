@@ -3,10 +3,17 @@
 package repocheck
 
 import (
+	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -391,5 +398,78 @@ func TestCoverageScopes(t *testing.T) {
 			strings.Contains(string(out), ModulePath+"/extension/") != tc.extension {
 			t.Errorf("scope %s with no statements: %v, %s", tc.scope, err, out)
 		}
+	}
+}
+
+// Go may move a stack while Windows holds an address in it. The directive
+// keeps a pointer converted in the argument list on the heap.
+func TestUintptrWrappersKeepPointersOnHeap(t *testing.T) {
+	root := filepath.Join("..", "..")
+	files, err := Files(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	isCall := func(e ast.Expr, name string) (ast.Expr, bool) {
+		c, ok := e.(*ast.CallExpr)
+		if !ok || len(c.Args) != 1 || types.ExprString(c.Fun) != name {
+			return nil, false
+		}
+		return c.Args[0], true
+	}
+	converted := func(e ast.Expr) (ast.Expr, bool) {
+		inner, ok := isCall(e, "uintptr")
+		if !ok {
+			return nil, false
+		}
+		return isCall(inner, "unsafe.Pointer")
+	}
+	bare, passed, wrappers := map[string]string{}, map[string]bool{}, 0
+	fset := token.NewFileSet()
+	for _, file := range files {
+		data, err := os.ReadFile(filepath.Join(root, file))
+		if err != nil || !strings.HasSuffix(file, ".go") || !bytes.Contains(data, []byte("uintptr")) {
+			continue
+		}
+		parsed, err := parser.ParseFile(fset, file, data, parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(parsed, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncDecl:
+				params := n.Type.Params.List
+				if len(params) == 0 || types.ExprString(params[len(params)-1].Type) != "...uintptr" {
+					break
+				}
+				wrappers++
+				if n.Doc == nil || !slices.ContainsFunc(n.Doc.List, func(c *ast.Comment) bool { return c.Text == "//go:uintptrescapes" }) {
+					bare[fset.Position(n.Pos()).String()] = path.Dir(file) + "." + n.Name.Name
+				}
+			case *ast.CallExpr:
+				name := types.ExprString(n.Fun)
+				name = name[strings.LastIndex(name, ".")+1:]
+				if slices.ContainsFunc(n.Args, func(e ast.Expr) bool { _, ok := converted(e); return ok }) {
+					passed[path.Dir(file)+"."+name] = true
+				}
+			case *ast.AssignStmt:
+				for _, e := range n.Rhs {
+					arg, _ := converted(e)
+					if addr, ok := arg.(*ast.UnaryExpr); ok && addr.Op == token.AND {
+						if _, local := addr.X.(*ast.Ident); local {
+							t.Errorf("%s: convert the address in the call's argument list; a saved uintptr goes stale when the stack moves", fset.Position(n.Pos()))
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+	for pos, name := range bare {
+		if passed[name] {
+			t.Errorf("%s: %s takes converted pointers, so it needs //go:uintptrescapes", pos, name)
+		}
+	}
+	if wrappers == 0 {
+		t.Error("found no uintptr wrappers")
 	}
 }

@@ -357,7 +357,9 @@ func (a *App) dispatch(root func(*App) view.Element, e input.Event, opts Options
 // back buffer.
 func (a *App) build(root func(*App) view.Element) {
 	a.dirty, a.unsent = false, true
-	a.back.Resize(a.size.Cols, a.size.Rows)
+	if a.back.Width() != a.size.Cols || a.back.Height() != a.size.Rows {
+		a.back.Resize(a.size.Cols, a.size.Rows)
+	}
 	a.cursor = a.tree.Frame(root(a), a.back)
 }
 

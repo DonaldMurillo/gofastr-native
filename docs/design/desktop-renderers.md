@@ -521,9 +521,10 @@ dynamically and is not redistributed.
 | Sheets and presentations | A modal `GtkWindow` with the dialog role and its own header bar for a sheet; a modal window with the alert-dialog role, check or radio buttons and a row of buttons for a presentation |
 | `Form` fields | `GtkEntry` for plain text and numbers, `GtkPasswordEntry` with a Show/Hide toggle for secure text, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, `GtkScale` with snapped step readout for `slider`, a calendar popover for dates, an hour and minute popover for times |
 | `Progress` | `GtkProgressBar` with plain-text label above the screen content, clamped to `[0.0, 1.0]` for determinate progress, pulsing for indeterminate progress, and hidden when absent |
-| Desktop services | `clipboard/v1` write over `GdkClipboard` and read on Wayland, plus `open-url/v1` open through GTK 4 `GtkUriLauncher` or `xdg-open` |
-| File actions | Portal-capable `GtkFileDialog`, with `GtkFileChooserNative` when `GtkFileDialog` symbols are missing, plus a modal cancellable copy dialog attached to the owning window or sheet |
+| Desktop services | `clipboard/v1` text (`write`, plus `read` on Wayland) and PNG images (`write-image`, plus `read-image` on Wayland) over `GdkClipboard`, `open-url/v1` open through `GtkUriLauncher` or `xdg-open`, and `sharing/v1` single-file handoff (`files`) through `GtkFileLauncher` (`always-ask`) |
+| File actions | Portal-capable `GtkFileDialog` (Open, Multi-Open, Select Folder, Save), with `GtkFileChooserNative` when `GtkFileDialog` symbols are missing, plus a modal cancellable copy dialog attached to the owning window or sheet |
 | Attachments and previews | Shared screen fields and `gofastr.media/v1` in a scrollable panel with file metadata, bounded JPEGs, selectable plain text and fallback notices. Linked rows and thumbnails open a sheet or navigate inside the current sheet. |
+| Notification-area icon | Opt-in (`NotificationAreaIcon: true` / `--notification-area-icon`) StatusNotifierItem (`/StatusNotifierItem`) and Canonical DBusMenu (`/MenuBar`) on the session bus for the primary window, offering **Open**, the active primary pane's `Screen.NotificationAreaMenu` actions, and **Close** when a `StatusNotifierWatcher` is present. |
 
 The renderer requires GTK 4.12 or later. It uses `purego` without cgo to open
 `libgtk-4.so.1` with `dlopen` at startup and bind the functions it calls. Signal
@@ -545,17 +546,36 @@ closes. Closing a window checks its own forms, including pending and
 unconfirmed saves. The primary window can close first. The app stops
 after the last window disconnects.
 
+Set `NotificationAreaIcon: true` and supply a non-empty `Name` in `linux.App`
+(or pass `--notification-area-icon` to `build`/`run` with `--platform linux --renderer native`)
+to expose a StatusNotifierItem (`org.kde.StatusNotifierItem`) and Canonical
+DBusMenu (`com.canonical.dbusmenu`) on the local session bus for the primary
+window. When `org.kde.StatusNotifierWatcher` is present (and whenever a watcher
+restarts and reclaims the bus name), the primary window registers itself
+without blocking window startup; on headless or watcher-less sessions, it stays
+idle without failing the app. Secondary windows never register a second tray
+icon or replace the primary window's `NotificationAreaMenu`. **Open** (or SNI
+`Activate`) presents the active window or modal dialog; **Close** presents the
+window and routes through the normal unsaved-draft close guards once no file
+dialog or progress window is active; screen action clicks re-validate a
+monotonic item ID, pane identity, `NotificationAreaMenu` match, and modal/busy
+state on the GTK thread before dispatching.
+
 `render/linux` wires `nativeframe.DesktopServices` to advertise
-`clipboard/v1` (`write`, plus `read` on Wayland) and `open-url/v1` (`open`)
-on both the main window and modal sheets:
+`clipboard/v1` (`write`, `write-image`, plus `read` and `read-image` on Wayland),
+`open-url/v1` (`open`), and `sharing/v1` (`files` when `GtkFileLauncher` symbols
+resolve) on both the main window and modal sheets:
 
 - **Clipboard (`clipboard/v1`)**: `write` validates UTF-8 text without NUL
   bytes up to 64 KiB before touching `GdkClipboard` (an empty write clears
   the clipboard with `gdk_clipboard_set_content(clipboard, NULL)`).
-  On Wayland, an explicit screen action can read up to 64 KiB through an
-  asynchronous GDK text stream. The renderer reads at most one extra byte to detect
-  oversized transfers and cancels the stream at five seconds or when the
-  owning window or sheet closes.
+  `write-image` validates bounded PNG images (up to 1 MiB and 2048 pixels per
+  side) before replacing the clipboard via `gdk_content_provider_new_for_bytes`.
+  On Wayland, explicit screen actions can read up to 64 KiB of UTF-8 text
+  (`read`) or up to 1 MiB of PNG bytes (`read-image`) through asynchronous GDK
+  streams (`G_IO_ERROR_NOT_SUPPORTED` settles `read-image` as `unsupported`).
+  The renderer reads at most one extra byte to detect oversized transfers and
+  cancels the stream at five seconds or when the owning window or sheet closes.
 - **External URLs (`open-url/v1`)**: URLs are validated against
   `device/links.Open.Validate()` (absolute `http://` and `https://` URLs
   without credentials) before invoking any launcher. When GTK 4.10+
@@ -569,26 +589,47 @@ on both the main window and modal sheets:
   execution (one validated URL argument, no shell, and a 10 s timeout).
   If neither launcher is available, the service
   settles as `unsupported`.
+- **Single-file sharing (`sharing/v1` `files`)**: When GTK 4.12+
+  `GtkFileLauncher` symbols resolve (`gtk_file_launcher_set_always_ask`), GTK
+  advertises `sharing/v1` with the `files` operation only (`text` and
+  `stream-files` remain unadvertised because freedesktop portals do not provide
+  a universal text-share chooser or multi-file `OpenURI` call). Requests with
+  more than one file or a non-empty `Text` payload settle cleanly as
+  `unsupported` without staging files; `Title` is not separately forwarded by
+  `GtkFileLauncher`. For a single validated document (up to 1 MiB, canonical
+  leaf filename), the host verifies owner UID and `0700` permissions on the
+  app's private data directory (`DataDir(app.ID)/share/`), pins it with
+  `os.OpenRoot`, prunes staged copies older than 15 minutes, writes a private
+  `0700`/`0600` copy, and launches `GtkFileLauncher` with `always-ask = true`
+  (which routes through XDG Desktop Portal `OpenURI.OpenFile` where available)
+  under a 30 s deadline. Cancellation, dismissal, failure, timeout, or owner
+  loss deletes the staged copy immediately through the pinned root; completed
+  handoff confirms desktop chooser handoff only (recipient delivery is
+  unconfirmed) and retains the staged copy for 15 minutes so the chosen
+  application can finish reading it.
 
 `build` makes the executable from a generated main package placed
 through `-overlay`, with `GOOS=linux CGO_ENABLED=0`, so it builds on any
 operating system; GOARCH comes from the environment. `hello` names the
-renderer `gtk` and advertises `files/v1` with `stream` and `drop` when
-a GTK file chooser binding is available (downgrading cleanly without
-`operations` if an older Go runtime rejects them). Open (`Pick`,
-`StreamPick`) and Save (`Export`, `StreamExport`) dialogs attach to the
-active window or modal sheet, keep OS paths out of command JSON and
-errors, refuse symlinks and non-regular files, write exports atomically
-through a sibling temporary file, and cancel in-flight transfers when the
-owner closes, the sheet dismisses, or the person cancels the copy dialog.
+renderer `gtk` and advertises `files/v1` with `stream`, `drop`, `multi-import`,
+and `folder-import` gated on the resolved GTK chooser symbols (downgrading
+cleanly without `operations` if an older Go runtime rejects them). Open
+(`Pick`, `StreamPick`), Multi-Open (`MultiPick`, up to 32 local files),
+Select Folder (`FolderPick`, using `openat` + `O_NOFOLLOW` traversal and
+rejecting over-depth trees, symlinks, cycles, and non-regular files), and Save
+(`Export`, `StreamExport`) dialogs attach to the active window or modal sheet,
+keep OS paths out of command JSON and errors, refuse symlinks and non-regular
+files, write exports atomically through a sibling temporary file, and cancel
+in-flight transfers when the owner closes, the sheet dismisses, or the person
+cancels the copy dialog.
 A screen opts in with `FileDropAction`. The active pane or sheet accepts
 one local file through `GtkDropTarget` for native lists or
 `GtkDropTargetAsync` for URI lists. Both allow only copy. The renderer checks
 the screen and draft revision again at release. The action must return a
 `StreamPick` before the file worker opens the input. The same byte limit,
 extension filter and cancellable copy apply as for Open.
-External file-manager drops on Wayland and X11 desktops and Orca checks
-for file drops are **NOT RUN**.
+External file-manager drops, live XDG Desktop Portal choosers, desktop panel
+tray icons on Wayland/X11 desktops, and Orca screen-reader checks are **NOT RUN**.
 See [typed file services](../files-services.md#stream-a-file). Packaging
 (a `.desktop` file, AppImage, Flatpak) comes later.
 
@@ -741,11 +782,19 @@ host services. Only Windows GPU offers secondary windows.
   insets through `Viewport.Titlebar`, offsets `View.SafeArea()` and full-bleed
   pane headers/tabs, and handles window drag and double-click zoom on empty
   title-bar space. On macOS, the GPU
-  window also advertises `clipboard/v1` (`read`, `write`) and `open-url/v1`
-  (`open`) for explicit screen actions in the foreground. A worker reads and
-  writes the pasteboard's UTF-8 plain-text representation and runs URL handoffs
-  via `/usr/bin/open -- <url>` with a timeout. Closing the window cancels
-  pending work before the draft check.
+  window also advertises `files/v1` (bounded Open and Save, `stream`, `drop`,
+  `multi-import`, and `folder-import` via `NSOpenPanel` and `NSSavePanel` with
+  alias resolution disabled and root-pinned folder import), `clipboard/v1`
+  (`read`, `write`), `open-url/v1` (`open`), and `sharing/v1` (`text`, `files`
+  via `NSSharingServicePicker` with private per-request file staging and
+  cleanup). It also synchronizes `Screen.AppMenu` into the native macOS
+  `NSApplication.mainMenu` bar while disabling entries under busy commands,
+  sheets, and prompts. On Linux, the GPU window supports single-file drops
+  (`drop`) whenever XDG Desktop Portal file dialogs are available, and renders
+  `Screen.AppMenu` as an accessible in-window top menu bar whose entries disable
+  under busy commands, sheets, and prompts. Closing the window cancels pending
+  work before the draft check. Only Windows GPU currently advertises
+  `secondary-windows/v1`.
 
 ## CLI
 

@@ -302,6 +302,7 @@ private final class MobileTableRowCell: UITableViewCell {
     private let outerStack = UIStackView()
     private let selectButton = UIButton(type: .system)
     private let columnsStack = UIStackView()
+    private var columnLabels: [UILabel] = []
     private var toggleAction: (() -> Void)?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -356,19 +357,30 @@ private final class MobileTableRowCell: UITableViewCell {
         selectButton.accessibilityValue = selected ? "Selected" : "Not selected"
         selectButton.accessibilityTraits = selected ? [.button, .selected] : [.button]
 
-        for subview in columnsStack.arrangedSubviews {
-            columnsStack.removeArrangedSubview(subview)
-            subview.removeFromSuperview()
-        }
-        columnsStack.axis = isAccessibilitySize ? .vertical : .horizontal
-        columnsStack.alignment = isAccessibilitySize ? .fill : .center
-        columnsStack.distribution = isAccessibilitySize ? .fill : .fillEqually
+        let targetAxis: NSLayoutConstraint.Axis = isAccessibilitySize ? .vertical : .horizontal
+        let targetAlignment: UIStackView.Alignment = isAccessibilitySize ? .fill : .center
+        let targetDistribution: UIStackView.Distribution = isAccessibilitySize ? .fill : .fillEqually
+        if columnsStack.axis != targetAxis { columnsStack.axis = targetAxis }
+        if columnsStack.alignment != targetAlignment { columnsStack.alignment = targetAlignment }
+        if columnsStack.distribution != targetDistribution { columnsStack.distribution = targetDistribution }
 
-        for (index, column) in columns.enumerated() {
-            let value = index < row.cells.count ? row.cells[index] : ""
+        while columnLabels.count > columns.count {
+            let extra = columnLabels.removeLast()
+            columnsStack.removeArrangedSubview(extra)
+            extra.removeFromSuperview()
+        }
+        while columnLabels.count < columns.count {
             let label = UILabel()
             label.numberOfLines = 0
             label.adjustsFontForContentSizeCategory = true
+            label.isAccessibilityElement = false
+            columnLabels.append(label)
+            columnsStack.addArrangedSubview(label)
+        }
+
+        for (index, column) in columns.enumerated() {
+            let value = index < row.cells.count ? row.cells[index] : ""
+            let label = columnLabels[index]
             if isAccessibilitySize {
                 label.text = "\(column.label): \(value)"
                 label.font = .preferredFont(forTextStyle: index == 0 ? .headline : .subheadline)
@@ -377,8 +389,6 @@ private final class MobileTableRowCell: UITableViewCell {
                 label.font = .preferredFont(forTextStyle: index == 0 ? .body : .subheadline)
             }
             label.textColor = index == 0 ? .label : .secondaryLabel
-            label.isAccessibilityElement = false
-            columnsStack.addArrangedSubview(label)
         }
 
         accessoryType = row.hasDestination ? .disclosureIndicator : .none

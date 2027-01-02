@@ -87,15 +87,15 @@ type app struct {
 	IOSNonExemptEncryption bool   // ITSAppUsesNonExemptEncryption in iOS Info.plist
 	Renderer               string
 
-	CameraUsage, MicrophoneUsage, SpeechUsage, URLScheme     string
-	AppLinkHosts                                             []string
-	ReceiveShares, SecureStorage, NetworkStatus, BluetoothLE bool
-	AndroidLocalNetwork                                      bool
-	AndroidNFC, AndroidSteps, Calendar, Location, Widgets    bool
-	LiveActivities                                           bool
-	SignInWithApple, Push, AndroidGeofences                  bool
-	AndroidBackgroundLocation, Contacts                      bool
-	CalendarUsage, BiometricUsage, LocationUsage             string
+	CameraUsage, MicrophoneUsage, SpeechUsage, URLScheme                      string
+	AppLinkHosts                                                              []string
+	ReceiveShares, SecureStorage, NetworkStatus, BluetoothLE                  bool
+	AndroidLocalNetwork                                                       bool
+	AndroidNFC, IOSNFC, AndroidSteps, Calendar, Location, Widgets             bool
+	LiveActivities                                                            bool
+	SignInWithApple, Push, AndroidGeofences                                   bool
+	AndroidBackgroundLocation, Contacts                                       bool
+	CalendarUsage, BiometricUsage, LocationUsage, IOSNFCUsage, BluetoothUsage string
 	// PhotoLibraryUsage opts into the iOS library prompt for album browsing.
 	PhotoLibraryUsage string
 	// PushConfig is google-services.json and PushLibraries the directory
@@ -114,7 +114,7 @@ type app struct {
 	AndroidDocumentScan                                        bool
 	OAuthRedirect                                              androidOAuthRedirect
 	AndroidPasskeysRPIDs, IOSPasskeysRPIDs, IOSBonjourServices []string
-	IOSLocalNetworkUsage                                       string
+	IOSLocalNetworkUsage, IOSMotionUsage                       string
 	IOSExtensionUsage                                          []iosPlistString // extension purpose strings; see mergeIOSExtensionPlist
 	androidMapConfig                                           string
 	healthRationaleJava                                        []byte
@@ -130,8 +130,9 @@ type app struct {
 	// CancelBackgroundRefresh().
 	BackgroundRefresh     bool
 	AndroidBackgroundJobs []androidcfg.AndroidJobDeclaration
+	IOSBackgroundJobs     []iosBackgroundJobDeclaration
 	Extensions            []compiledExtension
-	// NotificationAreaIcon enables the Windows host's shell icon.
+	// NotificationAreaIcon enables the Windows or Linux GTK host's tray icon.
 	NotificationAreaIcon bool
 	// WebViewFeatures are the browser features ("camera", "geolocation")
 	// that WebView adapters in the app declare. Android WebView builds only.
@@ -210,6 +211,16 @@ func newApp(pkgPath, pkgName, id, name, version string) (app, error) {
 func validateUsage(flag, value, empty string) error {
 	if !uitext.Plain(value, 512) {
 		return fmt.Errorf("--%s must be at most 512 UTF-8 bytes with no control characters; empty %s", flag, empty)
+	}
+	return nil
+}
+
+func validateUsageFlag(flag, value, empty string, iosNativeOnly, isIOS bool, renderer string) error {
+	if err := validateUsage(flag, value, empty); err != nil {
+		return err
+	}
+	if iosNativeOnly && strings.TrimSpace(value) != "" && (renderer != "native" || !isIOS) {
+		return fmt.Errorf("--%s requires iOS and --renderer native", flag)
 	}
 	return nil
 }

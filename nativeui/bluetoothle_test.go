@@ -129,6 +129,36 @@ func TestBluetoothLEPerOperationSupportEnforcement(t *testing.T) {
 			}
 		})
 	}
+	t.Run("uikit-scan-only", func(t *testing.T) {
+		for op, bleReq := range requests {
+			rt, cmd := serviceFixtureWithHello(t, &ServiceRequest{ID: "device", BluetoothLE: bleReq}, noop, nil, bluetoothLEHello("uikit", bluetoothle.Scan))
+			reply := runStartService(t, rt, cmd)
+			if op == bluetoothle.Scan {
+				if reply.Error != nil || reply.ServiceID == "" {
+					t.Fatalf("uikit scan-only refused scan: %+v", reply)
+				}
+			} else if reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" {
+				t.Fatalf("uikit scan-only did not refuse %s as unsupported: %+v", op, reply)
+			}
+		}
+		spec, ok := CapabilityInfo(CapabilityBluetoothLE)
+		if !ok || spec.Verification != VerifyRealDevice || !slices.Contains(spec.Renderers, "uikit") || slices.Contains(spec.Renderers, "webview") {
+			t.Fatalf("unexpected bluetooth-le capability spec: %+v ok=%v", spec, ok)
+		}
+	})
+	t.Run("uikit-gatt", func(t *testing.T) {
+		for op, bleReq := range requests {
+			rt, cmd := serviceFixtureWithHello(t, &ServiceRequest{ID: "device", BluetoothLE: bleReq}, noop, nil, bluetoothLEHello("uikit", allBluetoothLEOperations()...))
+			reply := runStartService(t, rt, cmd)
+			if reply.Error != nil || reply.ServiceID == "" {
+				t.Fatalf("uikit GATT refused %s: %+v", op, reply)
+			}
+		}
+		spec, ok := CapabilityInfo(CapabilityBluetoothLEGATT)
+		if !ok || spec.Verification != VerifyRealDevice || !slices.Contains(spec.Renderers, "uikit") || slices.Contains(spec.Renderers, "webview") {
+			t.Fatalf("unexpected bluetooth-le-gatt capability spec: %+v ok=%v", spec, ok)
+		}
+	})
 	t.Run("non-android", func(t *testing.T) {
 		rt, cmd := serviceFixtureWithHello(t, &ServiceRequest{ID: "device", BluetoothLE: requests[bluetoothle.Connect]}, noop, nil, bluetoothLEHello("webview", allBluetoothLEOperations()...))
 		assertAudioErrCode(t, runStartService(t, rt, cmd), "unsupported", "non-Android BLE connect")

@@ -929,12 +929,12 @@ jobs:
           fi
           go test -v -count=1 -p 2 -timeout=15m "${pkgs[@]}" -run "^(${pattern})\$"
 
-      - name: Optimized UIKit simulator library and WMO compile
+      - name: Optimized UIKit simulator library and WMO compiles
         id: test-opt
         if: needs.scope.outputs.macos_uikit == 'true'
         run: >-
           go test -v -count=1 -timeout=12m ./render/ios
-          -run '^TestComponentsUIKitOptimizedCompiles$'
+          -run '^(TestComponentsUIKitOptimizedCompiles|TestFileStreamsUIKitSimulatorCompile)$'
 
       - name: Save Go module cache (main only)
         if: github.ref == 'refs/heads/main' && steps.gomod-cache.outputs.cache-hit != 'true'

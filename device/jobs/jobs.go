@@ -114,6 +114,19 @@ func (progress Progress) Validate() error {
 
 // Spec gives the host a minimum delay for a one-shot job or an interval for a
 // periodic job. The OS chooses actual run times and applies the constraints.
+//
+// Platform support differs honestly where the underlying OS scheduler differs:
+//   - Android (JobScheduler) supports OneShot and Periodic schedules,
+//     NetworkNone/NetworkConnected/NetworkUnmetered, RequiresCharging, and
+//     boot-persisted schedules when RECEIVE_BOOT_COMPLETED is granted.
+//   - iOS (BackgroundTasks) supports OneShot schedules via BGAppRefreshTaskRequest
+//     (unconstrained) and BGProcessingTaskRequest (NetworkConnected via
+//     requiresNetworkConnectivity and/or RequiresCharging via
+//     requiresExternalPower), with DelayMinutes mapped to earliestBeginDate.
+//     iOS reports unsupported for Periodic intervals (use background-refresh/v1
+//     for periodic app refresh) and NetworkUnmetered (not exposed by
+//     BGTaskRequest), and leaves State.Persisted false because BGTaskScheduler
+//     schedules are not guaranteed to survive device reboots.
 type Spec struct {
 	Kind             Kind    `json:"kind"`
 	DelayMinutes     int     `json:"delayMinutes,omitempty"`
@@ -132,6 +145,8 @@ type Request struct {
 
 // State reports whether the scheduler holds a job with this name along with
 // optional persisted status, bounded progress, and run metadata.
+// On iOS, local status metadata survives app launches while Persisted remains
+// false because BGTaskScheduler does not guarantee reboot persistence.
 type State struct {
 	Name            Name        `json:"name"`
 	Scheduled       bool        `json:"scheduled"`

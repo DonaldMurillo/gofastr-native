@@ -20,11 +20,21 @@ var (
 	ErrInvalidValues  = errors.New("nativeui: invalid field values")
 )
 
+type compiledRoute struct {
+	index      int
+	segments   []string
+	isParam    []bool
+	paramKey   []string
+	paramCount int
+}
+
 // App is an immutable route registry shared by native renderers.
 type App struct {
-	root       string
-	routes     []Route
-	extensions *extension.Registry
+	root          string
+	routes        []Route
+	literalRoutes map[string]int
+	paramRoutes   []compiledRoute
+	extensions    *extension.Registry
 
 	plugins     []string
 	starts      []lifecycle
@@ -49,13 +59,19 @@ func NewWithExtensions(root string, definitions []extension.Definition, routes .
 			return nil, err
 		}
 	}
-	app := &App{root: root, routes: append([]Route(nil), routes...), extensions: extensions}
+	app := &App{
+		root:          root,
+		routes:        append([]Route(nil), routes...),
+		literalRoutes: make(map[string]int, len(routes)),
+		extensions:    extensions,
+	}
 	seen := make(map[string]bool)
 	for index, route := range app.routes {
 		if !validRoute(route.Path) || route.Screen == nil || seen[route.Path] {
 			return nil, fmt.Errorf("nativeui: invalid or duplicate screen %q", route.Path)
 		}
 		seen[route.Path] = true
+		app.indexRoute(index, route.Path)
 		actions := make(map[string]Handle, len(route.Actions))
 		for name, handle := range route.Actions {
 			if !behavior.SafeToken(name) || handle == nil {
@@ -113,7 +129,7 @@ func (app *App) Routes() []RouteInfo {
 
 // Resolve validates a local destination without invoking application code.
 func (app *App) Resolve(destination string) (RouteInfo, error) {
-	route, _, err := app.resolve(destination, nil)
+	route, err := app.resolveRouteOnly(destination)
 	if err != nil {
 		return RouteInfo{}, err
 	}

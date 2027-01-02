@@ -34,6 +34,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
+	"github.com/DonaldMurillo/gofastr-native/device/motion"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
@@ -111,8 +112,8 @@ func InspectProfiles() []InspectProfile {
 	notifOps := []string{"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"}
 
 	uikit := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
-		"photos", "browser", "open-url", "app-settings", "keep-awake", "screen-orientation", "status-bar", "window-brightness", "contacts", "notifications", "notification-actions", "quick-actions", "spotlight", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review"}, controls, viewCaps)...)
-	setSupport(uikit, "unavailable", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "system-handoff", "widgets", "widget-actions")
+		"photos", "browser", "open-url", "app-settings", "keep-awake", "screen-orientation", "status-bar", "window-brightness", "motion", "media-controls", "contacts", "notifications", "repeating-notifications", "notification-actions", "quick-actions", "spotlight", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review", "video"}, controls, viewCaps)...)
+	setSupport(uikit, "unavailable", "background-jobs", "background-refresh", "bluetooth-le", "calendar", "incoming-shares", "location", "nfc", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "system-handoff", "widgets", "widget-actions")
 
 	android := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live",
 		"notifications", "repeating-notifications", "notification-actions", "quick-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings", "screen-orientation"}, controls, viewCaps)...)
@@ -175,6 +176,9 @@ func InspectProfiles() []InspectProfile {
 			string(nativeui.CapabilityScreenOrientation): {string(orientation.Portrait), string(orientation.Landscape), string(orientation.Reset)},
 			string(nativeui.CapabilityStatusBar):         {string(statusbar.LightIcons), string(statusbar.DarkIcons), string(statusbar.Reset)},
 			string(nativeui.CapabilityWindowBrightness):  {string(brightness.Set), string(brightness.Reset)},
+			string(nativeui.CapabilityMotion):            {motion.Accelerometer, motion.Gyroscope, motion.Compass},
+			string(nativeui.CapabilityMediaControls):     {string(mediacontrols.Publish), string(mediacontrols.Clear), mediacontrols.ObserveControls},
+			string(nativeui.CapabilityVideo):             {video.PlayLocal, video.PlayStream, video.Seek},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
 			string(nativeui.CapabilityNavigation):        {"deferred-open", "replace"},
@@ -217,10 +221,12 @@ func InspectProfiles() []InspectProfile {
 		case renderer == "tui":
 			delete(caps, string(nativeui.CapabilityGrid))
 		case name == "macos-gpu":
-			setSupport(caps, "available", "clipboard", "open-url")
+			setSupport(caps, "available", "files", "clipboard", "open-url", "sharing")
 			profile.Operations = map[string][]string{
+				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
+				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
 			}
 		case renderer == "appkit":
 			setSupport(caps, "available", "files", "pdf-preview", "clipboard", "open-url", "sharing", "print", "secondary-windows")
@@ -232,11 +238,12 @@ func InspectProfiles() []InspectProfile {
 				string(nativeui.CapabilityPrint):     {nativeui.PrintPDFOperation},
 			}
 		case renderer == "gtk":
-			setSupport(caps, "available", "clipboard", "open-url", "files", "secondary-windows")
+			setSupport(caps, "available", "clipboard", "open-url", "files", "sharing", "secondary-windows")
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
-				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation},
+				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
+				string(nativeui.CapabilitySharing):   {sharing.ShareFiles},
 			}
 		case renderer == "win32" || name == "windows-gpu":
 			setSupport(caps, "available", "files", "secondary-windows", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "print", "text-to-speech", "network", "media-controls", "ocr")
@@ -256,7 +263,7 @@ func InspectProfiles() []InspectProfile {
 		case name == "linux-gpu-portal":
 			setSupport(caps, "available", "files")
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
+				string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
 			}
 		}
 		profiles = append(profiles, profile)

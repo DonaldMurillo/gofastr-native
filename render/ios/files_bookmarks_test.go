@@ -11,11 +11,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/ios/iosfilebind"
 )
@@ -498,6 +500,21 @@ func TestFileStreamsSwiftContracts(t *testing.T) {
 		"file stream checks do not compile", "file stream or multi-file import regression", nil)
 }
 
+func TestFileStreamsUIKitSimulatorCompile(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	sources := swiftDirectorySources(t, directory, Sources)
+	ofm := make(map[string]map[string]string, len(sources))
+	for _, s := range sources {
+		ofm[s] = map[string]string{"object": s + ".o"}
+	}
+	ofmPath := writeJSON(t, directory, "output-file-map.json", ofm)
+	arguments := append(uikitSimulatorArguments(t, directory, "-parse-as-library", "-O", "-whole-module-optimization",
+		"-num-threads", strconv.Itoa(swiftcheck.Jobs()), "-emit-object", "-module-name", "GofastrNative",
+		"-output-file-map", ofmPath), sources...)
+	requireXcrun(t, "UIKit renderer with file streams fails optimized simulator compilation", arguments...)
+}
+
 func TestFileStreamsSourceContracts(t *testing.T) {
 	requireTokenMap(t, map[string][]string{
 		"GofastrNative.swift": {
@@ -716,6 +733,10 @@ class MobileServiceTask: MobileForegroundTask {
     func cancelPasskeys(for source: UIViewController) {}
     func suspendAudioRoute() {}
     func cancelAudioRoute(for source: UIViewController) {}
+    func suspendBluetoothLE(preservePermissionPrompt: Bool) {}
+    func cancelBluetoothLE(for source: UIViewController) {}
+    func suspendNFC() {}
+    func cancelNFC(for source: UIViewController) {}
     func cancelClipboardImage(from source: UIViewController?) -> Bool { false }
     func finish(restoreFocus: Bool, completion: () -> Void) { completion() }
 }
