@@ -2829,19 +2829,15 @@ func runChecks(_ e: EditorDriver) {
     // Focusing a table cell reveals the table action bar.
     if let cell = e.identified("gofastr.blockeditor.table.cell.1.0").first as? UITextField {
         cell.becomeFirstResponder()
-        e.settle(0.05)
-        check(!isEffectivelyHidden(tableAddRow), "Table action bar must appear when editing a table cell")
-        cell.resignFirstResponder()
-        e.settle(0.05)
-        check(isEffectivelyHidden(tableAddRow), "Table action bar must hide again after blur")
+        e.wait("Table action bar must appear when editing a table cell") { !isEffectivelyHidden(tableAddRow) }
+        e.window.endEditing(true)
+        e.wait("Table action bar must hide again after blur") { isEffectivelyHidden(tableAddRow) }
     } else {
         fatalError("missing table cell")
     }
 
     // Blurring hides Add block again on a non-empty doc.
-    e.window.endEditing(true)
-    e.settle(0.05)
-    check(isEffectivelyHidden(addBtn), "Add block must hide again after blur")
+    e.wait("Add block must hide again after blur") { isEffectivelyHidden(addBtn) }
 
     // Toggling chromeOnFocus on the same unchanged document updates existing table bars immediately.
     e.open("doc-focus", md, extra: ["autoSave": true, "hideSaveButton": true, "chromeOnFocus": false])
