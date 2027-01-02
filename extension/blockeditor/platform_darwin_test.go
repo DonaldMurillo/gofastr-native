@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -791,6 +792,21 @@ enum BlockEditorChecks {
 
 var failures = 0
 
+func runChecks(_ driver: EditorDriver) {
+    let scenario = ProcessInfo.processInfo.environment["GOFASTR_BLOCKEDITOR_SCENARIO"] ?? ""
+    switch scenario {
+    case "revisions": runChecksRevisions(driver)
+    case "pictures-and-tables": runChecksPicturesAndTables(driver)
+    case "picture-viewer": runChecksPictureViewer(driver)
+    case "typing-across-revisions": runChecksTypingAcrossRevisions(driver)
+    case "saves-by-itself": runChecksSavesByItself(driver)
+    case "hide-save-and-flush": runChecksHideSaveAndFlush(driver)
+    default:
+        fputs("FAIL: unknown block editor scenario \(scenario)\n", stderr)
+        failures += 1
+    }
+}
+
 func check(_ ok: Bool, _ message: String) {
     if !ok { fputs("FAIL: \(message)\n", stderr); failures += 1 }
 }
@@ -928,11 +944,8 @@ final class EditorDriver {
 }
 `
 
-//gofastr:ci-uikit
-func TestUIKitEditorRevisions(t *testing.T) {
-	t.Parallel()
-	const program = `
-func runChecks(_ editor: EditorDriver) {
+const blockEditorChecksRevisions = `
+func runChecksRevisions(_ editor: EditorDriver) {
     // A clean editor shows the newer text and follows the focused block.
     editor.show("One\n\nTwo", revision: "r1")
     editor.focus(1, cursor: 2)
@@ -987,14 +1000,15 @@ func runChecks(_ editor: EditorDriver) {
     print("PASS: block editor revisions")
 }
 `
-	runBlockEditorCatalyst(t, program, "PASS: block editor revisions")
-}
 
 //gofastr:ci-uikit
-func TestUIKitEditorPicturesAndTables(t *testing.T) {
+func TestUIKitEditorRevisions(t *testing.T) {
 	t.Parallel()
-	const program = `
-func runChecks(_ e: EditorDriver) {
+	runBlockEditorCatalyst(t, "revisions", "PASS: block editor revisions")
+}
+
+const blockEditorChecksPicturesAndTables = `
+func runChecksPicturesAndTables(_ e: EditorDriver) {
     let lock = NSLock()
     var asked: [String] = []
     var sent: [(name: String, data: Data)] = []
@@ -1274,14 +1288,15 @@ func runChecks(_ e: EditorDriver) {
     print("PASS: block editor pictures and tables")
 }
 `
-	runBlockEditorCatalyst(t, program, "PASS: block editor pictures and tables")
-}
 
 //gofastr:ci-uikit
-func TestUIKitEditorPictureViewer(t *testing.T) {
+func TestUIKitEditorPicturesAndTables(t *testing.T) {
 	t.Parallel()
-	const program = `
-func runChecks(_ e: EditorDriver) {
+	runBlockEditorCatalyst(t, "pictures-and-tables", "PASS: block editor pictures and tables")
+}
+
+const blockEditorChecksPictureViewer = `
+func runChecksPictureViewer(_ e: EditorDriver) {
     let page = e.window.rootViewController as! EditorPage
     let gate = DispatchSemaphore(value: 0)
     let format = UIGraphicsImageRendererFormat()
@@ -1387,14 +1402,15 @@ func runChecks(_ e: EditorDriver) {
     print("PASS: block editor picture viewer")
 }
 `
-	runBlockEditorCatalyst(t, program, "PASS: block editor picture viewer")
-}
 
 //gofastr:ci-uikit
-func TestUIKitEditorKeepsTypingAcrossRevisions(t *testing.T) {
+func TestUIKitEditorPictureViewer(t *testing.T) {
 	t.Parallel()
-	const program = `
-func runChecks(_ e: EditorDriver) {
+	runBlockEditorCatalyst(t, "picture-viewer", "PASS: block editor picture viewer")
+}
+
+const blockEditorChecksTypingAcrossRevisions = `
+func runChecksTypingAcrossRevisions(_ e: EditorDriver) {
     let below = "Zero\n\nOne\n\nTwo"
     let newer = "Newer version available"
 
@@ -1756,10 +1772,30 @@ func runChecks(_ e: EditorDriver) {
     print("PASS: typing across revisions")
 }
 `
-	runBlockEditorCatalyst(t, program, "PASS: typing across revisions")
+
+//gofastr:ci-uikit
+func TestUIKitEditorKeepsTypingAcrossRevisions(t *testing.T) {
+	t.Parallel()
+	runBlockEditorCatalyst(t, "typing-across-revisions", "PASS: typing across revisions")
 }
 
-func runBlockEditorCatalyst(t *testing.T, program, want string) {
+var (
+	blockEditorBinOnce sync.Once
+	blockEditorBinDir  string
+	blockEditorBinPath string
+	blockEditorBinSkip string
+	blockEditorBinErr  error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if blockEditorBinDir != "" {
+		_ = os.RemoveAll(blockEditorBinDir)
+	}
+	os.Exit(code)
+}
+
+func blockEditorCatalystBinary(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("slow: compiles the UIKit renderer")
@@ -1767,44 +1803,87 @@ func runBlockEditorCatalyst(t *testing.T, program, want string) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("UIKit checks require macOS")
 	}
-	if _, err := exec.LookPath("xcrun"); err != nil {
-		t.Skip("Xcode unavailable")
-	}
-	spec, err := swiftcheck.MacCatalystSpec(t, swiftcheck.SourcesFromFS(t, renderios.Sources))
-	if err != nil {
-		t.Skipf("macOS SDK unavailable: %v", err)
-	}
-	dir := t.TempDir()
-	contents := filepath.Join(dir, "BlockEditorChecks.app", "Contents")
-	mustErr(t, os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700))
-	const info = `<?xml version="1.0" encoding="UTF-8"?>
+	blockEditorBinOnce.Do(func() {
+		if _, err := exec.LookPath("xcrun"); err != nil {
+			blockEditorBinSkip = "Xcode unavailable"
+			return
+		}
+		spec, err := swiftcheck.MacCatalystSpec(t, swiftcheck.SourcesFromFS(t, renderios.Sources))
+		if err != nil {
+			blockEditorBinSkip = "macOS SDK unavailable: " + err.Error()
+			return
+		}
+		dir, err := os.MkdirTemp("", "gofastr-blockeditor-catalyst-")
+		if err != nil {
+			blockEditorBinErr = err
+			return
+		}
+		blockEditorBinDir = dir
+		contents := filepath.Join(dir, "BlockEditorChecks.app", "Contents")
+		if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700); err != nil {
+			blockEditorBinErr = err
+			return
+		}
+		const info = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>dev.gofastr.blockeditor-checks</string>
 <key>CFBundleExecutable</key><string>BlockEditorChecks</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
 </dict></plist>`
-	mustErr(t, os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(info), 0o600))
-	checks := filepath.Join(dir, "BlockEditorChecks.swift")
-	mustErr(t, os.WriteFile(checks, []byte(blockEditorUIKitSupport+program), 0o600))
-	executable := filepath.Join(contents, "MacOS", "BlockEditorChecks")
-	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
-	defer cancel()
-	pre, err := swiftcheck.Prepare(ctx, t, spec)
-	mustErrf(t, err, "compile block editor UIKit check")
-	mustErrf(t, pre.LinkExecutable(ctx, dir, executable, true, nil, "GofastrBlockEditor.swift", checks), "compile block editor UIKit check")
-	run, stop := context.WithTimeout(t.Context(), time.Minute)
-	defer stop()
-	output, err := exec.CommandContext(run, executable).CombinedOutput()
-	mustErrIf(t, err != nil, "run block editor UIKit check: %v\n%s", err, output)
-	mustErrIf(t, !strings.Contains(string(output), want), "unexpected output: %s", output)
+		if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(info), 0o600); err != nil {
+			blockEditorBinErr = err
+			return
+		}
+		program := strings.Join([]string{
+			blockEditorUIKitSupport,
+			blockEditorChecksRevisions,
+			blockEditorChecksPicturesAndTables,
+			blockEditorChecksPictureViewer,
+			blockEditorChecksTypingAcrossRevisions,
+			blockEditorChecksSavesByItself,
+			blockEditorChecksHideSaveAndFlush,
+		}, "\n")
+		checks := filepath.Join(dir, "BlockEditorChecks.swift")
+		if err := os.WriteFile(checks, []byte(program), 0o600); err != nil {
+			blockEditorBinErr = err
+			return
+		}
+		executable := filepath.Join(contents, "MacOS", "BlockEditorChecks")
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+		defer cancel()
+		pre, err := swiftcheck.Prepare(ctx, t, spec)
+		if err != nil {
+			blockEditorBinErr = err
+			return
+		}
+		if err := pre.LinkExecutable(ctx, dir, executable, true, nil, "GofastrBlockEditor.swift", checks); err != nil {
+			blockEditorBinErr = err
+			return
+		}
+		blockEditorBinPath = executable
+	})
+	if blockEditorBinSkip != "" {
+		t.Skip(blockEditorBinSkip)
+	}
+	mustErrf(t, blockEditorBinErr, "compile block editor UIKit check")
+	return blockEditorBinPath
 }
 
-//gofastr:ci-uikit
-func TestUIKitEditorSavesByItself(t *testing.T) {
-	t.Parallel()
-	const program = `
-func runChecks(_ e: EditorDriver) {
+func runBlockEditorCatalyst(t *testing.T, scenario, want string) {
+	t.Helper()
+	executable := blockEditorCatalystBinary(t)
+	run, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	cmd := exec.CommandContext(run, executable)
+	cmd.Env = append(os.Environ(), "GOFASTR_BLOCKEDITOR_SCENARIO="+scenario)
+	output, err := cmd.CombinedOutput()
+	mustErrIf(t, err != nil, "run block editor UIKit check (%s): %v\n%s", scenario, err, output)
+	mustErrIf(t, !strings.Contains(string(output), want), "unexpected output (%s): %s", scenario, output)
+}
+
+const blockEditorChecksSavesByItself = `
+func runChecksSavesByItself(_ e: EditorDriver) {
     let auto: [String: Any] = ["autoSave": true]
 
     // One save follows a pause in typing.
@@ -1911,14 +1990,15 @@ func runChecks(_ e: EditorDriver) {
     print("PASS: block editor saves by itself")
 }
 `
-	runBlockEditorCatalyst(t, program, "PASS: block editor saves by itself")
-}
 
 //gofastr:ci-uikit
-func TestUIKitEditorHideSaveAndFlush(t *testing.T) {
+func TestUIKitEditorSavesByItself(t *testing.T) {
 	t.Parallel()
-	const program = `
-func runChecks(_ e: EditorDriver) {
+	runBlockEditorCatalyst(t, "saves-by-itself", "PASS: block editor saves by itself")
+}
+
+const blockEditorChecksHideSaveAndFlush = `
+func runChecksHideSaveAndFlush(_ e: EditorDriver) {
     let embedded: [String: Any] = ["autoSave": false, "hideSaveButton": true]
     e.open("embedded", "", extra: embedded)
     let saveBtn = e.identified("gofastr.blockeditor.save").first
@@ -1980,5 +2060,9 @@ func runChecks(_ e: EditorDriver) {
     print("PASS: block editor hideSaveButton and flush")
 }
 `
-	runBlockEditorCatalyst(t, program, "PASS: block editor hideSaveButton and flush")
+
+//gofastr:ci-uikit
+func TestUIKitEditorHideSaveAndFlush(t *testing.T) {
+	t.Parallel()
+	runBlockEditorCatalyst(t, "hide-save-and-flush", "PASS: block editor hideSaveButton and flush")
 }
