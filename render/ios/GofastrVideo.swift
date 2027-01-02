@@ -566,8 +566,12 @@ final class MobileVideoPlaybackController {
         pausedExternallyFromPlaying = false
         deactivateAudioSessionIfNeeded()
         guard !disposed else { return }
+        let wasPlaying = state == .playing
+        if wasPlaying {
+            state = .paused
+        }
         if prepared {
-            if state == .playing {
+            if wasPlaying {
                 backend.pause()
             }
             positionMillis = MobileVideoValidation.clampPosition(
@@ -575,8 +579,8 @@ final class MobileVideoPlaybackController {
                 durationMillis: durationMillis
             )
         }
-        if state == .playing {
-            state = .paused
+        pausedExternallyFromPlaying = false
+        if wasPlaying {
             emitState()
         }
     }
@@ -979,13 +983,14 @@ final class MobileVideoPlayerView: UIStackView, AVPlayerViewControllerDelegate {
 
     init(
         appDataDirectory: URL,
-        audioSession: MobileVideoAudioSessionControlling = MobileAVAudioSessionController()
+        audioSession: MobileVideoAudioSessionControlling = MobileAVAudioSessionController(),
+        playbackBackend: MobileVideoPlayerBackend? = nil
     ) {
         let backend = MobileAVPlayerBackend()
         self.avBackend = backend
         self.playbackController = MobileVideoPlaybackController(
             appDataDirectory: appDataDirectory,
-            backend: backend,
+            backend: playbackBackend ?? backend,
             audioSession: audioSession
         )
         super.init(frame: .zero)

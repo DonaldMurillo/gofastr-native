@@ -735,6 +735,7 @@ final class MobileHost {
     var supportsMediaPick: Bool { mediaPickEnabled && backend.fileStreams != nil }
 
     let appDataDirectory: URL
+    var makeVideoBackend: (() -> MobileVideoPlayerBackend)? = nil
 
     init(_ backend: GofastrNativeBackend, foreground: MobileForegroundCoordinator = MobileForegroundCoordinator(),
          bookmarkStore: MobileBookmarkStore = MobileBookmarkStore(),
@@ -5368,7 +5369,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func makeVideoPlayerView() -> MobileVideoPlayerView {
-        let playerView = MobileVideoPlayerView(appDataDirectory: host.appDataDirectory)
+        let playerView = MobileVideoPlayerView(
+            appDataDirectory: host.appDataDirectory,
+            playbackBackend: host.makeVideoBackend?()
+        )
         playerView.attach(to: self)
         playerView.setForegroundPlayCheck { [weak self, weak playerView] in
             guard let self, let playerView else { return false }
