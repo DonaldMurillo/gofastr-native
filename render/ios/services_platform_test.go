@@ -2992,25 +2992,19 @@ enum MotionChecks {
         sampleLock.unlock()
 
         // Transient suspend with preservePermissionPrompt=true preserves awaiting permission sensor,
-        // while preservePermissionPrompt=false stops everything.
+        // stops non-prompting sensors, and foreground() restarts stopped sensors IMMEDIATELY even
+        // while the previous motion-interest long poll is still blocked in Go.
         provider.awaitingPermissionOps = ["steps"]
         relay.suspend(preservePermissionPrompt: true)
         precondition(provider.isActive("steps"))
-        relay.suspend(preservePermissionPrompt: false)
+        provider.awaitingPermissionOps = []
+        relay.suspend(preservePermissionPrompt: true)
         precondition(!provider.isActive("steps") && provider.stopCounts["steps"] == 1)
 
-        // Resuming the SAME steps lease (2) after the blocked prior wait returns carries carriedSteps=9 forward monotonically.
-        provider.awaitingPermissionOps = []
-        interestLock.lock()
-        interestResponses = [
-            nil, // stale response for previous epoch (ignored; triggers fresh poll)
-            MobileMotionWatch(generation: 4, accelerometer: 0, gyroscope: 0, compass: 0, barometer: 0, steps: 2),
-        ]
-        interestLock.unlock()
+        // Reactivate WITHOUT releasing releaseBlockedInterest (simulates Control Center dismissal):
+        // steps must restart immediately on lease 2 and carry carriedSteps=9 forward monotonically.
         relay.foreground()
-        releaseBlockedInterest.signal()
-        precondition(enteredBlockedInterest.wait(timeout: .now() + 5) == .success)
-        waitUntil { provider.isActive("steps") }
+        precondition(provider.isActive("steps") && provider.startCounts["steps"] == 2)
         provider.emit("steps", ["steps": Int64(3), "timestampNanos": Int64(800_000_000)])
         precondition(sampleSem.wait(timeout: .now() + 5) == .success)
         controlQueue.sync {}
@@ -3019,9 +3013,16 @@ enum MotionChecks {
         precondition(carried == 12, "expected 9 + 3 = 12 carried steps, got \(String(describing: carried))")
         sampleLock.unlock()
 
-        // A fresh lease (5 != 2) resets carried steps back to 0.
+        // Full background suspend (preservePermissionPrompt=false) clears cached watch and waits for fresh Go demand.
+        relay.suspend(preservePermissionPrompt: false)
+        precondition(!provider.isActive("steps") && provider.stopCounts["steps"] == 2)
+        relay.foreground()
+        precondition(!provider.isActive("steps"), "backgrounded relay must not restart stale pre-background leases")
+
+        // After the pre-background wait unblocks, relay re-polls Go and acquires the fresh lease (5), resetting steps to 0.
         interestLock.lock()
         interestResponses = [
+            nil, // stale response for pre-background epoch (ignored; triggers fresh poll)
             MobileMotionWatch(generation: 5, accelerometer: 0, gyroscope: 0, compass: 0, barometer: 0, steps: 5),
         ]
         interestLock.unlock()

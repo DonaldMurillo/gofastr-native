@@ -201,8 +201,11 @@ final class MobileMotionEventRelay {
     private var closed = false
     private var ready = false
     private var waiting = false
+    private var preservePromptOnSuspend = false
     private var epoch: UInt64 = 0
+    private var resetEpoch: UInt64 = 0
     private var generation: UInt64 = 0
+    private var lastWatch: MobileMotionWatch?
 
     private let accelerometer: Stream
     private let gyroscope: Stream
@@ -294,15 +297,31 @@ final class MobileMotionEventRelay {
             return
         }
         ready = true
+        preservePromptOnSuspend = false
+        epoch &+= 1
+        let current = epoch
+        let resumeWatch = waiting ? lastWatch : nil
+        let shouldPoll = !waiting
         stateLock.unlock()
-        poll()
+
+        if let resumeWatch {
+            applyWatch(resumeWatch, expectedEpoch: current)
+        }
+        if shouldPoll {
+            poll()
+        }
     }
 
     func suspend(preservePermissionPrompt: Bool) {
         stateLock.lock()
         ready = false
+        preservePromptOnSuspend = preservePermissionPrompt
         epoch &+= 1
-        generation = 0
+        if !preservePermissionPrompt {
+            resetEpoch = epoch
+            generation = 0
+            lastWatch = nil
+        }
         stateLock.unlock()
         stopAllStreams(preservePermissionPrompt: preservePermissionPrompt)
     }
@@ -315,8 +334,11 @@ final class MobileMotionEventRelay {
         stateLock.lock()
         closed = true
         ready = false
+        preservePromptOnSuspend = false
         epoch &+= 1
+        resetEpoch = epoch
         generation = 0
+        lastWatch = nil
         stateLock.unlock()
         stopAllStreams(preservePermissionPrompt: false)
     }
@@ -330,10 +352,26 @@ final class MobileMotionEventRelay {
         }
     }
 
-    private func isReadyForEpoch(_ expected: UInt64) -> Bool {
+    private func applyWatch(_ watch: MobileMotionWatch, expectedEpoch: UInt64) {
+        accelerometer.update(lease: watch.accelerometer)
+        gyroscope.update(lease: watch.gyroscope)
+        compass.update(lease: watch.compass)
+        barometer.update(lease: watch.barometer)
+        steps.update(lease: watch.steps)
+
+        stateLock.lock()
+        let stillValid = !closed && ready && epoch == expectedEpoch
+        let preserve = preservePromptOnSuspend
+        stateLock.unlock()
+        if !stillValid {
+            stopAllStreams(preservePermissionPrompt: preserve)
+        }
+    }
+
+    private func shouldSendInterest(for pollEpoch: UInt64) -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return !closed && ready && epoch == expected
+        return !closed && ready && pollEpoch >= resetEpoch
     }
 
     private func poll() {
@@ -349,8 +387,10 @@ final class MobileMotionEventRelay {
 
         waitQueue.async { [weak self] in
             guard let self else { return }
+            let sent: Bool
             let watch: MobileMotionWatch?
-            if self.isReadyForEpoch(current) {
+            if self.shouldSendInterest(for: current) {
+                sent = true
                 watch = self.sendInterest([
                     "version": 1,
                     "kind": "motion-interest",
@@ -358,24 +398,37 @@ final class MobileMotionEventRelay {
                     "eventGeneration": cursor
                 ])
             } else {
+                sent = false
                 watch = nil
             }
             self.callbackQueue.async { [weak self] in
-                self?.handleInterest(epoch: current, watch: watch)
+                self?.handleInterest(epoch: current, sent: sent, watch: watch)
             }
         }
     }
 
-    private func handleInterest(epoch current: UInt64, watch: MobileMotionWatch?) {
+    private func handleInterest(epoch current: UInt64, sent: Bool, watch: MobileMotionWatch?) {
         stateLock.lock()
         waiting = false
-        guard !closed && ready else {
+        guard !closed else {
             stateLock.unlock()
             return
         }
-        if current != epoch {
+        if !sent || current < resetEpoch {
+            let shouldRepoll = ready
             stateLock.unlock()
-            poll()
+            if shouldRepoll { poll() }
+            return
+        }
+        if let watch {
+            generation = watch.generation
+            lastWatch = watch
+        } else {
+            generation = 0
+            lastWatch = nil
+        }
+        guard ready else {
+            stateLock.unlock()
             return
         }
         guard let watch else {
@@ -383,19 +436,10 @@ final class MobileMotionEventRelay {
             stop()
             return
         }
-        generation = watch.generation
+        let activeEpoch = epoch
         stateLock.unlock()
 
-        accelerometer.update(lease: watch.accelerometer)
-        gyroscope.update(lease: watch.gyroscope)
-        compass.update(lease: watch.compass)
-        barometer.update(lease: watch.barometer)
-        steps.update(lease: watch.steps)
-
-        if !isReadyForEpoch(current) {
-            stopAllStreams(preservePermissionPrompt: false)
-            return
-        }
+        applyWatch(watch, expectedEpoch: activeEpoch)
         poll()
     }
 
