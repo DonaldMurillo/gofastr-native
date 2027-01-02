@@ -12,7 +12,6 @@ import (
 const (
 	lvmDeleteColumn = lvmFirst + 28
 	lvmSetTextColor = lvmFirst + 36
-	lvmSetItemText  = lvmFirst + 116
 	lvnItemChanging = -100
 )
 
@@ -58,26 +57,21 @@ func (w *window) updateTable(p *pane, old *nativeframe.TableView, reset bool) {
 		if !reset && old != nil && focusRow >= 0 && focusRow < len(old.Rows) {
 			focusRow = table.Index(old.Rows[focusRow].ID)
 		}
-		send(p.table, lvmDeleteAllItems, 0, 0)
-		for i, row := range table.Rows {
-			for col, text := range row.Cells {
-				if col == 0 && row.Disabled {
-					text += " (unavailable)"
-				}
-				item := listItem{Mask: lvifText, Index: int32(i), Column: int32(col), Text: wide(text)}
-				if col == 0 {
-					sendPtr(p.table, lvmInsertItem, 0, unsafe.Pointer(&item))
-				} else {
-					sendPtr(p.table, lvmSetItemText, uintptr(i), unsafe.Pointer(&item))
-				}
-				runtime.KeepAlive(item.Text)
-			}
+		flags := uintptr(0)
+		if !reset {
+			flags = 0x2 // LVSICF_NOSCROLL
+		}
+		send(p.table, lvmSetItemCount, uintptr(len(table.Rows)), flags)
+		if len(table.Rows) > 0 {
+			send(p.table, lvmRedrawItems, 0, uintptr(len(table.Rows)-1))
 		}
 	}
 	if dataChanged || reset {
 		if reset || focusRow < 0 || focusRow >= len(table.Rows) {
 			focusRow = max(0, table.Selected)
 		}
+		clearFocus := listItem{StateMask: lvisFocused}
+		sendPtr(p.table, lvmSetItemState, ^uintptr(0), unsafe.Pointer(&clearFocus))
 		if focusRow < len(table.Rows) {
 			item := listItem{State: lvisFocused, StateMask: lvisFocused}
 			sendPtr(p.table, lvmSetItemState, uintptr(focusRow), unsafe.Pointer(&item))
@@ -173,6 +167,24 @@ func (w *window) paneOfTable(hwnd uintptr) *pane {
 }
 
 func (w *window) tableNotify(p *pane, code int32, lparam uintptr) uintptr {
+	if code == lvnGetDispInfo {
+		item := &(*(**displayInfo)(unsafe.Pointer(&lparam))).Item
+		rows := p.view.Table.Rows
+		if item.Mask&lvifText != 0 && item.TextLimit > 0 && item.Text != nil &&
+			item.Index >= 0 && int(item.Index) < len(rows) {
+			row := rows[item.Index]
+			col := int(item.Column)
+			text := ""
+			if col >= 0 && col < len(row.Cells) {
+				text = row.Cells[col]
+			}
+			if col == 0 && row.Disabled {
+				text += " (unavailable)"
+			}
+			copyUTF16(item.Text, int(item.TextLimit), text)
+		}
+		return 0
+	}
 	if w.reconciling {
 		return 0
 	}

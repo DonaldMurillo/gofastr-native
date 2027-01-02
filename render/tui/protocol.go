@@ -50,6 +50,7 @@ func newProtocolBridge(raw App) *protocolBridge {
 func (b *protocolBridge) app() App {
 	wrapped := b.raw
 	wrapped.Command = b.command
+	wrapped.Handle = nil
 	wrapped.Stop = b.stop
 	return wrapped
 }

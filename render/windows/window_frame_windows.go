@@ -163,6 +163,7 @@ func shape(frame nativeframe.Frame) string {
 	frame.Sheet = nil // the sheet's own window lays it out
 	frame.Panes = slices.Clone(frame.Panes)
 	for i := range frame.Panes {
+		frame.Panes[i].AppMenu = nil
 		frame.Panes[i].NotificationAreaMenu = nil
 		frame.Panes[i].FileDrop = nil // changes drop admission only
 		// Media reconciles its own snapshots, which can contain image bytes.
@@ -170,8 +171,14 @@ func shape(frame nativeframe.Frame) string {
 		if frame.Panes[i].Progress != nil {
 			frame.Panes[i].Progress = &nativeui.Progress{} // only its presence affects layout
 		}
-		// Typing a search, selecting rows and loading a page move
-		// nothing either.
+		if frame.Panes[i].View != nil {
+			frame.Panes[i].View = &nativeui.View{} // only its presence affects layout
+		}
+		if frame.Panes[i].RichText != nil {
+			frame.Panes[i].RichText = nativeui.RichText{{}} // only its presence affects layout
+		}
+		// Typing a search, selecting rows, reordering and loading rows move
+		// nothing in the pane layout; only structural presence matters.
 		if list := frame.Panes[i].List; list != nil {
 			copied := *list
 			if copied.Search != nil {
@@ -179,6 +186,20 @@ func shape(frame nativeframe.Frame) string {
 				search.Value = ""
 				copied.Search = &search
 			}
+			hasRows := len(list.Rows) > 0 || len(list.Sections) > 0
+			if hasRows {
+				copied.Empty = ""
+			}
+			copied.Rows = nil
+			if hasRows && (list.Reorder || list.Grid != nil) {
+				// Preserve non-empty state for the reorder button bar and grid visibility.
+				copied.Rows = []nativeframe.RowView{{}}
+			}
+			copied.Sections = nil
+			copied.RowActions = nil
+			copied.RowMoves = nil
+			copied.MoveUp, copied.MoveDown = nil, nil
+			copied.Selected = -1
 			copied.Chosen, copied.Loading = nil, false
 			if copied.Grid != nil {
 				grid := *copied.Grid

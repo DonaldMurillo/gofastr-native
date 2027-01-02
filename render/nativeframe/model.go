@@ -10,6 +10,7 @@
 package nativeframe
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -37,11 +38,14 @@ type App struct {
 	// A panic is reported to the controller as an unconfirmed outcome.
 	// The controller never retries the failed command automatically.
 	Command func(payload string) (string, error)
+	// Handle, when set, runs commands in-process without JSON marshaling.
+	// Bridge callers leave it nil and provide Command.
+	Handle func(context.Context, nativeui.Command) nativeui.Reply
 }
 
 // Validate reports a missing function.
 func (app App) Validate() error {
-	if app.Start == nil || app.Stop == nil || app.Root == nil || app.Command == nil {
+	if app.Start == nil || app.Stop == nil || app.Root == nil || (app.Command == nil && app.Handle == nil) {
 		return errors.New("App needs Start, Stop, Root and Command")
 	}
 	return nil

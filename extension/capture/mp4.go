@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"errors"
@@ -10,19 +11,25 @@ import (
 	"time"
 )
 
+const mp4WriteBufferBytes = 256 << 10
+
+var annexBStartCode = []byte{0, 0, 1}
+
 // mp4Writer records H.264 and Opus samples into an MP4 whose index follows
 // the media data. Devices without a platform muxer (the WebView adapter) ask
 // for it in their start report. A file whose writer never closed has no index
 // and does not play, like an interrupted platform recording.
 type mp4Writer struct {
-	mu     sync.Mutex
-	file   *os.File
-	offset int64 // where the next sample goes
-	mdat   int64 // where the mdat header starts
-	info   Info
-	tracks [2]mp4Track
-	err    error
-	closed bool
+	mu          sync.Mutex
+	file        *os.File
+	buf         *bufio.Writer
+	avccScratch []byte
+	offset      int64 // where the next sample goes
+	mdat        int64 // where the mdat header starts
+	info        Info
+	tracks      [2]mp4Track
+	err         error
+	closed      bool
 }
 
 type mp4Track struct {
@@ -59,7 +66,13 @@ func newMP4Writer(path string, info Info) (*mp4Writer, error) {
 		os.Remove(path)
 		return nil, err
 	}
-	w := &mp4Writer{file: file, offset: int64(len(header)), mdat: int64(len(header)) - 16, info: info}
+	w := &mp4Writer{
+		file:   file,
+		buf:    bufio.NewWriterSize(file, mp4WriteBufferBytes),
+		offset: int64(len(header)),
+		mdat:   int64(len(header)) - 16,
+		info:   info,
+	}
 	return w, nil
 }
 
@@ -92,7 +105,7 @@ func (w *mp4Writer) write(media Media) {
 	default:
 		return
 	}
-	if _, err := w.file.Write(data); err != nil {
+	if _, err := w.buf.Write(data); err != nil {
 		w.err = err
 		return
 	}
@@ -115,8 +128,8 @@ func (w *mp4Writer) span() (start, end int64, ok bool) {
 // avcc turns an Annex B access unit into length-prefixed NAL units. Parameter
 // sets move to the sample description; access unit delimiters are dropped.
 func (w *mp4Writer) avcc(track *mp4Track, annexB []byte) []byte {
-	var out []byte
-	for _, unit := range splitAnnexB(annexB) {
+	out := w.avccScratch[:0]
+	forEachAnnexBNAL(annexB, func(unit []byte) {
 		switch unit[0] & 0x1f {
 		case 7:
 			if len(unit) >= 4 {
@@ -126,37 +139,44 @@ func (w *mp4Writer) avcc(track *mp4Track, annexB []byte) []byte {
 			track.pps = bytes.Clone(unit)
 		case 9:
 		default:
-			out = append(out, u32(uint32(len(unit)))...)
+			out = binary.BigEndian.AppendUint32(out, uint32(len(unit)))
 			out = append(out, unit...)
 		}
-	}
+	})
+	w.avccScratch = out
 	return out
+}
+
+func forEachAnnexBNAL(data []byte, fn func([]byte)) {
+	pos := 0
+	start := -1
+	for pos < len(data) {
+		idx := bytes.Index(data[pos:], annexBStartCode)
+		if idx < 0 {
+			break
+		}
+		sc := pos + idx
+		if start >= 0 {
+			if unit := trimZeros(data[start:sc]); len(unit) > 0 {
+				fn(unit)
+			}
+		}
+		pos = sc + 3
+		start = pos
+	}
+	if start >= 0 && start < len(data) {
+		if unit := data[start:]; len(unit) > 0 {
+			fn(unit)
+		}
+	}
 }
 
 func splitAnnexB(data []byte) [][]byte {
 	var units [][]byte
-	start := -1
-	for i := 0; i+2 < len(data); {
-		if data[i] == 0 && data[i+1] == 0 && data[i+2] == 1 {
-			if start >= 0 {
-				units = append(units, trimZeros(data[start:i]))
-			}
-			i += 3
-			start = i
-			continue
-		}
-		i++
-	}
-	if start >= 0 && start < len(data) {
-		units = append(units, data[start:])
-	}
-	kept := units[:0]
-	for _, unit := range units {
-		if len(unit) > 0 {
-			kept = append(kept, unit)
-		}
-	}
-	return kept
+	forEachAnnexBNAL(data, func(unit []byte) {
+		units = append(units, unit)
+	})
+	return units
 }
 
 // trimZeros drops the leading zero of a four-byte start code that follows.
@@ -188,6 +208,16 @@ func (w *mp4Writer) close() error {
 }
 
 func (w *mp4Writer) finish() error {
+	if w.buf != nil {
+		if err := w.buf.Flush(); err != nil {
+			if w.err == nil {
+				w.err = err
+			}
+			w.buf = nil
+			return err
+		}
+		w.buf = nil
+	}
 	if _, err := w.file.WriteAt(u64(uint64(w.offset-w.mdat)), w.mdat+8); err != nil {
 		return err
 	}

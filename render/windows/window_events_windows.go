@@ -313,13 +313,7 @@ func (w *window) notify(n *notification, lparam uintptr) uintptr {
 		item := &(*(**displayInfo)(unsafe.Pointer(&lparam))).Item
 		if item.Mask&lvifText != 0 && item.TextLimit > 0 && item.Text != nil && item.Index >= 0 && int(item.Index) < len(rows) {
 			row := rows[item.Index]
-			text := listRowText(row)
-			buffer := unsafe.Slice(item.Text, int(item.TextLimit))
-			end := copy(buffer[:len(buffer)-1], utf16.Encode([]rune(text)))
-			if end > 0 && buffer[end-1] >= 0xd800 && buffer[end-1] <= 0xdbff {
-				end--
-			}
-			buffer[end] = 0
+			copyUTF16(item.Text, int(item.TextLimit), listRowText(row))
 		}
 	case nmCustomDraw:
 		draw := *(**customDraw)(unsafe.Pointer(&lparam))
@@ -749,4 +743,13 @@ func dispatch(msg *message) {
 func syscallN(proc uintptr, args ...uintptr) uintptr {
 	result, _, _ := syscall.SyscallN(proc, args...)
 	return result
+}
+
+func copyUTF16(dst *uint16, limit int, text string) {
+	buffer := unsafe.Slice(dst, limit)
+	end := copy(buffer[:len(buffer)-1], utf16.Encode([]rune(text)))
+	if end > 0 && buffer[end-1] >= 0xd800 && buffer[end-1] <= 0xdbff {
+		end--
+	}
+	buffer[end] = 0
 }

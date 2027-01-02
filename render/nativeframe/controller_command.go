@@ -1,6 +1,7 @@
 package nativeframe
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -89,18 +90,36 @@ func invokeCommand(app App, payload string) (encoded string, err error) {
 	return app.Command(payload)
 }
 
+func invokeHandle(app App, command nativeui.Command) (reply nativeui.Reply, err error) {
+	defer func() {
+		if recover() != nil {
+			reply = nativeui.Reply{}
+			err = fmt.Errorf("the app stopped processing the command before confirming its outcome")
+		}
+	}()
+	return app.Handle(context.Background(), command), nil
+}
+
 func call(app App, command nativeui.Command) (nativeui.Reply, error) {
-	payload, err := json.Marshal(command)
-	if err != nil {
-		return nativeui.Reply{}, err
-	}
-	encoded, err := invokeCommand(app, string(payload))
-	if err != nil {
-		return nativeui.Reply{}, err
-	}
 	var reply nativeui.Reply
-	if err := json.Unmarshal([]byte(encoded), &reply); err != nil {
-		return nativeui.Reply{}, fmt.Errorf("the app's reply is not valid: %w", err)
+	if app.Handle != nil {
+		var err error
+		reply, err = invokeHandle(app, command)
+		if err != nil {
+			return nativeui.Reply{}, err
+		}
+	} else {
+		payload, err := json.Marshal(command)
+		if err != nil {
+			return nativeui.Reply{}, err
+		}
+		encoded, err := invokeCommand(app, string(payload))
+		if err != nil {
+			return nativeui.Reply{}, err
+		}
+		if err := json.Unmarshal([]byte(encoded), &reply); err != nil {
+			return nativeui.Reply{}, fmt.Errorf("the app's reply is not valid: %w", err)
+		}
 	}
 	if reply.Version != nativeui.ProtocolVersion {
 		return nativeui.Reply{}, fmt.Errorf("the app replied with protocol version %d; this window reads version %d", reply.Version, nativeui.ProtocolVersion)

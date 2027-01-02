@@ -1,6 +1,7 @@
 package files
 
 import (
+	"bufio"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -23,8 +24,9 @@ import (
 )
 
 const (
-	keyBytes   = 4
-	frameBytes = keyBytes + ChunkBytes
+	keyBytes         = 4
+	frameBytes       = keyBytes + ChunkBytes
+	writeBufferBytes = 256 << 10
 	// The sender stops reading the file while this much waits in the
 	// channel, and goes on when it fell to bufferLow. That is all the file
 	// data a transfer holds in memory.
@@ -111,12 +113,14 @@ type transfer struct {
 
 	// io guards the file of a received transfer, which the room closes from
 	// another goroutine than the one that writes it.
-	io       sync.Mutex
-	file     *os.File
-	part     string
-	reserved int64
-	sum      hash.Hash
-	sentAll  bool
+	io             sync.Mutex
+	file           *os.File
+	buf            *bufio.Writer
+	part           string
+	reserved       int64
+	pendingRelease int64
+	sum            hash.Hash
+	sentAll        bool
 
 	// reading guards only the pointer, so that closing the reader can end a
 	// Read that waits.
@@ -160,6 +164,7 @@ func (t *transfer) release(s *store) {
 	t.closeReader(nil)
 	t.io.Lock()
 	defer t.io.Unlock()
+	t.buf = nil
 	if t.file != nil {
 		_ = t.file.Close()
 		t.file = nil
@@ -168,9 +173,9 @@ func (t *transfer) release(s *store) {
 		s.remove(t.part)
 		t.part = ""
 	}
-	if t.reserved > 0 {
-		s.release(t.reserved)
-		t.reserved = 0
+	if release := t.reserved + t.pendingRelease; release > 0 {
+		s.release(release)
+		t.reserved, t.pendingRelease = 0, 0
 	}
 }
 
@@ -397,7 +402,7 @@ func (r *Room) Accept(id string) error {
 		return fail(fmt.Errorf("files: the file cannot be stored: %w", err))
 	}
 	t.io.Lock()
-	t.file, t.part, t.reserved, t.sum = file, part, t.size, sha256.New()
+	t.file, t.buf, t.part, t.reserved, t.pendingRelease, t.sum = file, bufio.NewWriterSize(file, writeBufferBytes), part, t.size, 0, sha256.New()
 	t.io.Unlock()
 	r.mu.Lock()
 	if t.status != Active || t.link != l || !l.open {
@@ -496,16 +501,33 @@ func (r *Room) sendFile(l *link, t *transfer) {
 		return
 	}
 	buf := make([]byte, frameBytes)
+	var stallTimer *time.Timer
+	defer func() {
+		if stallTimer != nil {
+			stallTimer.Stop()
+		}
+	}()
 	for {
 		for l.dc.BufferedAmount() > bufferHigh {
+			if stallTimer == nil {
+				stallTimer = time.NewTimer(time.Second)
+			} else {
+				stallTimer.Reset(time.Second)
+			}
 			select {
 			case <-l.low():
+				if !stallTimer.Stop() {
+					select {
+					case <-stallTimer.C:
+					default:
+					}
+				}
 			case <-l.gone:
 				return
 			case <-r.ctx.Done():
 				return
 			// The low mark's callback can be lost when a connection stalls.
-			case <-time.After(time.Second):
+			case <-stallTimer.C:
 			}
 		}
 		r.mu.Lock()
@@ -629,7 +651,7 @@ func (r *Room) chunk(p *peer, l *link, data []byte) {
 	tooMuch := t.done.Load()+int64(len(data)) > t.size
 	if tooMuch {
 		problem = "the other device sent more than it offered"
-	} else if _, err := t.file.Write(data); err != nil {
+	} else if _, err := t.buf.Write(data); err != nil {
 		problem = "the file could not be stored"
 		if errors.Is(err, syscall.ENOSPC) {
 			problem = "the disk is full"
@@ -638,10 +660,14 @@ func (r *Room) chunk(p *peer, l *link, data []byte) {
 		t.sum.Write(data)
 		t.done.Add(int64(len(data)))
 		// What is on the disk already shows in its free space, so only
-		// the rest stays reserved.
+		// the rest stays reserved. Batch releases to match the write buffer.
 		written := min(int64(len(data)), t.reserved)
 		t.reserved -= written
-		r.store.release(written)
+		t.pendingRelease += written
+		if t.pendingRelease >= writeBufferBytes {
+			r.store.release(t.pendingRelease)
+			t.pendingRelease = 0
+		}
 	}
 	t.io.Unlock()
 	if problem == "" {
@@ -864,14 +890,28 @@ func (r *Room) finish(p *peer, l *link, f frame) {
 	case want != "" && (len(want) != 64 || want != hex.EncodeToString(t.sum.Sum(nil))):
 		problem = "the file arrived damaged: its SHA-256 does not match"
 	default:
-		err := t.file.Close()
+		var err error
+		if t.buf != nil {
+			err = t.buf.Flush()
+			t.buf = nil
+		}
+		if closeErr := t.file.Close(); err == nil {
+			err = closeErr
+		}
 		t.file = nil
+		if t.pendingRelease > 0 {
+			r.store.release(t.pendingRelease)
+			t.pendingRelease = 0
+		}
 		name := ""
 		if err == nil {
 			name, err = r.store.publish(t.part, t.name)
 		}
 		if err != nil {
 			problem = "the file could not be stored"
+			if errors.Is(err, syscall.ENOSPC) {
+				problem = "the disk is full"
+			}
 		} else {
 			t.part = ""
 			received = &Received{Name: name, MediaType: t.mime, Size: t.size, Verified: want != "", store: r.store}

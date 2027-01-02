@@ -211,13 +211,26 @@ public final class GofastrRTCScreen {
         private ImageReader reader;
         private Bitmap padded;
         private Bitmap frame;
-        private final ByteArrayOutputStream encoded = new ByteArrayOutputStream(96 * 1024);
+        private Canvas frameCanvas;
+        private final ReusableBytes encoded = new ReusableBytes(96 * 1024);
+        private int lastQuality = 60;
+        private int lowQualityFrames;
         private int width;
         private int height;
         private boolean finished;
         // Capture thread. The newest frame the gate refused waits here.
         private RTCCore.LatestFrame<Image> latest;
         private final Runnable retry = this::sendWaiting;
+
+        private static final class ReusableBytes extends ByteArrayOutputStream {
+            ReusableBytes(int initialCapacity) {
+                super(initialCapacity);
+            }
+
+            byte[] buffer() {
+                return buf;
+            }
+        }
 
         private final MediaProjection.Callback callback = new MediaProjection.Callback() {
             @Override
@@ -521,16 +534,29 @@ public final class GofastrRTCScreen {
                 if (frame == null || frame.getWidth() != width || frame.getHeight() != height) {
                     recycle(frame);
                     frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                    frameCanvas = new Canvas(frame);
+                } else if (frameCanvas == null) {
+                    frameCanvas = new Canvas(frame);
                 }
-                new Canvas(frame).drawBitmap(padded, 0f, 0f, null);
+                frameCanvas.drawBitmap(padded, 0f, 0f, null);
                 source = frame;
             }
-            for (int quality : new int[] {60, 35}) {
+            boolean tryHighFirst = lastQuality >= 60 || lowQualityFrames >= 30;
+            if (tryHighFirst) {
                 encoded.reset();
-                if (source.compress(Bitmap.CompressFormat.JPEG, quality, encoded)
+                if (source.compress(Bitmap.CompressFormat.JPEG, 60, encoded)
                         && encoded.size() <= RTCCore.MAX_SCREEN_FRAME_BYTES) {
-                    return Base64.encodeToString(encoded.toByteArray(), Base64.NO_WRAP);
+                    lastQuality = 60;
+                    lowQualityFrames = 0;
+                    return Base64.encodeToString(encoded.buffer(), 0, encoded.size(), Base64.NO_WRAP);
                 }
+            }
+            encoded.reset();
+            if (source.compress(Bitmap.CompressFormat.JPEG, 35, encoded)
+                    && encoded.size() <= RTCCore.MAX_SCREEN_FRAME_BYTES) {
+                lastQuality = 35;
+                lowQualityFrames = tryHighFirst ? 1 : (lowQualityFrames + 1);
+                return Base64.encodeToString(encoded.buffer(), 0, encoded.size(), Base64.NO_WRAP);
             }
             return null;
         }
@@ -579,6 +605,7 @@ public final class GofastrRTCScreen {
                 recycle(frame);
                 padded = null;
                 frame = null;
+                frameCanvas = null;
             };
             if (endingWorker != null && endingThread != null) {
                 endingWorker.removeCallbacks(retry);

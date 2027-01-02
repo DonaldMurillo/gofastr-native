@@ -1427,3 +1427,27 @@ func keys(boxes map[string][][]byte) []string {
 	}
 	return out
 }
+
+func BenchmarkMP4WriterVideoFrames(b *testing.B) {
+	sps := []byte{0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x1e, 0xd9}
+	pps := []byte{0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x38, 0x80}
+	idr := append([]byte{0x00, 0x00, 0x00, 0x01, 0x65}, make([]byte, 4096)...)
+	keyFrame := append(append(slices.Clone(sps), pps...), idr...)
+	pFrame := append([]byte{0x00, 0x00, 0x01, 0x41}, make([]byte, 4096)...)
+	dir := b.TempDir()
+	path := filepath.Join(dir, "bench.mp4")
+	b.ReportAllocs()
+	for b.Loop() {
+		w, err := newMP4Writer(path, Info{Width: 1280, Height: 720})
+		if err != nil {
+			b.Fatal(err)
+		}
+		w.write(Media{Track: Video, Clock: 0, Key: true, Data: keyFrame})
+		for i := 1; i < 300; i++ {
+			w.write(Media{Track: Video, Clock: int64(i) * 33_333_333, Data: pFrame})
+		}
+		if err := w.finish(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

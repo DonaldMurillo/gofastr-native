@@ -44,15 +44,16 @@ type placedNode struct {
 }
 
 type scene struct {
-	root     Node
-	states   map[string]*controlState
-	items    []placedNode
-	dialogs  []placedNode
-	size     image.Point
-	dirty    bool
-	focus    string
-	restore  map[string]string // dialog key to the focus to bring back on close
-	inDialog string
+	root      Node
+	states    map[string]*controlState
+	items     []placedNode
+	itemIndex map[string]int
+	dialogs   []placedNode
+	size      image.Point
+	dirty     bool
+	focus     string
+	restore   map[string]string // dialog key to the focus to bring back on close
+	inDialog  string
 	// inScroll and scrollClip describe the scroll area being placed.
 	inScroll   string
 	scrollClip image.Rectangle
@@ -216,6 +217,9 @@ func (s *scene) layout(size image.Point) {
 	s.size, s.dirty = size, false
 	clear(s.items)
 	s.items = s.items[:0]
+	if s.itemIndex != nil {
+		clear(s.itemIndex)
+	}
 	clear(s.fileDrops)
 	s.fileDrops = s.fileDrops[:0]
 	window := image.Rectangle{Max: size}
@@ -225,7 +229,7 @@ func (s *scene) layout(size image.Point) {
 		item.box, item.split = window, dialogPanelBox(window, item.node)
 		// A dialog in a scroll area still covers the whole window.
 		item.scroll, item.clip = "", image.Rectangle{}
-		s.items = append(s.items, item)
+		s.appendItem(item)
 		// Only the top modal panel can receive a file while a dialog is open.
 		clear(s.fileDrops)
 		s.fileDrops = s.fileDrops[:0]
@@ -324,13 +328,13 @@ func (s *scene) place(node Node, box image.Rectangle) {
 		x := box.Min.X + (box.Dx()-gap)*item.state.split/100
 		item.box, item.split = image.Rect(x, box.Min.Y, x+gap, box.Max.Y), box
 		s.place(node.children[0], image.Rect(box.Min.X, box.Min.Y, x, box.Max.Y))
-		s.items = append(s.items, item)
+		s.appendItem(item)
 		s.place(node.children[1], image.Rect(x+gap, box.Min.Y, box.Max.X, box.Max.Y))
 	case panelNode:
-		s.items = append(s.items, item)
+		s.appendItem(item)
 		s.place(node.children[0], box)
 	case tabsNode:
-		s.items = append(s.items, item)
+		s.appendItem(item)
 		header := tabsHeader(item)
 		s.place(node.children[0], image.Rect(box.Min.X, header.Max.Y, box.Max.X, box.Max.Y))
 	case dialogNode:
@@ -362,7 +366,7 @@ func (s *scene) place(node Node, box image.Rectangle) {
 			}
 			item.state.edit.sync(node.value.(Field).Value, node.kind == areaNode)
 		}
-		s.items = append(s.items, item)
+		s.appendItem(item)
 	}
 }
 
@@ -391,7 +395,7 @@ func (s *scene) placeScroll(item placedNode) {
 		state.extent = max(state.page, scrollHeightAt(item.node.children[0], view.Dx()))
 	}
 	state.offset = max(0, min(state.offset, state.extent-state.page))
-	s.items = append(s.items, item)
+	s.appendItem(item)
 	content := image.Rect(view.Min.X, view.Min.Y-state.offset, view.Max.X, view.Min.Y-state.offset+state.extent)
 	s.inScroll, s.scrollClip = item.node.key, view
 	s.place(item.node.children[0], content)
@@ -613,12 +617,32 @@ func (p placedNode) editable() bool {
 	return ok && p.isText() && f.editable()
 }
 
+func (s *scene) appendItem(item placedNode) {
+	idx := len(s.items)
+	s.items = append(s.items, item)
+	if key := item.node.key; key != "" {
+		if s.itemIndex == nil {
+			s.itemIndex = make(map[string]int, max(16, len(s.states)))
+		}
+		if _, exists := s.itemIndex[key]; !exists {
+			s.itemIndex[key] = idx
+		}
+	}
+}
+
 func (s *scene) find(key string) (placedNode, bool) {
-	if key != "" {
-		for _, item := range s.items {
-			if item.node.key == key {
-				return item, true
-			}
+	if key == "" {
+		return placedNode{}, false
+	}
+	if s.itemIndex != nil {
+		if idx, ok := s.itemIndex[key]; ok && idx < len(s.items) && s.items[idx].node.key == key {
+			return s.items[idx], true
+		}
+		return placedNode{}, false
+	}
+	for _, item := range s.items {
+		if item.node.key == key {
+			return item, true
 		}
 	}
 	return placedNode{}, false

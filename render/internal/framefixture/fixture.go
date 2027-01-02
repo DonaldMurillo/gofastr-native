@@ -481,3 +481,8 @@ func (f *Fixture) Watches() []string {
 func (f *Fixture) Command(payload string) (string, error) {
 	return f.runtime.CommandJSON(context.Background(), payload)
 }
+
+// Handle runs one command directly against the in-process runtime without JSON marshaling.
+func (f *Fixture) Handle(ctx context.Context, command nativeui.Command) nativeui.Reply {
+	return f.runtime.Handle(ctx, command)
+}
