@@ -3013,9 +3013,26 @@ enum MotionChecks {
         precondition(carried == 12, "expected 9 + 3 = 12 carried steps, got \(String(describing: carried))")
         sampleLock.unlock()
 
+        // Transient suspend where the in-flight poll finishes while suspended (clearing waiting=false):
+        // foreground() must still restore the cached watch immediately without waiting for the next poll.
+        relay.suspend(preservePermissionPrompt: true)
+        precondition(!provider.isActive("steps") && provider.stopCounts["steps"] == 2)
+        interestLock.lock()
+        interestResponses = [
+            MobileMotionWatch(generation: 3, accelerometer: 0, gyroscope: 0, compass: 0, barometer: 0, steps: 2),
+        ]
+        interestLock.unlock()
+        releaseBlockedInterest.signal()
+        waitQueue.sync {}
+        callbackQueue.sync {}
+        precondition(!provider.isActive("steps"))
+        relay.foreground()
+        precondition(provider.isActive("steps") && provider.startCounts["steps"] == 3)
+        precondition(enteredBlockedInterest.wait(timeout: .now() + 5) == .success)
+
         // Full background suspend (preservePermissionPrompt=false) clears cached watch and waits for fresh Go demand.
         relay.suspend(preservePermissionPrompt: false)
-        precondition(!provider.isActive("steps") && provider.stopCounts["steps"] == 2)
+        precondition(!provider.isActive("steps") && provider.stopCounts["steps"] == 3)
         relay.foreground()
         precondition(!provider.isActive("steps"), "backgrounded relay must not restart stale pre-background leases")
 
@@ -3028,7 +3045,7 @@ enum MotionChecks {
         interestLock.unlock()
         releaseBlockedInterest.signal()
         precondition(enteredBlockedInterest.wait(timeout: .now() + 5) == .success)
-        waitUntil { provider.startCounts["steps"] == 3 && provider.isActive("steps") }
+        waitUntil { provider.startCounts["steps"] == 4 && provider.isActive("steps") }
         provider.emit("steps", ["steps": Int64(2), "timestampNanos": Int64(900_000_000)])
         precondition(sampleSem.wait(timeout: .now() + 5) == .success)
         controlQueue.sync {}

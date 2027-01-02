@@ -300,7 +300,7 @@ final class MobileMotionEventRelay {
         preservePromptOnSuspend = false
         epoch &+= 1
         let current = epoch
-        let resumeWatch = waiting ? lastWatch : nil
+        let resumeWatch = lastWatch
         let shouldPoll = !waiting
         stateLock.unlock()
 
