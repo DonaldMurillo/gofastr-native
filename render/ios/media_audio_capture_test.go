@@ -2876,9 +2876,12 @@ func TestVideoPlayerWiring(t *testing.T) {
 			"private var videoPlayerView: MobileVideoPlayerView?",
 			"screen.suspendVideoForModal()",
 			"videoPlayerView?.shouldPreservePlayback(forPresenting:",
+			"videoPlayerView?.pause()",
 			"videoPlayerView?.resume()",
 			"videoPlayerView?.suspend()",
 			"videoPlayerView?.dispose()",
+			"makePaddedVideoContainer()",
+			"setForegroundPlayCheck",
 			"|| screen.video != nil",
 		},
 		"GofastrComponents.swift": {
@@ -3105,11 +3108,27 @@ enum VideoFoundationChecks {
         controller.handleExternalPlayStateChange(token: token1, playing: true, positionMillis: 4500)
         precondition(controller.state == .paused && backend.pauseCount == pauseBefore + 1 && !controller.hasActiveAudioSession)
 
-        // Resume, play, non-looping end transitions to ended and releases audio.
+        // Modal obstruction pauses and blocks behind-modal play, then allows user play after dismissal without re-calling resume.
         controller.resume()
+        var modalPresented = false
+        controller.canPlayInForeground = { !modalPresented }
+        controller.play()
+        precondition(controller.state == .playing && controller.hasActiveAudioSession)
+        modalPresented = true
+        controller.pause()
+        precondition(controller.state == .paused && !controller.hasActiveAudioSession && controller.visible)
+        let modalPauseBefore = backend.pauseCount
+        controller.handleExternalPlayStateChange(token: token1, playing: true, positionMillis: 4600)
+        precondition(controller.state == .paused && backend.pauseCount == modalPauseBefore + 1)
+        modalPresented = false
+        precondition(controller.state == .paused)
+        controller.handleExternalPlayStateChange(token: token1, playing: true, positionMillis: 4700)
+        precondition(controller.state == .playing && controller.hasActiveAudioSession)
+        controller.canPlayInForeground = nil
+
+        // Non-looping end transitions to ended and releases audio.
         let nonLooping = MobileVideoPlayer(localPath: "clips/intro.mp4", title: "Intro clip", muted: true, loop: false)
         controller.update(nonLooping)
-        controller.play()
         controller.handlePlaybackEnded(token: token1)
         precondition(controller.state == .ended && controller.positionMillis == 10_000 && !controller.hasActiveAudioSession)
 
@@ -3259,13 +3278,36 @@ enum VideoCatalystChecks {
         precondition(videoView.shouldPreservePlayback(forPresenting: avvc))
         precondition(!videoView.shouldPreservePlayback(forPresenting: UIViewController()))
 
-        // Lifecycle transitions: appear -> suspendReads -> resumeVisibleReads -> closeSession.
+        // Lifecycle transitions: appear -> modal pause & dismiss -> suspendReads -> resumeVisibleReads -> closeSession.
         controller.viewWillAppear(false)
         controller.viewDidAppear(false)
         precondition(videoView.playbackController.visible)
 
+        // Simulate prepared playing state, present a non-fullscreen modal, verify pause & post-dismiss playability.
+        let tok = videoView.playbackController.generation
+        videoView.playbackController.handlePrepared(token: tok, durationMillis: 5000)
+        videoView.playbackController.play()
+        precondition(videoView.playbackController.state == .playing)
+
+        let sheet = UIViewController()
+        sheet.modalPresentationStyle = .pageSheet
+        controller.present(sheet, animated: false)
+        precondition(videoView.playbackController.state == .paused && videoView.playbackController.visible)
+        videoView.playbackController.handleExternalPlayStateChange(token: tok, playing: true, positionMillis: 100)
+        precondition(videoView.playbackController.state == .paused, "must not resume while modal is presented")
+
+        sheet.dismiss(animated: false)
+        let deadline = Date().addingTimeInterval(2)
+        while controller.presentedViewController != nil && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(controller.presentedViewController == nil)
+        precondition(videoView.playbackController.state == .paused && videoView.playbackController.visible)
+        videoView.playbackController.handleExternalPlayStateChange(token: tok, playing: true, positionMillis: 200)
+        precondition(videoView.playbackController.state == .playing, "user play after modal dismissal must succeed")
+
         controller.suspendReads()
-        precondition(!videoView.playbackController.visible)
+        precondition(!videoView.playbackController.visible && videoView.playbackController.state == .paused)
 
         controller.resumeVisibleReads()
         precondition(videoView.playbackController.visible)
@@ -3280,6 +3322,24 @@ enum VideoCatalystChecks {
         precondition(controller.videoPlayer == nil)
         precondition(videoView.playbackController.disposed)
         precondition(avvc.parent == nil && avvc.player == nil)
+
+        // Mixed-content layouts: grid, sortable table, and view tree must all mount and attach AVPlayerViewController.
+        let mixedScreens: [(String, String)] = [
+            ("grid", #"{"route":"/grid","title":"Grid","list":{"grid":{"columns":2},"rows":[{"id":"r1","title":"One","destination":"/one"}]},"video":{"localPath":"clips/demo.mp4","title":"Grid clip"}}"#),
+            ("table", #"{"route":"/table","title":"Table","table":{"columns":[{"id":"name","label":"Name"}],"rows":[{"id":"r1","cells":{"name":"Alpha"}}]},"video":{"localPath":"clips/demo.mp4","title":"Table clip"}}"#),
+            ("view", #"{"route":"/view","title":"View","view":{"kind":"text","text":"Hello"},"video":{"localPath":"clips/demo.mp4","title":"View clip"}}"#),
+        ]
+        for (name, json) in mixedScreens {
+            let mixed = try JSONDecoder().decode(MobileScreen.self, from: Data(json.utf8))
+            let vc = NativeScreenController(mixed, host: host)
+            vc.loadViewIfNeeded()
+            guard let mounted = vc.videoPlayer else {
+                preconditionFailure("expected MobileVideoPlayerView on mixed \(name) layout")
+            }
+            precondition(!mounted.isHidden && mounted.playerViewController.parent === vc, "missing child VC on mixed \(name) layout")
+            vc.closeSession()
+            precondition(vc.videoPlayer == nil && mounted.playbackController.disposed && mounted.playerViewController.parent == nil)
+        }
 
         // Protected screen retirement also clears and disposes video.
         let protectedJSON = #"{"route":"/secret","title":"Secret","protection":{"lockRoute":"/lock"},"video":{"streamUrl":"https://media.example.com/private.mp4","title":"Private clip"}}"#

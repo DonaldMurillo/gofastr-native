@@ -47,7 +47,7 @@ enum MobileVideoPlaybackState: String, Codable, Equatable {
     case error
 }
 
-enum MobileVideoErrorCode: String, Codable, Equatable {
+enum MobileVideoErrorCode: String, Codable, Equatable, Error {
     case unsupported
     case network
     case decode
@@ -181,10 +181,12 @@ enum MobileVideoValidation {
 
     static func validateStreamURL(_ value: String) -> URL? {
         guard !value.isEmpty, validPlainText(value, maxBytes: maxStreamURLBytes) else { return nil }
-        guard value.hasPrefix("https://"), !value.contains("\\") else { return nil }
+        guard let schemeRange = value.range(of: "://"),
+              value[..<schemeRange.lowerBound] == "https",
+              !value.contains("\\") else { return nil }
         guard !value.unicodeScalars.contains(where: { $0.properties.isWhitespace }) else { return nil }
 
-        let remainder = value.dropFirst("https://".count)
+        let remainder = value[schemeRange.upperBound...]
         let authorityEnd = remainder.firstIndex { $0 == "/" || $0 == "?" || $0 == "#" } ?? remainder.endIndex
         let authority = String(remainder[..<authorityEnd])
         guard !authority.isEmpty, !authority.contains("@"), !authority.hasSuffix(":") else { return nil }
@@ -403,6 +405,11 @@ final class MobileVideoPlaybackController {
 
     var onStateChange: ((MobileVideoPlaybackEvent, String) -> Void)?
     var onMetadataChange: ((String, String) -> Void)?
+    var canPlayInForeground: (() -> Bool)?
+
+    private var isForegroundPlayable: Bool {
+        visible && (canPlayInForeground?() ?? true)
+    }
 
     init(
         appDataDirectory: URL,
@@ -489,7 +496,7 @@ final class MobileVideoPlaybackController {
     func resume() {
         guard !disposed else { return }
         visible = true
-        if prepared && autoPlay && !autoPlayStarted && state == .ready {
+        if prepared && autoPlay && !autoPlayStarted && isForegroundPlayable && state == .ready {
             autoPlayStarted = true
             play()
         }
@@ -518,7 +525,7 @@ final class MobileVideoPlaybackController {
     }
 
     func play() {
-        guard !disposed, visible, state != .error, state != .idle, state != .playing else { return }
+        guard !disposed, isForegroundPlayable, state != .error, state != .idle, state != .playing else { return }
         guard prepared else {
             playRequested = true
             return
@@ -601,14 +608,14 @@ final class MobileVideoPlaybackController {
         errorCode = nil
         emitState()
 
-        if playRequested || (autoPlay && visible && !autoPlayStarted) {
-            if autoPlay { autoPlayStarted = true }
+        if playRequested || (autoPlay && isForegroundPlayable && !autoPlayStarted) {
+            if autoPlay && isForegroundPlayable { autoPlayStarted = true }
             play()
         }
     }
 
     func handlePlaybackEnded(token: Int) {
-        guard !disposed, token == generation, visible, state == .playing else { return }
+        guard !disposed, token == generation, isForegroundPlayable, state == .playing else { return }
         state = .ended
         if loop {
             play()
@@ -631,7 +638,7 @@ final class MobileVideoPlaybackController {
         guard !disposed, token == generation, prepared, state != .error, state != .idle else { return }
         positionMillis = MobileVideoValidation.clampPosition(rawPosition, durationMillis: durationMillis)
         if playing {
-            if !visible {
+            if !isForegroundPlayable {
                 backend.pause()
                 deactivateAudioSessionIfNeeded()
                 return
@@ -1055,9 +1062,17 @@ final class MobileVideoPlayerView: UIStackView, AVPlayerViewControllerDelegate {
         isPresentingFullScreen || viewController === playerViewController || viewController is AVPlayerViewController
     }
 
+    func setForegroundPlayCheck(_ check: @escaping () -> Bool) {
+        playbackController.canPlayInForeground = check
+    }
+
     func update(_ model: MobileVideoPlayer?) {
         isHidden = model == nil
         playbackController.update(model)
+    }
+
+    func pause() {
+        playbackController.pause()
     }
 
     func resume() {
