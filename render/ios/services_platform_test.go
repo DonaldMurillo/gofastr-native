@@ -2875,10 +2875,15 @@ enum BackgroundJobsChecks {
     }
 
     final class FailingFileManager: FileManager, @unchecked Sendable {
-        var failing = false
+        var savesLeft = Int.max
+        var failing: Bool {
+            get { savesLeft == 0 }
+            set { savesLeft = newValue ? 0 : Int.max }
+        }
 
         override func createDirectory(at url: URL, withIntermediateDirectories createIntermediates: Bool, attributes: [FileAttributeKey: Any]? = nil) throws {
             if failing { throw CocoaError(.fileWriteOutOfSpace) }
+            savesLeft -= 1
             try super.createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
         }
     }
@@ -3186,8 +3191,7 @@ enum BackgroundJobsChecks {
 
         let files = FailingFileManager()
         func lateLaunch(afterRelaunch: Bool, beforeReady: (MobileBackgroundJobCoordinator) -> Void = { _ in }, _ setUp: (MobileBackgroundJobCoordinator) -> Void) -> (ran: Bool, phase: String?, cancelPending: Bool) {
-            let store = MobileBackgroundJobStore(directory: storeDir, fileManager: files)
-            let make = { MobileBackgroundJobCoordinator(configuration: { cfg }, scheduler: scheduler, store: store, now: { clock }, completionQueue: completionQueue) }
+            let make = { MobileBackgroundJobCoordinator(configuration: { cfg }, scheduler: scheduler, store: MobileBackgroundJobStore(directory: storeDir, fileManager: files), now: { clock }, completionQueue: completionQueue) }
             var target = make()
             setUp(target)
             scheduler.pendingIdentifiers.removeAll()
@@ -3205,7 +3209,7 @@ enum BackgroundJobsChecks {
             beforeReady(target)
             start?()
             precondition(done.wait(timeout: .now() + 5) == .success && completions == 1 && success == ran)
-            let record = store.load(name: "sync")
+            let record = MobileBackgroundJobStore(directory: storeDir).load(name: "sync")
             return (ran, record?.phase, record?.cancelPending ?? false)
         }
         let scheduleJob: (MobileBackgroundJobCoordinator) -> Void = { _ = performSync($0, oneShotReq.backgroundJob!) }
@@ -3311,11 +3315,13 @@ enum BackgroundJobsChecks {
         for phase in ["scheduled", "running"] {
             scheduleJob(postRunCoordinator)
             saveCancelIntent(phase: phase)
-            let restarted = failingCoordinator()
+            let full = failingCoordinator()
             files.failing = true
-            precondition(performSync(restarted, statusReq.backgroundJob!).status == "failed")
-            files.failing = false
+            precondition(performSync(full, statusReq.backgroundJob!).status == "failed")
             precondition(plainStore.load(name: "sync")?.cancelPending == true, "a cancel that was not saved must stay pending")
+            precondition(performSync(full, statusReq.backgroundJob!).backgroundJob?.phase == "cancelled", "the cancel did happen")
+            files.failing = false
+            let restarted = failingCoordinator()
             scheduler.pendingIdentifiers = [jobID]
             scheduler.cancelledIdentifiers.removeAll()
             let finished = performSync(restarted, statusReq.backgroundJob!).backgroundJob!
@@ -3325,16 +3331,19 @@ enum BackgroundJobsChecks {
         }
 
         // A cancel whose last save failed, then a schedule whose save failed.
-        let staleIntent: (MobileBackgroundJobCoordinator) -> Void = { scheduleJob($0); saveCancelIntent() }
+        let staleIntent: (MobileBackgroundJobCoordinator) -> Void = {
+            scheduleJob($0)
+            files.savesLeft = 1
+            precondition(performSync($0, cancelReq.backgroundJob!).status == "failed" && performSync($0, oneShotReq.backgroundJob!).status == "failed")
+            files.failing = false
+            precondition(plainStore.load(name: "sync")?.cancelPending == true)
+            scheduler.cancelledIdentifiers.removeAll()
+        }
         let newer = failingCoordinator()
         staleIntent(newer)
         let kept = performSync(newer, statusReq.backgroundJob!).backgroundJob!
         precondition(kept.phase == "scheduled" && kept.scheduled && scheduler.cancelledIdentifiers.isEmpty && plainStore.load(name: "sync")?.cancelPending == false)
         precondition(lateLaunch(afterRelaunch: false, staleIntent) == (true, "succeeded", false), "a newer schedule must run")
-        scheduleJob(newer)
-        saveCancelIntent(phase: "running")
-        scheduler.pendingIdentifiers.removeAll()
-        precondition(performSync(newer, statusReq.backgroundJob!).backgroundJob?.phase == "idle", "a newer schedule is not an interrupted run")
         precondition(expiredLaunch(.ready, staleIntent).phase == "failed", "an old cancel intent must not hide the expiry of a newer schedule")
         for setUp in [staleIntent, unsavedSchedule] {
             precondition(lateLaunch(afterRelaunch: false, beforeReady: { precondition(performSync($0, statusReq.backgroundJob!).backgroundJob?.phase == "running") }, setUp) == (true, "succeeded", false))
@@ -3357,6 +3366,69 @@ enum BackgroundJobsChecks {
         }
         precondition(busyDone.wait(timeout: .now() + 5) == .success)
         precondition(busyResult?.backgroundJob?.phase == "cancelled" && busyResult?.backgroundJob?.scheduled == false && scheduler.cancelledIdentifiers == [jobID], "a status out of retries must finish a saved cancel")
+
+        enum Ending: CaseIterable { case success, failure, expiry, prepareFailure, notStarted, expiryInPrepare }
+        for ending in Ending.allCases {
+            let target = failingCoordinator()
+            scheduleJob(target)
+            scheduler.pendingIdentifiers.removeAll()
+            let done = DispatchSemaphore(value: 0)
+            var expiration: (() -> Void)?
+            var success = false, ran = false
+            target.handleLaunch(
+                name: "sync",
+                ready: { $0() },
+                prepare: { _, _ in
+                    if ending == .notStarted || ending == .prepareFailure || ending == .expiryInPrepare { files.failing = true }
+                    if ending == .prepareFailure { throw CancellationError() }
+                    if ending == .expiryInPrepare { expiration?() }
+                    return GofastrBackgroundJobWork(
+                        execute: {
+                            ran = true
+                            files.failing = true
+                            if ending == .expiry { expiration?() }
+                            if ending == .failure { throw CancellationError() }
+                        },
+                        cancel: {},
+                        lastErrorCode: { "network_unavailable" }
+                    )
+                },
+                installExpirationHandler: { expiration = $0 },
+                completeTask: { success = $0; done.signal() }
+            )
+            precondition(done.wait(timeout: .now() + 5) == .success)
+            precondition(success == (ending == .success) && ran == [.success, .failure, .expiry].contains(ending))
+            let code: String?
+            switch ending {
+            case .success: code = nil
+            case .failure: code = "network_unavailable"
+            case .expiry, .expiryInPrepare: code = "interrupted"
+            case .prepareFailure, .notStarted: code = "failed"
+            }
+            let phase = ending == .success ? "succeeded" : "failed"
+            for storageWorks in [false, true] {
+                files.failing = !storageWorks
+                let state = performSync(target, statusReq.backgroundJob!).backgroundJob
+                precondition(state?.phase == phase && state?.lastErrorCode == code && state?.scheduled == false, "\(ending), storage works: \(storageWorks): \(String(describing: state))")
+            }
+            let saved = plainStore.load(name: "sync")
+            precondition(saved?.phase == phase && saved?.lastErrorCode == code ?? "", "\(ending) was not saved after storage recovered")
+        }
+
+        scheduleJob(postRunCoordinator)
+        saveCancelIntent()
+        let refusing = failingCoordinator()
+        scheduler.pendingIdentifiers.removeAll()
+        files.failing = true
+        refusing.handleLaunch(name: "sync", ready: { $0() }, prepare: { _, _ in preconditionFailure("a cancelled job must not be prepared") }, installExpirationHandler: { _ in }, completeTask: { precondition(!$0) })
+        precondition(performSync(refusing, statusReq.backgroundJob!).backgroundJob?.phase == "cancelled")
+        files.failing = false
+
+        scheduleJob(newer)
+        files.failing = true
+        precondition(performSync(newer, cancelReq.backgroundJob!).status == "failed")
+        precondition(performSync(newer, statusReq.backgroundJob!).backgroundJob?.phase == "scheduled", "a cancel that was refused must not be remembered")
+        files.failing = false
 
         for _ in 0..<200 {
             scheduleJob(postRunCoordinator)

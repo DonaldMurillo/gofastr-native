@@ -321,6 +321,9 @@ struct MobileBackgroundJobRecord: Codable, Equatable {
 final class MobileBackgroundJobStore {
     let directory: URL
     private let fileManager: FileManager
+    /// Records of events that happened but could not be written yet. They
+    /// replace the file until a later save succeeds or the process ends.
+    private var unsaved: [String: MobileBackgroundJobRecord] = [:]
 
     init(directory: URL, fileManager: FileManager = .default) {
         self.directory = directory
@@ -343,6 +346,23 @@ final class MobileBackgroundJobStore {
     }
 
     func load(name: String) -> MobileBackgroundJobRecord? {
+        unsaved[name] ?? read(name: name)
+    }
+
+    /// Saves an event that already happened, and keeps it in memory if the
+    /// write fails. Use save for a change that must not happen without a write.
+    @discardableResult
+    func record(_ record: MobileBackgroundJobRecord) -> Bool {
+        if save(record) { return true }
+        unsaved[record.name] = record
+        return false
+    }
+
+    func retryUnsaved(name: String) {
+        if let record = unsaved[name] { _ = save(record) }
+    }
+
+    private func read(name: String) -> MobileBackgroundJobRecord? {
         guard let url = fileURL(for: name), fileManager.fileExists(atPath: url.path) else { return nil }
         guard let attrs = try? fileManager.attributesOfItem(atPath: url.path),
               let size = attrs[.size] as? NSNumber,
@@ -381,6 +401,7 @@ final class MobileBackgroundJobStore {
             #else
             try data.write(to: url, options: [.atomic])
             #endif
+            unsaved[record.name] = nil
             return true
         } catch {
             return false
@@ -412,9 +433,6 @@ final class MobileBackgroundJobCoordinator {
     private let completionQueue: DispatchQueue
     private var activeRuns: [String: ActiveRun] = [:]
     private var mutationRevisions: [String: UInt64] = [:]
-    /// Names whose latest schedule iOS accepted after any cancel, even if the
-    /// record could not be saved and still reads as cancelled.
-    private var submittedNames: Set<String> = []
 
     init(
         configuration: @escaping () -> MobileBackgroundJobConfiguration,
@@ -488,7 +506,6 @@ final class MobileBackgroundJobCoordinator {
                     deliver(Self.mapSubmitError(submitError))
                     return
                 }
-                self.submittedNames.insert(request.name)
                 self.bumpRevisionLocked(name: request.name)
                 let retiredWork = self.retireLocked(name: request.name)
                 if let retiredWork {
@@ -496,7 +513,7 @@ final class MobileBackgroundJobCoordinator {
                 }
                 var record = self.store.loadOrNew(name: request.name)
                 record.markScheduled(generation: UUID().uuidString.lowercased())
-                guard self.store.save(record) else {
+                guard self.store.record(record) else {
                     deliver(MobileServiceResult(status: "failed", message: "iOS scheduled the job. The new job status could not be saved."))
                     return
                 }
@@ -536,16 +553,13 @@ final class MobileBackgroundJobCoordinator {
             if let retiredPrevious {
                 self.workQueue.async { retiredPrevious.cancel() }
             }
+            self.store.retryUnsaved(name: name)
             var existing = self.store.loadOrNew(name: name)
-            if self.applyUnsavedScheduleLocked(&existing) {
-                _ = self.store.save(existing)
-            }
-            let wasSubmitted = self.submittedNames.remove(name) != nil
-            if !wasSubmitted && (existing.cancelPending || existing.phase == MobileBackgroundJobValidation.phaseCancelled) {
+            if existing.cancelPending || existing.phase == MobileBackgroundJobValidation.phaseCancelled {
                 // iOS had already delivered this launch when the cancel arrived,
                 // or the process ended before the cancel finished.
                 existing.markCancelled()
-                _ = self.store.save(existing)
+                self.store.record(existing)
                 return nil
             }
             let generation = existing.generation.isEmpty ? UUID().uuidString.lowercased() : existing.generation
@@ -568,8 +582,8 @@ final class MobileBackgroundJobCoordinator {
                 self.bumpRevisionLocked(name: name)
                 activeRun.expired = true
                 var record = self.store.loadOrNew(name: name)
-                // The generation is empty when the schedule was never saved or
-                // a status call reset it between delivery and admission.
+                // The generation is empty when there was no record, or when a
+                // status call reset it between delivery and admission.
                 if record.generation == activeRun.generation || record.generation.isEmpty {
                     if record.phase == MobileBackgroundJobValidation.phaseRunning {
                         record.lastRunAtMillis = max(record.lastRunAtMillis, self.nowMillis())
@@ -580,7 +594,7 @@ final class MobileBackgroundJobCoordinator {
                     }
                     record.phase = MobileBackgroundJobValidation.phaseFailed
                     record.lastErrorCode = MobileBackgroundJobValidation.errorInterrupted
-                    _ = self.store.save(record)
+                    self.store.record(record)
                 }
                 self.activeRuns.removeValue(forKey: name)
                 return (activeRun.work, false)
@@ -621,7 +635,7 @@ final class MobileBackgroundJobCoordinator {
                         record.clearProgress()
                         record.cancelPending = false
                         record.generation = activeRun.generation
-                        _ = self.store.save(record)
+                        self.store.record(record)
                         self.activeRuns.removeValue(forKey: name)
                     }
                     completion.finish(false)
@@ -632,6 +646,7 @@ final class MobileBackgroundJobCoordinator {
                     guard self.activeRuns[name] === activeRun, !activeRun.retired, !activeRun.expired else { return false }
                     self.bumpRevisionLocked(name: name)
                     var record = self.store.loadOrNew(name: name)
+                    var notStarted = record
                     record.phase = MobileBackgroundJobValidation.phaseRunning
                     record.attemptCount = record.attemptCount < Int.max ? record.attemptCount + 1 : Int.max
                     record.lastRunAtMillis = max(record.lastRunAtMillis, self.nowMillis())
@@ -640,6 +655,13 @@ final class MobileBackgroundJobCoordinator {
                     record.cancelPending = false
                     record.generation = activeRun.generation
                     guard self.store.save(record) else {
+                        // The run must not start unrecorded, and iOS has used
+                        // up the request.
+                        notStarted.phase = MobileBackgroundJobValidation.phaseFailed
+                        notStarted.lastErrorCode = MobileBackgroundJobValidation.errorFailed
+                        notStarted.clearProgress()
+                        notStarted.generation = activeRun.generation
+                        self.store.record(notStarted)
                         self.activeRuns.removeValue(forKey: name)
                         return false
                     }
@@ -677,7 +699,7 @@ final class MobileBackgroundJobCoordinator {
                             record.phase = MobileBackgroundJobValidation.phaseSucceeded
                             record.lastErrorCode = ""
                             record.lastRunAtMillis = max(record.lastRunAtMillis, self.nowMillis())
-                            _ = self.store.save(record)
+                            self.store.record(record)
                         }
                         self.activeRuns.removeValue(forKey: name)
                         activeRun.succeeded = true
@@ -694,7 +716,7 @@ final class MobileBackgroundJobCoordinator {
                             record.phase = MobileBackgroundJobValidation.phaseFailed
                             record.lastErrorCode = MobileBackgroundJobValidation.safeErrorCode(prepared.lastErrorCode())
                             record.lastRunAtMillis = max(record.lastRunAtMillis, self.nowMillis())
-                            _ = self.store.save(record)
+                            self.store.record(record)
                         }
                         self.activeRuns.removeValue(forKey: name)
                     }
@@ -711,34 +733,22 @@ final class MobileBackgroundJobCoordinator {
     /// Expects the cancel intent to be saved already, so a process that ends
     /// here leaves the rest of the cancel to the next status or launch.
     private func finishCancelLocked(_ record: inout MobileBackgroundJobRecord, identifier: String) -> Bool {
-        submittedNames.remove(record.name)
         scheduler.cancel(identifier: identifier)
         if let retiredWork = retireLocked(name: record.name) {
             workQueue.async { retiredWork.cancel() }
         }
         record.markCancelled()
-        return store.save(record)
+        return store.record(record)
     }
 
-    /// Finishes a cancel that an earlier process or a failed save left behind.
-    /// Returns nil when there is none, or when a newer schedule replaced it.
+    /// Finishes a cancel that an earlier process left behind.
     private func resumeCancelLocked(name: String, identifier: String) -> MobileServiceResult? {
-        guard var record = store.load(name: name), record.cancelPending,
-              !submittedNames.contains(name), !isActiveInProcessLocked(name: name) else { return nil }
+        guard var record = store.load(name: name), record.cancelPending else { return nil }
         bumpRevisionLocked(name: name)
         guard finishCancelLocked(&record, identifier: identifier) else {
             return MobileServiceResult(status: "failed", message: "The background job status could not be saved.")
         }
         return Self.completed(record.state(scheduled: false))
-    }
-
-    /// Repairs a record that still shows a cancel although iOS accepted a newer
-    /// schedule, because saving that schedule failed.
-    private func applyUnsavedScheduleLocked(_ record: inout MobileBackgroundJobRecord) -> Bool {
-        guard submittedNames.contains(record.name),
-              record.cancelPending || record.phase == MobileBackgroundJobValidation.phaseCancelled else { return false }
-        record.markScheduled(generation: UUID().uuidString.lowercased())
-        return true
     }
 
     private func resolveStatusLocked(
@@ -747,6 +757,7 @@ final class MobileBackgroundJobCoordinator {
         remainingRetries: Int,
         deliver: @escaping (MobileServiceResult) -> Void
     ) {
+        store.retryUnsaved(name: name)
         if let cancelled = resumeCancelLocked(name: name, identifier: identifier) {
             deliver(cancelled)
             return
@@ -763,8 +774,7 @@ final class MobileBackgroundJobCoordinator {
                         deliver(cancelled)
                         return
                     }
-                    var latest = self.store.loadOrNew(name: name)
-                    _ = self.applyUnsavedScheduleLocked(&latest)
+                    let latest = self.store.loadOrNew(name: name)
                     let scheduled = latest.phase == MobileBackgroundJobValidation.phaseScheduled
                     deliver(Self.completed(latest.state(scheduled: scheduled)))
                     return
@@ -792,7 +802,7 @@ final class MobileBackgroundJobCoordinator {
 
     private func reconcileLocked(name: String, isPending: Bool) -> MobileBackgroundJobRecord? {
         var stored = store.loadOrNew(name: name)
-        var changed = applyUnsavedScheduleLocked(&stored)
+        var changed = false
         let activeInProcess = isActiveInProcessLocked(name: name)
         let interrupted = stored.phase == MobileBackgroundJobValidation.phaseRunning && !activeInProcess
 

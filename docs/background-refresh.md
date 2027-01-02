@@ -342,7 +342,10 @@ than approximating them:
   cancellation intent) are saved atomically under
   `Application Support/gofastr-jobs/<name>.json` (excluded from iCloud backup)
   so `status` and `cancel` reconcile accurately across app launches and
-  interrupted runs. Because `BGTaskScheduler` schedules are not guaranteed to
+  interrupted runs. If a write fails, the app keeps the latest outcome in
+  memory and writes it at the next status, launch or change. An outcome still
+  unwritten when the process ends is lost, so a finished run can then report
+  `failed` with `interrupted`. Because `BGTaskScheduler` schedules are not guaranteed to
   survive device reboots, iOS always reports `Persisted: false`.
 
 Physical-device iOS `BGTaskScheduler` execution, expiration handling under real
