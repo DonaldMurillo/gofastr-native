@@ -16,6 +16,122 @@
   contract/UIKit runtime checks cover the implementation; physical-device
   hardware video decode and audio-interruption verification is NOT RUN
   (`real-device-required`).
+- UIKit supports [media controls](../../render/ios/docs/services.md#media-controls)
+  through `media-controls/v1` (`publish`, `clear`, `observe-controls`) using
+  public `MediaPlayer` APIs (`MPNowPlayingInfoCenter.default()` and
+  `MPRemoteCommandCenter.shared()`), with `AllowedActions` command filtering,
+  headset `togglePlayPauseCommand` mapping, bounded/clamped seek translation,
+  strictly monotonic positive nanosecond timestamps, live
+  `MediaControlsPublication.Update` and `AppEvents.SubscribeMediaControls()`
+  relay on dedicated wait/control queues, `UIBackgroundModes` `audio` gating
+  for `BackgroundAudio: true` requests, foreground-session cleanup on
+  backgrounding, and unconditional target/metadata teardown on `clear`,
+  `StateStopped`, scene disconnect, termination, or renderer stop. The iOS
+  WebView bridge remains isolated. Go tests, CLI inspection profile checks,
+  and macOS Swift contract/compile checks cover the implementation;
+  physical-device Lock Screen, Control Center, and Bluetooth/headset media-key
+  verification is NOT RUN (`real-device-required`).
+- UIKit supports [foreground motion sensors](../motion.md) through `motion/v1`
+  (`accelerometer`, `gyroscope`, `compass`, and opt-in `barometer` and `steps`
+  via `--ios-motion-usage` / `NSMotionUsageDescription`) using public
+  `CoreMotion` APIs (`CMMotionManager`, `CMAltimeter`, `CMPedometer`) in
+  [services](../../render/ios/docs/services.md#foreground-motion-sensors).
+  Discovery checks hardware availability and `NSMotionUsageDescription` without
+  prompting, omits `barometer` and `steps` when purpose text is absent, reports
+  no operations on iOS Simulator and Mac Catalyst, keeps `motion/v1` isolated
+  from the iOS WebView bridge, and selectively downgrades unsupported operations
+  during `hello`. `MobileMotionEventRelay` runs one `motion-interest` long-poll
+  with 1-slot latest-wins sample coalescing, a 50 ms sampling floor, carried
+  monotonic step counts across transient pauses, and teardown on scene
+  deactivation/background/disconnect, app background, privacy lock, termination,
+  `stop()`, or `deinit`. Go tests, CLI `--ios-motion-usage` and `inspect`
+  profile checks, iOS Simulator `-O` library compilation, and executable macOS
+  Swift contract checks (`TestMotionSwiftContracts`) cover the implementation;
+  physical iOS CoreMotion hardware sampling, Motion & Fitness TCC prompt flows,
+  and VoiceOver checks are NOT RUN (`real-device-required` /
+  `Pending real-device check`).
+- UIKit supports [repeating local reminders](../../render/ios/docs/services.md#reminders-actions-inline-replies-and-badge-counts)
+  through `repeating-notifications/v1` using repeating
+  `UNCalendarNotificationTrigger`s (`every-24-hours` matching `[.hour, .minute, .second]`
+  and `every-7-days` matching `[.weekday, .hour, .minute, .second]`, honoring
+  Apple's 60-second repeating floor). Unlike Android's fixed-interval alarms,
+  iOS repeats at local wall-clock time across DST transitions and reports
+  `unsupported` when a requested first `date`/`time` skips an earlier matching
+  occurrence. Replacement/rescheduling (daily/weekly/one-shot) and cancellation
+  preserve sibling categories and rollback safely on failure, and the durable
+  claim store retains the active token across repeating occurrences while
+  deduplicating each delivery. Legacy `hello` downgrade strips
+  `repeating-notifications/v1` for older Go runtimes, and the iOS WebView bridge
+  remains isolated. Go runtime admission tests, CLI inspection profile checks,
+  and macOS Swift contract/compile checks cover the implementation;
+  physical-device repeating delivery across Low Power Mode and reboot is NOT RUN
+  (`real-device-required`).
+- Desktop GPU (`render/desktop`) expands macOS and Linux shared file and desktop
+  APIs: macOS GPU adds pure-Go AppKit file dialogs (`NSOpenPanel`/`NSSavePanel`)
+  for bounded Open/Save, `stream`, `multi-import`, and root-pinned
+  `folder-import`, native `NSSharingServicePicker` sharing (`sharing/v1` `text`
+  and `files` with private per-request staging, timeout, and cleanup), and
+  native `NSApplication.mainMenu` synchronization for `Screen.AppMenu`. Both
+  macOS and Linux GPU support single-file drag-and-drop (`files/v1` `drop`) via
+  Ebitengine's desktop drop surface with pane and top-dialog hit-testing, and
+  Linux GPU renders `Screen.AppMenu` as an accessible in-window top menu bar.
+  Inspection profiles `macos-gpu` and `linux-gpu-portal` reflect the new
+  capabilities. `secondary-windows/v1` remains Windows GPU only. Verified by
+  Go unit and race tests, `internal/repocheck`, `make quality`, inspect profile
+  parity checks, and cross-compilation for Linux, macOS (`arm64`/`amd64`), and
+  Windows; live macOS and Linux desktop GUI runs remain NOT RUN.
+- Linux GTK 4 (`render/linux`, `render/nativeframe`, `nativeui`,
+  `cmd/gofastr-native`) expands desktop file actions and system integrations:
+  - **Multi-file and folder import (`files/v1` `multi-import`, `folder-import`)**:
+    adds portal-capable `GtkFileDialog.open_multiple` / `select_folder` (with
+    `GtkFileChooserNative` fallback) backed by `hostfiles.TransferMultiImport`
+    and `winhost.TransferPortalFolderImport` (`openat`/`O_NOFOLLOW` traversal,
+    refusing symlinks, directory cycles, non-regular entries, and over-depth
+    trees), with modal cancellable progress dialogs and owner-loss cleanup.
+  - **Rich PNG clipboard (`clipboard/v1` `write-image`, `read-image`)**:
+    adds bounded PNG writes (`gdk_content_provider_new_for_bytes`, up to 1 MiB
+    and 2048 px per side) and asynchronous Wayland bounded PNG reads
+    (`ReadClipboardImageAsync`, returning `unsupported` when no `image/png` is
+    present and cancelling on timeout or owner loss).
+  - **Single-file desktop sharing (`sharing/v1` `files`)**:
+    advertises `files` only when GTK 4.12+ `GtkFileLauncher` symbols resolve,
+    staging one validated bounded document inside a UID/mode-verified,
+    `os.OpenRoot`-pinned `0700`/`0600` subdirectory of the app's private data
+    directory and launching `GtkFileLauncher` with `always-ask = true` (routing
+    through XDG Desktop Portal `OpenURI.OpenFile` where available) under a 30 s
+    deadline. Multi-file batches and requests with a non-empty `Text` payload
+    return `unsupported` without staging; `Title` is not separately forwarded,
+    and `text` / `stream-files` remain unadvertised.
+  - **Notification-area tray icon (`NotificationAreaIcon` /
+    `--notification-area-icon`)**:
+    exports a StatusNotifierItem (`/StatusNotifierItem`) and Canonical DBusMenu
+    (`/MenuBar`) over a private session D-Bus connection for the primary window
+    when `org.kde.StatusNotifierWatcher` is present (re-registering on watcher
+    restarts, and remaining idle without failing when absent). Exposes
+    **Open**, the active primary pane's `Screen.NotificationAreaMenu` entries
+    (with monotonic item IDs and modal/busy/pane re-validation), and **Close**
+    (routing through unsaved-draft guards).
+  - Verified with `GOWORK=off` Go unit tests, `-race` tests, CLI inspect
+    profile parity checks, cross-compilation for macOS and Windows
+    (`CGO_ENABLED=0`), `internal/repocheck`, and an in-process `dbus-daemon`
+    StatusNotifierItem/DBusMenu integration test. Live Wayland/X11 desktop
+    environment runs, XDG Desktop Portal chooser dialogs, desktop panel tray
+    rendering, and Orca screen-reader checks are **NOT RUN**.
+- Native Android [Google Play Billing](../iap.md#android-google-play-billing)
+  (`iap/v1`) adds consumable one-time products (`consumables` in
+  `--play-billing-config`), unfinished-purchase reconciliation via `updates`
+  (unconsumed consumables plus unacknowledged non-consumables and subscriptions),
+  idempotent consumption via `BillingClient.consumeAsync` on `finish` (handling
+  `ITEM_NOT_OWNED` and session retries without exposing purchase tokens),
+  `BillingClient` auto-reconnection (`enableAutoServiceReconnection()`) plus
+  bounded reconnect on `SERVICE_DISCONNECTED` for non-launched steps, immediate
+  teardown of unlaunched purchase connections on host stop or screen departure,
+  and `"play-billing"` in release reports. `Sync` remains unsupported on
+  Android. Verified with Go contract tests (`device/iap`, `nativeui`,
+  `cmd/gofastr-native`), fake-client and Play Billing stub-SDK Java tests, and
+  Android SDK compilation checks; Google Play Console test-storefront runs,
+  Android emulator runtime acceptance, physical-device purchases, and TalkBack
+  checks are NOT RUN (`real-device-required`).
 - UIKit supports [display brightness](../../render/ios/docs/services.md#display-brightness)
   through `window-brightness/v1` (`set`, `reset`) using
   `UIWindowScene.screen.brightness` with full-screen scene gating (returning

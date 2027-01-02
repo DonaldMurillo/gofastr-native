@@ -1115,3 +1115,31 @@ func TestClipboardImageWriteRoutesOnlyToImageHandler(t *testing.T) {
 	}
 	mustErrIf(t, writes != 1 || results != 4, "writes %d, results %d", writes, results)
 }
+
+func TestClipboardImageReadAsync(t *testing.T) {
+	content := testClipboardPNG(t)
+	var deliver func(nativeui.ServiceResult)
+	services := DesktopServices{
+		ReadClipboardImageAsync: func(_ context.Context, answer func(nativeui.ServiceResult)) {
+			deliver = answer
+		},
+	}
+	var hello nativeui.Hello
+	services.advertise(&hello)
+	mustErrIf(t, !slices.Equal(hello.Operations[nativeui.CapabilityClipboard], []string{sharing.ClipboardReadImage}),
+		"clipboard ops = %v", hello.Operations[nativeui.CapabilityClipboard])
+	req := nativeui.ServiceRequest{ID: "read", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadImage}}
+	mustErrIf(t, !services.runsAsync(req), "expected ReadClipboardImageAsync to run async")
+
+	var got nativeui.ServiceResult
+	services.perform(req, func(res nativeui.ServiceResult) { got = res })
+	mustErrIf(t, deliver == nil, "async image read did not start")
+	deliver(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Image: content}})
+	mustErrIf(t, got.Status != nativeui.EffectCompleted || got.Clipboard == nil || !reflect.DeepEqual(got.Clipboard.Image, content),
+		"async image read result = %+v", got)
+
+	deliver = nil
+	services.perform(req, func(res nativeui.ServiceResult) { got = res })
+	deliver(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "not an image"}})
+	mustErrIf(t, got.Status != nativeui.EffectFailed || got.Clipboard != nil, "invalid async image result = %+v", got)
+}

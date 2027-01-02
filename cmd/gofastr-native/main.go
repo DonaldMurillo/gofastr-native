@@ -89,6 +89,7 @@ Flags (build, run):
   --microphone-usage  optional microphone purpose text; empty disables recording
                 and Android speech recognition
   --speech-usage      optional native iOS dictation purpose text; requires --microphone-usage
+  --ios-motion-usage  optional native iOS Motion & Fitness purpose text (NSMotionUsageDescription) for barometer and step-counter sensors
   --url-scheme  optional application-specific deep-link scheme (native renderer)
   --ios-app-intents ./cmd/shortcuts  run a Go command declaring Siri and Shortcuts
                 actions for the native iOS host (skipped in dry runs)
@@ -128,7 +129,7 @@ Flags (build, run):
   --push-config  Firebase google-services.json; enables Android FCM push
                 (native renderer; with --push-libraries)
   --push-libraries  directory filled by gofastr-native push-libraries
-  --play-billing-config     Play Billing public key and non-consumable catalog JSON
+  --play-billing-config     Play Billing public key and product catalog JSON
                             (Android native; with --play-billing-libraries)
   --play-billing-libraries  directory filled by gofastr-native play-billing-libraries
   --icon        app icon PNG: square 512-4096px (android-emu, android-device), >=512px (macos), or >=1024px opaque (ios-sim, ios-device, required for App Store)

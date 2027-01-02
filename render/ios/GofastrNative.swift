@@ -510,6 +510,9 @@ struct MobileReply: Decodable {
     let appEvents: Bool?
     let draftNumbers: Bool?
     var retainingOpen: Bool? = nil
+    var mediaControlEvents: Bool? = nil
+    var mediaControlsUpdates: Bool? = nil
+    var motionWatch: MobileMotionWatch? = nil
 
     var acceptsSecureSubmission: Bool {
         // A response confirms admission even when the commit outcome is unknown.
@@ -598,7 +601,15 @@ final class MobileHost {
     let orientation = MobileScreenOrientationController()
     let statusBar = MobileStatusBarController()
     let brightness = MobileWindowBrightnessController()
+    let mediaControls = MobileMediaControlsController(backend: MobileSystemMediaControlsBackend())
+    private var mediaControlsRelay: MobileMediaControlsEventRelay?
     var navigationChanged: (() -> Void)?
+
+    func stopMediaControls() {
+        mediaControlsRelay?.close()
+        mediaControlsRelay = nil
+        mediaControls.dispose()
+    }
 
     func releaseAllScreenOverrides(in window: UIWindow?) {
         keepAwake.releaseAll()
@@ -723,6 +734,11 @@ final class MobileHost {
     private var acceptsNotificationReplies = false
     private var extensionEventSink: UUID?
     private(set) var supportsAudioRouteSelection = false
+    let motionProvider: MobileMotionProvider
+    private var motionRelay: MobileMotionEventRelay?
+    private var lifecycleReady = false
+    private var motionVisible = false
+    private var visibilityEpoch: UInt64 = 0
     private let watchWorkers: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -740,16 +756,22 @@ final class MobileHost {
     init(_ backend: GofastrNativeBackend, foreground: MobileForegroundCoordinator = MobileForegroundCoordinator(),
          bookmarkStore: MobileBookmarkStore = MobileBookmarkStore(),
          appDataDirectory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-             .appendingPathComponent("app", isDirectory: true)) {
+             .appendingPathComponent("app", isDirectory: true),
+         motionProvider: MobileMotionProvider = MobileMotionEnvironment.makeDefaultProvider()) {
         self.backend = backend
         self.foreground = foreground
         self.bookmarkStore = bookmarkStore
         self.appDataDirectory = appDataDirectory
+        self.motionProvider = motionProvider
         self.foreground.onModalPresentation = { [weak self] source in
             guard self != nil, let screen = source as? NativeScreenController else { return }
             screen.releaseScreenOverrides()
             screen.suspendVideoForModal()
         }
+    }
+
+    deinit {
+        motionRelay?.close()
     }
 
     static func failure(_ error: NSError?) -> Error {
@@ -838,6 +860,7 @@ final class MobileHost {
             "sectioned-list/v1": "available", "list-reorder/v1": "available",
             "lifecycle/v1": "available", "table/v1": "available", "grid/v1": "available", "rich-text/v1": "available", "view/v1": "available", "view-patch/v1": "available",
             "viewport/v1": "available", "video/v1": "available",
+            "motion/v1": motionProvider.availableOperations().isEmpty ? "unavailable" : "available",
             "photos/v1": backend.fileStreams != nil ? "available" : "unavailable"
         ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
             .merging(["passkeys/v1": backend.passkeys.isAvailable ? "available" : "unavailable"]) { _, service in service }
@@ -905,6 +928,16 @@ final class MobileHost {
             operations["window-brightness/v1"] = ["set", "reset"].filter { GofastrServiceRunner.windowBrightnessOperations.contains($0) }
         }
         operations["video/v1"] = ["play-local", "play-stream", "seek"]
+        if capabilities["media-controls/v1"] == "available" {
+            operations["media-controls/v1"] = ["publish", "clear", "observe-controls"]
+        }
+        let availableMotion = motionProvider.availableOperations()
+        if capabilities["motion/v1"] == "available" {
+            operations["motion/v1"] = ["accelerometer", "gyroscope", "compass"].filter { availableMotion.contains($0) }
+            if availableMotion.contains(MobileMotionConstants.barometer) { operations["motion/v1"]?.append(MobileMotionConstants.barometer) }
+            if availableMotion.contains(MobileMotionConstants.steps) { operations["motion/v1"]?.append(MobileMotionConstants.steps) }
+            if operations["motion/v1"]?.isEmpty == true { operations.removeValue(forKey: "motion/v1") }
+        }
         if capabilities["system-handoff/v1"] == "available" { operations["system-handoff/v1"] = GofastrServiceRunner.handoffOperations }
         if viewport == nil { viewport = MobileViewport.current(in: nil) }
         let negotiation = MobileHelloNegotiation(capabilities: capabilities, operations: operations)
@@ -914,6 +947,10 @@ final class MobileHost {
     func connect(_ negotiation: MobileHelloNegotiation, completion: @escaping (Result<MobileReply, Error>) -> Void) {
         negotiation.connect(send: { self.command($0, completion: $1) }) { negotiation, result in
             if case .success(let reply) = result, let capabilities = reply.acceptedCapabilities(negotiation) {
+                self.motionRelay?.close()
+                self.motionRelay = nil
+                self.lifecycleReady = false
+                self.visibilityEpoch &+= 1
                 self.connection = reply.connection ?? ""
                 self.connected = true
                 self.appEvents = reply.appEvents == true
@@ -924,7 +961,44 @@ final class MobileHost {
                     }
                 }
                 let acceptedOps = reply.contract?.operations ?? [:]
+                self.mediaControlsRelay?.close()
+                self.mediaControlsRelay = nil
+                let canObserveMediaControls = self.appEvents && reply.mediaControlEvents == true &&
+                    (acceptedOps["media-controls/v1"]?.contains("observe-controls") ?? false)
+                let allowMediaUpdates = canObserveMediaControls && reply.mediaControlsUpdates == true
+                self.mediaControls.setUpdatesEnabled(allowMediaUpdates)
+                if canObserveMediaControls, let command = self.backend.command {
+                    let relay = MobileMediaControlsEventRelay(
+                        connection: self.connection,
+                        controller: self.mediaControls,
+                        allowUpdates: allowMediaUpdates,
+                        supportsBackgroundAudio: { MobileMediaControlsEnvironment.supportsBackgroundAudio },
+                        sendCommand: command
+                    )
+                    self.mediaControlsRelay = relay
+                    relay.start()
+                }
                 self.acceptsNotificationReplies = self.appEvents && (acceptedOps["notifications/v1"]?.contains("inline-reply") ?? false)
+                let acceptedMotion = self.appEvents ? Set(acceptedOps[MobileMotionConstants.capability] ?? []) : []
+                if !acceptedMotion.isEmpty, let backendCommand = self.backend.command {
+                    self.motionRelay = MobileMotionEventRelay(
+                        connection: self.connection,
+                        enabledOperations: acceptedMotion,
+                        provider: self.motionProvider,
+                        sendInterest: { payload in
+                            guard let encoded = try? JSONSerialization.data(withJSONObject: payload),
+                                  let response = try? backendCommand(String(decoding: encoded, as: UTF8.self)),
+                                  let decoded = try? JSONDecoder().decode(MobileReply.self, from: Data(response.utf8)),
+                                  decoded.version == 1,
+                                  decoded.error == nil else { return nil }
+                            return decoded.motionWatch
+                        },
+                        sendSample: { payload in
+                            guard let encoded = try? JSONSerialization.data(withJSONObject: payload) else { return }
+                            _ = try? backendCommand(String(decoding: encoded, as: UTF8.self))
+                        }
+                    )
+                }
                 self.bookmarksEnabled = MobileBookmarkStore.contractSupportsBookmarks(
                     capabilities: reply.contract?.capabilities,
                     operations: reply.contract?.operations,
@@ -953,7 +1027,40 @@ final class MobileHost {
 
     // Enqueue in UIKit's notification order, independent of the screen workers.
     func publishVisibility(_ visible: Bool) {
-        sendAppEvent(["kind": "lifecycle", "lifecycle": visible ? "foreground" : "background"])
+        visibilityEpoch &+= 1
+        let epoch = visibilityEpoch
+        lifecycleReady = false
+        if !visible {
+            motionRelay?.stop()
+            sendAppEvent(["kind": "lifecycle", "lifecycle": "background"])
+            return
+        }
+        sendAppEvent(["kind": "lifecycle", "lifecycle": "foreground"]) { [weak self] reply in
+            DispatchQueue.main.async {
+                guard let self, self.connected, self.appEvents, self.visibilityEpoch == epoch,
+                      let reply, reply.error == nil else { return }
+                self.lifecycleReady = true
+                self.syncMotionRelay()
+            }
+        }
+    }
+
+    func setMotionActive(_ visible: Bool, preservePermissionPrompt: Bool = false) {
+        motionVisible = visible
+        syncMotionRelay(preservePermissionPrompt: preservePermissionPrompt)
+    }
+
+    func stopMotion() {
+        motionVisible = false
+        motionRelay?.stop()
+    }
+
+    private func syncMotionRelay(preservePermissionPrompt: Bool = false) {
+        if connected && appEvents && lifecycleReady && motionVisible && active && !privacyShielded {
+            motionRelay?.foreground()
+        } else {
+            motionRelay?.suspend(preservePermissionPrompt: preservePermissionPrompt, invalidateLeases: false)
+        }
     }
 
     func sendNotificationReply(_ reply: MobileNotificationReply) -> Bool {
@@ -972,6 +1079,12 @@ final class MobileHost {
     }
 
     func closeAppEvents() {
+        stopMediaControls()
+        visibilityEpoch &+= 1
+        lifecycleReady = false
+        motionVisible = false
+        motionRelay?.close()
+        motionRelay = nil
         sendAppEvent(["kind": "events-close"])
         if let token = extensionEventSink {
             MobileExtensionHost.uninstallEventSink(token)
@@ -984,12 +1097,18 @@ final class MobileHost {
         supportsRetainingOpen = false
     }
 
-    private func sendAppEvent(_ event: [String: Any]) {
+    private func sendAppEvent(_ event: [String: Any], completion: ((MobileReply?) -> Void)? = nil) {
         guard appEvents, let command = backend.command else { return }
         let outgoing = event.merging(["version": 1, "connection": connection]) { _, value in value }
         queue.async {
-            guard let encoded = try? JSONSerialization.data(withJSONObject: outgoing) else { return }
-            _ = try? command(String(decoding: encoded, as: UTF8.self))
+            guard let encoded = try? JSONSerialization.data(withJSONObject: outgoing) else {
+                completion?(nil)
+                return
+            }
+            let response = try? command(String(decoding: encoded, as: UTF8.self))
+            guard let completion else { return }
+            let reply = response.flatMap { try? JSONDecoder().decode(MobileReply.self, from: Data($0.utf8)) }
+            completion(reply)
         }
     }
 
@@ -1286,6 +1405,7 @@ public final class GofastrNativeRenderer {
                         guard !self.stopped else { launch.stopLoading(); host.closeAppEvents(); return }
                         guard case .success(let hello) = result, hello.error == nil else { failStartup(MobileHost.failure(nil)); return }
                         MobileNotificationRouter.shared.flushReplies()
+                        host.setMotionActive(self.isMotionSceneActive && host.active && !host.privacyShielded)
                         host.publishVisibility(UIApplication.shared.applicationState != .background)
                         self.openRoot(in: window, navigation: navigation, launch: launch, restoreHistory: true, failStartup: failStartup)
                     }
@@ -1300,15 +1420,24 @@ public final class GofastrNativeRenderer {
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.suspend()
             MobileComponentExtensions.leftSinceAction = true
+            self?.host.mediaControls.handleDidEnterBackground()
             self?.host.publishVisibility(false)
             self?.lockProtectedScreens()
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.host.mediaControls.handleWillEnterForeground()
             self?.host.publishVisibility(true)
         })
-        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.resume() })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.host.mediaControls.handleWillEnterForeground()
+            self?.resume()
+        })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            if let self { self.host.releaseAllBrightness(in: self.window) }
+            if let self {
+                self.host.releaseAllBrightness(in: self.window)
+                self.host.stopMediaControls()
+                self.host.stopMotion()
+            }
             self?.checkpoint()
         })
         #if !targetEnvironment(macCatalyst)
@@ -1323,25 +1452,37 @@ public final class GofastrNativeRenderer {
             }
         })
         #endif
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
+            self.host.mediaControls.handleWillEnterForeground()
+            if !self.stopped && !self.privacyLockPending && self.host.active && !self.host.privacyShielded {
+                self.host.setMotionActive(true)
+                self.retainedScreens.forEach { $0.resumeVideoForActiveScene() }
+            }
+        })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)
             self.retainedScreens.forEach { $0.suspendVideoForScene() }
+            self.host.setMotionActive(false, preservePermissionPrompt: true)
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)
             self.retainedScreens.forEach { $0.suspendVideoForScene() }
+            self.host.mediaControls.handleDidEnterBackground()
+            self.host.setMotionActive(false, preservePermissionPrompt: false)
+        })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
+            self.host.mediaControls.handleWillEnterForeground()
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)
             self.retainedScreens.forEach { $0.disposeVideoForScene() }
-        })
-        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { [weak self] notification in
-            guard let self, !self.stopped, !self.privacyLockPending, self.host.active, !self.host.privacyShielded,
-                  let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
-            self.retainedScreens.forEach { $0.resumeVideoForActiveScene() }
+            self.host.mediaControls.handleSceneDidDisconnect()
+            self.host.stopMotion()
         })
         return window
     }
@@ -1520,6 +1661,7 @@ public final class GofastrNativeRenderer {
         host.releaseAllOrientation(in: window)
         host.releaseAllStatusBar(in: window)
         host.releaseAllBrightness(in: window)
+        host.setMotionActive(false, preservePermissionPrompt: preservePermissionPrompts)
         host.foreground.suspendAR(preservePermissionPrompt: preservePermissionPrompts)
         retainedScreens.forEach { $0.remaskSecureFields() }
         if !preservePermissionPrompts { host.foreground.suspendPrint() }
@@ -1531,6 +1673,13 @@ public final class GofastrNativeRenderer {
         checkpoint()
     }
 
+    private var isMotionSceneActive: Bool {
+        if let scene = window?.windowScene {
+            return scene.activationState == .foregroundActive
+        }
+        return UIApplication.shared.applicationState == .active
+    }
+
     public func resume() {
         guard Thread.isMainThread else { DispatchQueue.main.async { self.resume() }; return }
         guard !stopped, !privacyLockPending, UIApplication.shared.applicationState == .active else { return }
@@ -1538,6 +1687,7 @@ public final class GofastrNativeRenderer {
         privacyCover = nil
         host.privacyShielded = false
         host.active = true
+        host.setMotionActive(isMotionSceneActive)
         retainedScreens.forEach { $0.resumeVisibleReads() }
         if !starting { deliverPendingStartupRoute() }
         MobileNotificationRouter.shared.flush()
@@ -1547,6 +1697,7 @@ public final class GofastrNativeRenderer {
         guard !privacyLockPending, retainedScreens.contains(where: { $0.protectionReturnRoute != nil }) else { return }
         privacyLockPending = true
         host.privacyShielded = true
+        host.setMotionActive(false, preservePermissionPrompt: false)
         if let tabs = (window?.rootViewController as? MobileTabController) ?? restoringTabs {
             tabs.retireProtectedScreens()
         } else if let navigation = window?.rootViewController as? UINavigationController {
@@ -1676,6 +1827,7 @@ public final class GofastrNativeRenderer {
         host.releaseAllOrientation(in: window)
         host.releaseAllStatusBar(in: window)
         host.releaseAllBrightness(in: window)
+        host.stopMediaControls()
         retainedScreens.forEach { $0.suspendReads() }
         if let tabs = restoringTabs {
             restoringTabs = nil
@@ -1699,9 +1851,13 @@ public final class GofastrNativeRenderer {
         let window = self.window
         if Thread.isMainThread {
             host.releaseAllBrightness(in: window)
+            host.stopMediaControls()
+            host.stopMotion()
         } else {
             DispatchQueue.main.async {
                 host.releaseAllBrightness(in: window)
+                host.stopMediaControls()
+                host.stopMotion()
             }
         }
         let task = backgroundTask
@@ -1978,6 +2134,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     var orientationController: MobileScreenOrientationController { host.orientation }
     var statusBarController: MobileStatusBarController { host.statusBar }
     var brightnessController: MobileWindowBrightnessController { host.brightness }
+    var mediaControlsController: MobileMediaControlsController { host.mediaControls }
 
     private var isSceneForegroundActive: Bool {
         guard let scene = viewIfLoaded?.window?.windowScene else { return true }

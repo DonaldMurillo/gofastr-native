@@ -333,10 +333,11 @@ func (c *Controller) settleServiceForClose(close func()) bool {
 			return true
 		}
 	}
+	if c.serviceAsync && c.serviceCancel != nil {
+		c.serviceCancel()
+	}
 	if c.services.CancelPending != nil {
 		c.services.CancelPending()
-	} else {
-		c.serviceCancel()
 	}
 	return true
 }

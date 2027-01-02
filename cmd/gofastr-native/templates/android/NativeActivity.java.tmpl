@@ -75,7 +75,8 @@ public final class MainActivity extends GofastrActivity {
 {{if .PlayBillingConfig}}    @Override protected dev.gofastr.nativeui.IAP createIAP(java.util.function.BooleanSupplier foreground) {
         return dev.gofastr.nativeui.PlayBilling.create(this, "{{.PlayBilling.LicenseKey}}",
                 java.util.Arrays.asList({{range $i, $id := .PlayBilling.Products}}{{if $i}}, {{end}}"{{$id}}"{{end}}),
-                java.util.Arrays.asList({{range $i, $id := .PlayBilling.Subscriptions}}{{if $i}}, {{end}}"{{$id}}"{{end}}));
+                java.util.Arrays.asList({{range $i, $id := .PlayBilling.Subscriptions}}{{if $i}}, {{end}}"{{$id}}"{{end}}),
+                java.util.Arrays.asList({{range $i, $id := .PlayBilling.Consumables}}{{if $i}}, {{end}}"{{$id}}"{{end}}));
     }
 {{end}}
 }

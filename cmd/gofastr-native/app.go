@@ -114,7 +114,7 @@ type app struct {
 	AndroidDocumentScan                                        bool
 	OAuthRedirect                                              androidOAuthRedirect
 	AndroidPasskeysRPIDs, IOSPasskeysRPIDs, IOSBonjourServices []string
-	IOSLocalNetworkUsage                                       string
+	IOSLocalNetworkUsage, IOSMotionUsage                       string
 	IOSExtensionUsage                                          []iosPlistString // extension purpose strings; see mergeIOSExtensionPlist
 	androidMapConfig                                           string
 	healthRationaleJava                                        []byte
@@ -131,7 +131,7 @@ type app struct {
 	BackgroundRefresh     bool
 	AndroidBackgroundJobs []androidcfg.AndroidJobDeclaration
 	Extensions            []compiledExtension
-	// NotificationAreaIcon enables the Windows host's shell icon.
+	// NotificationAreaIcon enables the Windows or Linux GTK host's tray icon.
 	NotificationAreaIcon bool
 	// WebViewFeatures are the browser features ("camera", "geolocation")
 	// that WebView adapters in the app declare. Android WebView builds only.
@@ -210,6 +210,16 @@ func newApp(pkgPath, pkgName, id, name, version string) (app, error) {
 func validateUsage(flag, value, empty string) error {
 	if !uitext.Plain(value, 512) {
 		return fmt.Errorf("--%s must be at most 512 UTF-8 bytes with no control characters; empty %s", flag, empty)
+	}
+	return nil
+}
+
+func validateUsageFlag(flag, value, empty string, iosNativeOnly, isIOS bool, renderer string) error {
+	if err := validateUsage(flag, value, empty); err != nil {
+		return err
+	}
+	if iosNativeOnly && strings.TrimSpace(value) != "" && (renderer != "native" || !isIOS) {
+		return fmt.Errorf("--%s requires iOS and --renderer native", flag)
 	}
 	return nil
 }

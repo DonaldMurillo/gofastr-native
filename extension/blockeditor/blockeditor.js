@@ -999,6 +999,7 @@
       revision,
       autoSave: Boolean(doc.autoSave),
       hideSaveButton: Boolean(doc.hideSaveButton),
+      chromeOnFocus: Boolean(doc.chromeOnFocus),
       tokens,
       draft,
       triggers,
@@ -1338,6 +1339,17 @@
       toolbar.replaceChildren(...customBtns, ...builtInToolbarButtons);
     };
 
+    let tableBars = [];
+    const containsActiveElement = elNode => typeof document.activeElement === 'object' && document.activeElement !== null &&
+      typeof elNode.contains === 'function' && elNode.contains(document.activeElement);
+    const isEmptyDoc = () => blocks.length === 0 || (blocks.length === 1 && blocks[0].kind === 'paragraph' && !storedText(blocks[0]).trim());
+    const updateFocusChrome = () => {
+      toolbar.hidden = doc.readOnly || (doc.chromeOnFocus && !isEditing() && !isEmptyDoc());
+      for (const entry of tableBars) {
+        entry.bar.hidden = doc.readOnly || (doc.chromeOnFocus && !containsActiveElement(entry.col));
+      }
+    };
+
     const applyChrome = () => {
       badgeEl.textContent = doc.badge;
       badgeEl.hidden = !doc.badge;
@@ -1346,10 +1358,10 @@
       titleInput.disabled = doc.readOnly;
       saveBtn.hidden = !canSave() || doc.hideSaveButton;
       saveBtn.disabled = !canSave() || doc.hideSaveButton || saving;
-      toolbar.hidden = doc.readOnly;
       pictureAdd.hidden = !canAddPictures();
       pictureSlash.hidden = !canAddPictures();
       rebuildToolbar();
+      updateFocusChrome();
       if (doc.readOnly) closeTriggerUI(false);
       updateStatus();
     };
@@ -2715,6 +2727,8 @@
           redraw(at.row, at.col, `Column ${at.col + 1} alignment changed`);
         });
         bar.append(rowAdd, columnAdd, rowDelete, columnDelete, align);
+        bar.hidden = Boolean(doc.chromeOnFocus && !containsActiveElement(col));
+        tableBars.push({ col, bar });
         col.append(bar);
         refresh();
         if (tableFocus && tableFocus.block === block) {
@@ -2895,6 +2909,7 @@
       const rows = [];
       blockInputs = [];
       blockTokenBars = [];
+      tableBars = [];
       let num = 0;
       for (let i = 0; i < blocks.length; i++) {
         const block = blocks[i];
@@ -3145,6 +3160,7 @@
       if (focusOptions && typeof focusOptions.index === 'number') {
         focusBlockInput(focusOptions.index, focusOptions.cursor);
       }
+      updateFocusChrome();
     };
 
     titleInput.addEventListener('keydown', e => {
@@ -3301,7 +3317,11 @@
       if (!waiting) return;
       setTimeout(() => { if (!disposed && waiting && !keepsText()) showText(false); }, 0);
     };
-    root.addEventListener('focusout', showWaitingText);
+    root.addEventListener('focusin', updateFocusChrome);
+    root.addEventListener('focusout', () => {
+      showWaitingText();
+      setTimeout(() => { if (!disposed) updateFocusChrome(); }, 0);
+    });
 
     // Returns next with every block that is stored the same way replaced by the one already shown.
     const keepBlocks = (old, next) => {
@@ -3633,6 +3653,7 @@
         if (sameDoc && !modeChanged && (picturesChanged || fewer)) renderBlocks();
 
         showText(!sameDoc || modeChanged);
+        updateFocusChrome();
       },
       needsFlush() {
         return !disposed && canSave() && (saving || isDirty());

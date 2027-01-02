@@ -16,9 +16,12 @@ import (
 type gtkClipboardReadOp struct {
 	cancellable uintptr
 	stream      uintptr
-	text        []byte
+	image       bool
+	maxBytes    int
+	data        []byte
 	stopTimeout func()
 	done        func(clipboardReadInput)
+	doneImage   func(clipboardImageReadInput)
 }
 
 const clipboardReadTimeout = 5 * time.Second
@@ -29,8 +32,14 @@ type gtkURILaunchOp struct {
 	done        func(uriLaunchInput)
 }
 
+type gtkFileShareOp struct {
+	cancellable uintptr
+	stopTimeout func()
+	done        func(fileShareInput)
+}
+
 // DesktopServices exposes the GTK window's supported desktop services
-// (clipboard/v1 read/write and open-url/v1 open) to nativeframe.Controller.
+// (clipboard/v1, open-url/v1, and sharing/v1) to nativeframe.Controller.
 func (w *window) DesktopServices() nativeframe.DesktopServices {
 	if w.services == nil {
 		return nativeframe.DesktopServices{}
@@ -81,7 +90,49 @@ func (b *gtkServiceBackend) writeClipboard(owner uintptr, text string) bool {
 	return true
 }
 
+func (b *gtkServiceBackend) writeClipboardImage(owner uintptr, pngBytes []byte) bool {
+	if owner == 0 || len(pngBytes) == 0 || gdkContentProviderNewForBytes == nil {
+		return false
+	}
+	display := gtkWidgetGetDisplay(owner)
+	if display == 0 {
+		return false
+	}
+	clipboard := gdkDisplayGetClipboard(display)
+	if clipboard == 0 {
+		return false
+	}
+	data := gBytesNew(&pngBytes[0], uintptr(len(pngBytes)))
+	runtime.KeepAlive(pngBytes)
+	if data == 0 {
+		return false
+	}
+	provider := gdkContentProviderNewForBytes("image/png", data)
+	gBytesUnref(data)
+	if provider == 0 {
+		return false
+	}
+	ok := gdkClipboardSetContent(clipboard, provider)
+	gObjectUnref(provider)
+	return ok
+}
+
 func (b *gtkServiceBackend) startClipboardRead(owner uintptr, done func(clipboardReadInput)) (func(), error) {
+	return b.startClipboardStream(owner, []string{"text/plain;charset=utf-8", "text/plain"}, &gtkClipboardReadOp{
+		maxBytes: sharing.MaxTextBytes,
+		done:     done,
+	})
+}
+
+func (b *gtkServiceBackend) startClipboardImageRead(owner uintptr, done func(clipboardImageReadInput)) (func(), error) {
+	return b.startClipboardStream(owner, []string{"image/png"}, &gtkClipboardReadOp{
+		image:     true,
+		maxBytes:  sharing.MaxBytes,
+		doneImage: done,
+	})
+}
+
+func (b *gtkServiceBackend) startClipboardStream(owner uintptr, mimes []string, op *gtkClipboardReadOp) (func(), error) {
 	if owner == 0 {
 		return nil, errClipboardOwnerUnavailable
 	}
@@ -95,16 +146,23 @@ func (b *gtkServiceBackend) startClipboardRead(owner uintptr, done func(clipboar
 	}
 	cancellable := gCancellableNew()
 	if cancellable == 0 {
+		if op.image {
+			return nil, errClipboardImageReadFailed
+		}
 		return nil, errClipboardReadFailed
 	}
 	id := nextID()
-	op := &gtkClipboardReadOp{cancellable: cancellable, done: done}
+	op.cancellable = cancellable
 	b.w.clipboardReads[id] = op
 	op.stopTimeout = b.w.After(clipboardReadTimeout, func() {
 		b.w.releaseClipboardRead(id, true)
-		done(clipboardReadInput{err: errClipboardReadFailed})
+		if op.image {
+			op.doneImage(clipboardImageReadInput{err: errClipboardImageReadFailed})
+			return
+		}
+		op.done(clipboardReadInput{err: errClipboardReadFailed})
 	})
-	mimeTypes, first := cStrings([]string{"text/plain;charset=utf-8", "text/plain"})
+	mimeTypes, first := cStrings(mimes)
 	gdkClipboardReadAsync(clipboard, first, 0, cancellable, onClipboardRead, id)
 	runtime.KeepAlive(mimeTypes)
 	return func() { b.w.releaseClipboardRead(id, true) }, nil
@@ -169,6 +227,52 @@ func (b *gtkServiceBackend) runXDGOpen(ctx context.Context, target string) nativ
 	return runXDGOpenCommand(ctx, exec.LookPath, defaultExecRunner, target, xdgOpenTimeout)
 }
 
+func (b *gtkServiceBackend) hasFileLauncher() bool {
+	return gtkFileLauncherAvailable && gtkFileLauncherNew != nil &&
+		gtkFileLauncherSetAlwaysAsk != nil && gtkFileLauncherLaunch != nil &&
+		gtkFileLauncherLaunchFinish != nil && gFileNewForPath != nil
+}
+
+func (b *gtkServiceBackend) startFileShare(owner uintptr, path string, done func(fileShareInput)) (func(), error) {
+	if !b.hasFileLauncher() {
+		return nil, errors.New("linux: GtkFileLauncher is unavailable")
+	}
+	gFile := gFileNewForPath(path)
+	if gFile == 0 {
+		return nil, errors.New("linux: could not allocate GFile")
+	}
+	launcher := gtkFileLauncherNew(gFile)
+	gObjectUnref(gFile)
+	if launcher == 0 {
+		return nil, errors.New("linux: could not allocate GtkFileLauncher")
+	}
+	gtkFileLauncherSetAlwaysAsk(launcher, true)
+	cancellable := gCancellableNew()
+	if cancellable == 0 {
+		gObjectUnref(launcher)
+		return nil, errors.New("linux: could not allocate GCancellable")
+	}
+	id := nextID()
+	op := &gtkFileShareOp{cancellable: cancellable, done: done}
+	b.w.fileShares[id] = op
+	cancel := func() {
+		if b.w.fileShares[id] == nil {
+			return
+		}
+		delete(b.w.fileShares, id)
+		op.stopTimeout()
+		gCancellableCancel(op.cancellable)
+		gObjectUnref(op.cancellable)
+	}
+	op.stopTimeout = b.w.After(shareLaunchTimeout, func() {
+		cancel()
+		done(fileShareInput{err: errors.New("linux: file share timed out")})
+	})
+	gtkFileLauncherLaunch(launcher, owner, cancellable, onFileShared, id)
+	gObjectUnref(launcher)
+	return cancel, nil
+}
+
 func (b *gtkServiceBackend) post(fn func()) {
 	post(fn)
 }
@@ -188,6 +292,21 @@ func clipboardReadError(failure uintptr) clipboardReadInput {
 	}
 }
 
+func clipboardImageReadError(failure uintptr) clipboardImageReadInput {
+	if failure == 0 {
+		return clipboardImageReadInput{err: errClipboardImageReadFailed}
+	}
+	defer gErrorFree(failure)
+	switch domain := gIOErrorQuark(); {
+	case gErrorMatches(failure, domain, gIOErrorCancelled):
+		return clipboardImageReadInput{cancelled: true}
+	case gErrorMatches(failure, domain, gIOErrorNotSupported):
+		return clipboardImageReadInput{unsupported: true}
+	default:
+		return clipboardImageReadInput{err: errClipboardImageReadFailed}
+	}
+}
+
 func handleClipboardReadCallback(clipboard, result, id uintptr) {
 	var failure uintptr
 	stream := gdkClipboardReadFinish(clipboard, result, nil, &failure)
@@ -204,17 +323,25 @@ func handleClipboardReadCallback(clipboard, result, id uintptr) {
 	op := w.clipboardReads[id]
 	if stream == 0 {
 		w.releaseClipboardRead(id, false)
+		if op.image {
+			op.doneImage(clipboardImageReadError(failure))
+			return
+		}
 		op.done(clipboardReadError(failure))
 		return
 	}
 	op.stream = stream
-	op.text = make([]byte, 0, sharing.MaxTextBytes)
+	op.data = make([]byte, 0, min(op.maxBytes, 8192))
 	op.readBytes(id)
 }
 
 func (op *gtkClipboardReadOp) readBytes(id uintptr) {
-	remaining := sharing.MaxTextBytes + 1 - len(op.text)
-	gInputStreamReadBytesAsync(op.stream, uintptr(min(remaining, 8192)), 0, op.cancellable, onClipboardBytes, id)
+	remaining := op.maxBytes + 1 - len(op.data)
+	chunk := 8192
+	if op.image {
+		chunk = 32768
+	}
+	gInputStreamReadBytesAsync(op.stream, uintptr(min(remaining, chunk)), 0, op.cancellable, onClipboardBytes, id)
 }
 
 func handleClipboardBytesCallback(stream, result, id uintptr) {
@@ -233,54 +360,94 @@ func handleClipboardBytesCallback(stream, result, id uintptr) {
 	op := w.clipboardReads[id]
 	if bytes == 0 {
 		w.releaseClipboardRead(id, false)
+		if op.image {
+			op.doneImage(clipboardImageReadError(failure))
+			return
+		}
 		op.done(clipboardReadError(failure))
 		return
 	}
 	var size uintptr
 	data := gBytesGetData(bytes, &size)
-	if size > uintptr(sharing.MaxTextBytes-len(op.text)) {
+	if size > uintptr(op.maxBytes-len(op.data)) {
 		w.releaseClipboardRead(id, true)
+		if op.image {
+			op.doneImage(clipboardImageReadInput{tooLong: true})
+			return
+		}
 		op.done(clipboardReadInput{tooLong: true})
 		return
 	}
 	if size == 0 {
 		w.releaseClipboardRead(id, false)
-		op.done(clipboardReadInput{text: string(op.text), hasText: true})
+		if op.image {
+			op.doneImage(clipboardImageReadInput{data: op.data})
+			return
+		}
+		op.done(clipboardReadInput{text: string(op.data), hasText: true})
 		return
 	}
-	op.text = append(op.text, unsafe.Slice((*byte)(data), size)...)
+	op.data = append(op.data, unsafe.Slice((*byte)(data), size)...)
 	op.readBytes(id)
+}
+
+func classifyLaunchFailure(failure uintptr, defaultMsg string) (cancelled, unsupported bool, err error) {
+	if failure == 0 {
+		return false, false, nil
+	}
+	defer gErrorFree(failure)
+	ioDomain := gIOErrorQuark()
+	switch {
+	case gErrorMatches(failure, ioDomain, gIOErrorCancelled):
+		return true, false, nil
+	case gtkDialogErrorQuark != nil && (gErrorMatches(failure, gtkDialogErrorQuark(), gtkDialogErrorCancelled) ||
+		gErrorMatches(failure, gtkDialogErrorQuark(), gtkDialogErrorDismissed)):
+		return true, false, nil
+	case gErrorMatches(failure, ioDomain, gIOErrorNotSupported):
+		return false, true, nil
+	default:
+		return false, false, errors.New(defaultMsg)
+	}
+}
+
+func completeLaunchOp[T any](
+	selectMap func(*window) map[uintptr]*T,
+	data uintptr,
+	release func(*T),
+) {
+	w := findWindow(func(w *window) bool { return selectMap(w)[data] != nil })
+	if w == nil || w.closing {
+		return
+	}
+	ops := selectMap(w)
+	op, found := ops[data]
+	if !found {
+		return
+	}
+	delete(ops, data)
+	release(op)
 }
 
 func handleURILaunchedCallback(launcher, result, data uintptr) {
 	var failure uintptr
 	ok := gtkURILauncherLaunchFinish(launcher, result, uintptr(unsafe.Pointer(&failure)))
-	input := uriLaunchInput{ok: ok}
-	if failure != 0 {
-		ioDomain := gIOErrorQuark()
-		switch {
-		case gErrorMatches(failure, ioDomain, gIOErrorCancelled):
-			input.cancelled = true
-		case gtkDialogErrorQuark != nil && (gErrorMatches(failure, gtkDialogErrorQuark(), gtkDialogErrorCancelled) ||
-			gErrorMatches(failure, gtkDialogErrorQuark(), gtkDialogErrorDismissed)):
-			input.cancelled = true
-		case gErrorMatches(failure, ioDomain, gIOErrorNotSupported):
-			input.unsupported = true
-		default:
-			input.err = errors.New("linux: URI launch failed")
-		}
-		gErrorFree(failure)
-	}
-	w := findWindow(func(w *window) bool { return w.uriLaunches[data] != nil })
-	if w == nil || w.closing {
-		return
-	}
-	op, found := w.uriLaunches[data]
-	if !found {
-		return
-	}
-	delete(w.uriLaunches, data)
-	op.stopTimeout()
-	gObjectUnref(op.cancellable)
-	op.done(input)
+	cancelled, unsupported, err := classifyLaunchFailure(failure, "linux: URI launch failed")
+	input := uriLaunchInput{ok: ok, cancelled: cancelled, unsupported: unsupported, err: err}
+	completeLaunchOp(func(w *window) map[uintptr]*gtkURILaunchOp { return w.uriLaunches }, data, func(op *gtkURILaunchOp) {
+		op.stopTimeout()
+		gObjectUnref(op.cancellable)
+		op.done(input)
+	})
+}
+
+func handleFileSharedCallback(launcher, result, data uintptr) {
+	var failure uintptr
+	ok := gtkFileLauncherLaunchFinish(launcher, result, &failure)
+	cancelled, unsupported, err := classifyLaunchFailure(failure, "linux: file share failed")
+	input := fileShareInput{ok: ok, cancelled: cancelled, unsupported: unsupported, err: err}
+	completeLaunchOp(func(w *window) map[uintptr]*gtkFileShareOp { return w.fileShares }, data, func(op *gtkFileShareOp) {
+		op.stopTimeout()
+		gObjectUnref(op.cancellable)
+		op.done(input)
+	})
 }
