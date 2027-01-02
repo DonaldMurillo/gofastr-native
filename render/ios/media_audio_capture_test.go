@@ -725,6 +725,7 @@ func TestUIKitScanARAdmissionSourceContract(t *testing.T) {
 
 const scanARRequiresAction = "cancelled: AR placement requires a user action."
 
+//gofastr:ci-uikit
 func TestUIKitScanARAdmissionGate(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)

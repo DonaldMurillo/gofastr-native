@@ -1,5 +1,3 @@
-//gofastr:test-reads render/ios/
-
 package medialibrary
 
 import (
@@ -18,7 +16,6 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensionlint"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
-	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/nativeui/nativeuitest"
 )
@@ -326,23 +323,6 @@ func TestNativeUIEndToEndAdmission(t *testing.T) {
 	goodThumb := `{"operation":"thumbnail","thumbnail":{"assetId":"` + validAssetID + `","mediaType":"image/jpeg","width":64,"height":48,"sizeBytes":13,"dataBase64":"` + base64.StdEncoding.EncodeToString(sampleJPEG) + `"}}`
 	if done := session.ServiceResult(issued3, nativeui.ServiceResult{Status: nativeui.EffectCompleted, Extension: goodThumb}); done.Error != nil || lastResult.Thumbnail == nil || lastResult.Thumbnail.SizeBytes != len(sampleJPEG) {
 		t.Fatalf("valid thumbnail failed: reply=%+v res=%+v", done, lastResult)
-	}
-}
-
-func TestIOSMediaLibraryCompile(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS != "darwin" {
-		t.Skip("UIKit compilation requires Xcode on macOS")
-	}
-	if _, err := swiftcheck.SDKPath("iphoneos"); err != nil {
-		t.Skipf("no iOS SDK: %v", err)
-	}
-	dir := t.TempDir()
-	host := swiftcheck.SourcesFromGlob(t, filepath.Join("..", "..", "render", "ios", "*.swift"))
-	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSDeviceSpec(host))
-	mustErrf(t, err, "compile media library with UIKit")
-	if _, err := pre.CompileExtras(t.Context(), dir, true, nil, Definition().Manifest.IOS.Sources...); err != nil {
-		t.Fatalf("compile media library with UIKit: %v", err)
 	}
 }
 

@@ -34,6 +34,7 @@ func uikitHello(t *testing.T, rt *nativeui.Runtime, caps ...nativeui.Capability)
 	return reply
 }
 
+//gofastr:ci-uikit
 func TestFormAndProgressControlsSwiftContracts(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -206,6 +207,7 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 	}, "%s lost form/progress control contract")
 }
 
+//gofastr:ci-uikit
 func TestUIKitSecureSettlementAndNegotiatedPreflight(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, secureSettlementPreflightChecks)
@@ -327,6 +329,7 @@ func TestUIKitSuspensionBeforeStreamActionReply(t *testing.T) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestUIKitLiveReadsResumeAfterADialog(t *testing.T) {
 	t.Parallel()
 	route := nativeui.Route{
@@ -345,6 +348,7 @@ func TestUIKitLiveReadsResumeAfterADialog(t *testing.T) {
 	runUIKitCatalystCommandChecks(t, formControlsRuntimeChecks, command, "dialog")
 }
 
+//gofastr:ci-uikit
 func TestUIKitRefusedActionShowsFieldErrors(t *testing.T) {
 	t.Parallel()
 	refuse := func(message string, fields map[string]string) error {
@@ -405,6 +409,7 @@ func TestUIKitRefusedActionShowsFieldErrors(t *testing.T) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestUIKitFormAndProgressRuntime(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -520,6 +525,7 @@ func formControlsRuntimeCommand(t *testing.T, route nativeui.Route, options nati
 	}
 }
 
+//gofastr:ci-uikit
 func TestSectionedListAndReorderSwiftContracts(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -687,6 +693,7 @@ func TestSectionedListAndReorderUIKitContracts(t *testing.T) {
 	}, "%s lost sectioned list or reorder UIKit contract")
 }
 
+//gofastr:ci-uikit
 func TestUIKitReorderKeepsBackOnPushedList(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, reorderBackChecks)
@@ -716,6 +723,7 @@ func assertJSONKeys(t *testing.T, obj map[string]any, required ...string) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission(t *testing.T) {
 	t.Parallel()
 	tableWire := renderFixtureJSON(t, nativeui.Screen{
@@ -834,6 +842,7 @@ func TestUIKitTableGridRichTextContracts(t *testing.T) {
 	}, "%s lost table/grid/rich-text UIKit contract")
 }
 
+//gofastr:ci-uikit
 func TestUIKitGridDisposalAndRefreshOwnership(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, gridDisposalRefreshChecks)

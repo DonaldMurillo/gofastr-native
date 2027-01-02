@@ -343,6 +343,7 @@ func TestPushInboxCallbackWiring(t *testing.T) {
 	})
 }
 
+//gofastr:ci-uikit
 func TestPushInboxSwiftCallbacks(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -509,6 +510,7 @@ func TestClipboardImageSwiftContractsAndSourceWiring(t *testing.T) {
 	forbidTokens(t, readSource(t, Sources, "GofastrServiceRunner.swift"), "GofastrServiceRunner.swift must not use", "UIPasteboard.general.image", "UIPasteboard.general.images", "UIPasteboard.general.string\n")
 }
 
+//gofastr:ci-uikit
 func TestClipboardImageSwiftExecutableFixtures(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -561,6 +563,7 @@ func TestClipboardImageSwiftExecutableFixtures(t *testing.T) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestClipboardImageUIKitRendererLifecycle(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)

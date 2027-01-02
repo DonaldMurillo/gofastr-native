@@ -17,6 +17,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
+//gofastr:ci-uikit
 func TestUIKitComposerRuntime(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, composerRuntimeChecks)

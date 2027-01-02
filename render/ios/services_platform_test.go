@@ -471,6 +471,7 @@ func TestLocationServiceNegotiationAndLifecycle(t *testing.T) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestSystemHandoffSwiftContracts(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -2138,6 +2139,7 @@ func TestKeepAwakeWiring(t *testing.T) {
 	}, "%s is missing keep-awake wiring")
 }
 
+//gofastr:ci-uikit
 func TestKeepAwakeSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -2290,6 +2292,7 @@ func TestScreenOrientationWiring(t *testing.T) {
 	}, "%s is missing screen-orientation wiring")
 }
 
+//gofastr:ci-uikit
 func TestScreenOrientationSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -2460,6 +2463,7 @@ func TestStatusBarWiring(t *testing.T) {
 	}, "%s is missing status-bar wiring")
 }
 
+//gofastr:ci-uikit
 func TestStatusBarSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -2572,6 +2576,7 @@ func TestWindowBrightnessWiring(t *testing.T) {
 	}, "%s is missing window-brightness wiring")
 }
 
+//gofastr:ci-uikit
 func TestWindowBrightnessSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()

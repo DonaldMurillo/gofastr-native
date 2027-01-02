@@ -491,6 +491,7 @@ func TestFolderImportUIKitCatalystEndToEnd(t *testing.T) {
 	}
 }
 
+//gofastr:ci-uikit
 func TestFileStreamsSwiftContracts(t *testing.T) {
 	t.Parallel()
 	runFoundationChecks(t, "file-streams-checks", "", swiftScopeSpy+"\n"+fileStreamsChecks,
@@ -532,6 +533,7 @@ func TestFileStreamsSourceContracts(t *testing.T) {
 	}, "%s lost a file-stream contract")
 }
 
+//gofastr:ci-uikit
 func TestStreamedFilePickerLifecycle(t *testing.T) {
 	t.Parallel()
 	executable := prepareFilePickerLifecycle(t, "file-lifecycle-checks", filePickerLifecycleChecks, true)

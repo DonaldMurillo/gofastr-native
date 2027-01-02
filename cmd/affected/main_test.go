@@ -88,19 +88,43 @@ func TestAffectedSelectionRepo(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	mustErr(t, err)
 	var stderr bytes.Buffer
-	pkgs, err := compute(options{root: root, files: []string{"render/ios/GofastrNative.swift"}, format: "dir", stderr: &stderr})
-	mustErr(t, err)
-	for _, want := range []string{
-		"./render/ios",
-		"./extension/camera",
-		"./extension/canvas",
-		"./extension/medialibrary",
-		"./cmd/gofastr-native",
-		"./internal/repocheck",
-	} {
-		mustErrLogIf(t, !slices.Contains(pkgs, want), "expected %s to be affected by render/ios/GofastrNative.swift; got %v", want, pkgs)
-	}
-	mustErrLogIf(t, slices.Contains(pkgs, "./render/macos"), "did not expect ./render/macos to be affected by render/ios/GofastrNative.swift")
+	t.Run("darwin-ios-extensions", func(t *testing.T) {
+		t.Setenv("GOOS", "darwin")
+		t.Setenv("CGO_ENABLED", "0")
+		pkgs, err := compute(options{root: root, files: []string{"render/ios/GofastrNative.swift"}, format: "dir", stderr: &stderr})
+		mustErr(t, err)
+		for _, want := range []string{
+			"./render/ios",
+			"./extension/camera",
+			"./extension/canvas",
+			"./extension/medialibrary",
+			"./cmd/gofastr-native",
+			"./internal/repocheck",
+		} {
+			mustErrLogIf(t, !slices.Contains(pkgs, want), "expected %s to be affected by render/ios/GofastrNative.swift on darwin; got %v", want, pkgs)
+		}
+		mustErrLogIf(t, slices.Contains(pkgs, "./render/macos"), "did not expect ./render/macos to be affected by render/ios/GofastrNative.swift")
+	})
+	t.Run("linux-ios-skips-darwin-extensions", func(t *testing.T) {
+		t.Setenv("GOOS", "linux")
+		t.Setenv("CGO_ENABLED", "0")
+		pkgs, err := compute(options{root: root, files: []string{"render/ios/GofastrNative.swift"}, format: "dir", stderr: &stderr})
+		mustErr(t, err)
+		for _, want := range []string{"./render/ios", "./cmd/gofastr-native", "./internal/repocheck"} {
+			mustErrLogIf(t, !slices.Contains(pkgs, want), "expected %s to be affected on linux; got %v", want, pkgs)
+		}
+		for _, skip := range []string{"./extension/camera", "./extension/canvas", "./extension/medialibrary", "./render/macos"} {
+			mustErrLogIf(t, slices.Contains(pkgs, skip), "did not expect %s to be affected on linux by render/ios/GofastrNative.swift; got %v", skip, pkgs)
+		}
+	})
+	t.Run("test-only-edit-no-fanout", func(t *testing.T) {
+		pkgs, err := compute(options{root: root, files: []string{"nativeui/view_test.go"}, format: "dir", stderr: &stderr})
+		mustErr(t, err)
+		mustErrLogIf(t, !slices.Contains(pkgs, "./nativeui"), "expected ./nativeui on nativeui/view_test.go edit; got %v", pkgs)
+		for _, skip := range []string{"./render/ios", "./render/macos", "./cmd/gofastr-native", "./extension/camera"} {
+			mustErrLogIf(t, slices.Contains(pkgs, skip), "did not expect %s to fan out from nativeui/view_test.go; got %v", skip, pkgs)
+		}
+	})
 	for _, f := range []string{
 		"render/android/ViewTree.java",
 		"render/ios/GofastrViewTreeControls.swift",
