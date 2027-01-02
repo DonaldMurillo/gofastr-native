@@ -426,7 +426,6 @@ jobs:
       GOFASTR_TEST_ALL: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
       GOFASTR_AFFECTED_DIFF_BASE: "1"
-      GOFASTR_JAVA_CACHE: ${{ runner.temp }}/gofastr-java
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -456,6 +455,7 @@ jobs:
         run: |
           ver=$( (javac -version 2>&1; ls -1 "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/platforms" 2>/dev/null | sort) | sha256sum | cut -c1-12 )
           echo "key=$ver" >> "$GITHUB_OUTPUT"
+          echo "GOFASTR_JAVA_CACHE=$RUNNER_TEMP/gofastr-java" >> "$GITHUB_ENV"
 
       - name: Java renderer cache (restore)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -516,7 +516,6 @@ jobs:
       GOFASTR_TEST_ALL: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
       GOFASTR_AFFECTED_DIFF_BASE: "1"
-      GOFASTR_JAVA_CACHE: ${{ runner.temp }}/gofastr-java
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -547,6 +546,7 @@ jobs:
         run: |
           ver=$( (javac -version 2>&1; ls -1 "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/platforms" 2>/dev/null | sort) | sha256sum | cut -c1-12 )
           echo "key=$ver" >> "$GITHUB_OUTPUT"
+          echo "GOFASTR_JAVA_CACHE=$RUNNER_TEMP/gofastr-java" >> "$GITHUB_ENV"
 
       - name: Java renderer cache (restore)
         id: java-cache
@@ -610,8 +610,6 @@ jobs:
     if: needs.scope.outputs.cli == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      GOFASTR_JAVA_CACHE: ${{ runner.temp }}/gofastr-java
     strategy:
       fail-fast: false
       matrix:
@@ -641,6 +639,7 @@ jobs:
         run: |
           ver=$( (javac -version 2>&1; ls -1 "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/platforms" 2>/dev/null | sort) | sha256sum | cut -c1-12 )
           echo "key=$ver" >> "$GITHUB_OUTPUT"
+          echo "GOFASTR_JAVA_CACHE=$RUNNER_TEMP/gofastr-java" >> "$GITHUB_ENV"
 
       - name: Java renderer cache (restore)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -703,8 +702,6 @@ jobs:
     if: needs.scope.outputs.macos_desktop == 'true'
     runs-on: macos-latest
     timeout-minutes: 20
-    env:
-      GOFASTR_SWIFT_CACHE: ${{ runner.temp }}/gofastr-swift
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -731,6 +728,7 @@ jobs:
         run: |
           ver=$( (xcrun swiftc --version; xcrun --sdk macosx --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
           echo "key=$ver" >> "$GITHUB_OUTPUT"
+          echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
 
       - name: Swift object cache (restore)
         id: swift-cache
@@ -824,8 +822,6 @@ jobs:
     if: needs.scope.outputs.macos_uikit == 'true' || needs.scope.outputs.macos_canvas == 'true' || needs.scope.outputs.macos_blockeditor == 'true'
     runs-on: macos-latest
     timeout-minutes: 20
-    env:
-      GOFASTR_SWIFT_CACHE: ${{ runner.temp }}/gofastr-swift
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -854,6 +850,7 @@ jobs:
           sim_ver=$( (xcrun swiftc --version; xcrun --sdk iphonesimulator --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
           echo "key=$mac_ver" >> "$GITHUB_OUTPUT"
           echo "sim_key=$sim_ver" >> "$GITHUB_OUTPUT"
+          echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
 
       - name: Swift object cache (restore)
         id: swift-cache
@@ -1021,7 +1018,6 @@ jobs:
       GOFASTR_TEST_ALL: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
       GOFASTR_AFFECTED_DIFF_BASE: "1"
-      GOFASTR_SWIFT_CACHE: ${{ runner.temp }}/gofastr-swift
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1052,6 +1048,7 @@ jobs:
         run: |
           ver=$( (xcrun swiftc --version; xcrun --sdk iphoneos --show-sdk-build-version; xcrun --sdk iphonesimulator --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
           echo "key=$ver" >> "$GITHUB_OUTPUT"
+          echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
 
       - name: Swift object cache (restore)
         id: swift-cache
