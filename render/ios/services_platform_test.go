@@ -2751,6 +2751,7 @@ func TestBluetoothLEWiring(t *testing.T) {
 			"scanForPeripherals(",
 			"withServices: services",
 			"stopScan()",
+			"forMode: .common",
 		},
 		"GofastrComponents.swift": {`"bluetooth-le/v1"`},
 	}, "%s is missing bluetooth-le wiring")
