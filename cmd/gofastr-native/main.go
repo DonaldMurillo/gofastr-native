@@ -101,7 +101,7 @@ Flags (build, run):
   --contacts        enable opt-in READ_CONTACTS provider access for multi-field and multi-contact selection (native Android)
   --secure-storage  enable Keychain/Keystore storage and authentication
   --network-status  enable Android one-shot network status
-  --bluetooth-le    enable foreground Bluetooth LE discovery on native iOS and Android 12+
+  --bluetooth-le    enable foreground Bluetooth LE discovery and GATT on native iOS and Android 12+
   --bluetooth-usage Bluetooth purpose text (NSBluetoothAlwaysUsageDescription); required with --bluetooth-le on iOS
   --android-local-network  enable foreground local network permission requests on native Android
   --android-target-api  Android target SDK (default 35, minimum 24)

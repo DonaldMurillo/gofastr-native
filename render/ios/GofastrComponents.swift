@@ -680,7 +680,7 @@ struct MobileHelloNegotiation {
         "slider/v1",
         "progress/v1", "pdf-preview/v1", "print/v1",
         "table/v1", "grid/v1", "rich-text/v1",
-        "sectioned-list/v1", "list-reorder/v1", "store-review/v1", "app-settings/v1", "keep-awake/v1", "screen-orientation/v1", "status-bar/v1", "window-brightness/v1", "bluetooth-le/v1",
+        "sectioned-list/v1", "list-reorder/v1", "store-review/v1", "app-settings/v1", "keep-awake/v1", "screen-orientation/v1", "status-bar/v1", "window-brightness/v1", "bluetooth-le/v1", "bluetooth-le-gatt/v1",
         "notification-actions/v1", "passkeys/v1",
         "widget-actions/v1", "quick-actions/v1", "spotlight/v1",
         "view/v1", "view-patch/v1", "viewport/v1"
@@ -847,6 +847,16 @@ struct MobileHelloNegotiation {
         operations.removeValue(forKey: capability)
         if capability == "notification-actions/v1" {
             _ = removeOperations(["inline-reply"], for: "notifications/v1")
+        }
+        if capability == "bluetooth-le-gatt/v1" {
+            if let ops = operations["bluetooth-le/v1"], ops.contains("scan") {
+                operations["bluetooth-le/v1"] = ["scan"]
+            } else {
+                operations.removeValue(forKey: "bluetooth-le/v1")
+            }
+        }
+        if capability == "bluetooth-le/v1" {
+            capabilities.removeValue(forKey: "bluetooth-le-gatt/v1")
         }
         return true
     }

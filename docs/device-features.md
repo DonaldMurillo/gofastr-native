@@ -34,7 +34,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Remote push | `ServiceRequest.Push` | Firebase Cloud Messaging and a private inbox (`--push-config`, `--push-libraries`) | APNs registration and tap routing (`--push`); no inbox |
 | [Speech and offline limits](speech.md#processing-policy) | `ServiceRequest.Speech` | TextToSpeech and one-utterance SpeechRecognizer; [local voices and language packs](speech.md#android) | AVSpeechSynthesizer and one-utterance SFSpeechRecognizer; [purpose strings and local assets](speech.md#uikit) |
 | Background refresh | `ServiceRequest.Refresh` | Periodic JobScheduler job; see [background refresh](background-refresh.md) | BGAppRefreshTask |
-| Bluetooth LE discovery | `ServiceRequest.BluetoothLE` (`scan`) | [Core BLE scanner](android.md#bluetooth-le-discovery) on Android 12+ (`--bluetooth-le`, `bluetooth-le/v1`) | [CoreBluetooth `CBCentralManager`](../render/ios/docs/services.md#bluetooth-le) (`--bluetooth-le --bluetooth-usage`, `bluetooth-le/v1`, UIKit only) |
+| Bluetooth LE discovery and GATT | `ServiceRequest.BluetoothLE` (`scan`, `connect`, `disconnect`, `read`, `write`, `read-notifications`) | [Core BLE scanner and GATT](android.md#bluetooth-le-discovery) on Android 12+ (`--bluetooth-le`, `bluetooth-le/v1`, `bluetooth-le-gatt/v1`) | [CoreBluetooth `CBCentralManager` and `CBPeripheral`](../render/ios/docs/services.md#bluetooth-le) (`--bluetooth-le --bluetooth-usage`, `bluetooth-le/v1`, `bluetooth-le-gatt/v1`, UIKit only) |
 
 On Windows, the Win32 and GPU renderers support `text-to-speech/v1` (`speak`)
 when a SAPI5 voice is available. See [Windows speech](speech.md#windows-win32-and-gpu).

@@ -72,7 +72,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		fs:                        fs,
 		iosPasskeysRPID:           iosPasskeys,
 		networkStatus:             fs.Bool("network-status", false, "enable Android network status queries"),
-		bluetoothLE:               fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery on native iOS and Android 12+"),
+		bluetoothLE:               fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery and GATT on native iOS and Android 12+"),
 		bluetoothUsage:            fs.String("bluetooth-usage", "", "Bluetooth purpose text (NSBluetoothAlwaysUsageDescription); required with --bluetooth-le on iOS"),
 		androidLocalNetwork:       fs.Bool("android-local-network", false, "enable local network permission requests on native Android"),
 		androidTargetAPI:          fs.Int("android-target-api", defaultAndroidTargetAPI, "Android target SDK version"),

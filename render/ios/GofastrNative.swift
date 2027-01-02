@@ -834,6 +834,7 @@ final class MobileHost {
             "photos/v1": backend.fileStreams != nil ? "available" : "unavailable"
         ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
             .merging(["passkeys/v1": backend.passkeys.isAvailable ? "available" : "unavailable"]) { _, service in service }
+            .merging(GofastrServiceRunner.bluetoothLEOperations.contains("connect") ? ["bluetooth-le-gatt/v1": "available"] : [:]) { _, service in service }
             .merging(MobileFileExtensions.capabilities()) { current, service in current == "available" ? current : service }
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
@@ -898,7 +899,7 @@ final class MobileHost {
             operations["window-brightness/v1"] = ["set", "reset"].filter { GofastrServiceRunner.windowBrightnessOperations.contains($0) }
         }
         if capabilities["bluetooth-le/v1"] == "available" {
-            operations["bluetooth-le/v1"] = ["scan"].filter { GofastrServiceRunner.bluetoothLEOperations.contains($0) }
+            operations["bluetooth-le/v1"] = ["scan", "connect", "disconnect", "read", "write", "read-notifications"].filter { GofastrServiceRunner.bluetoothLEOperations.contains($0) }
         }
         if capabilities["system-handoff/v1"] == "available" { operations["system-handoff/v1"] = GofastrServiceRunner.handoffOperations }
         if viewport == nil { viewport = MobileViewport.current(in: nil) }

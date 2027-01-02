@@ -2,21 +2,28 @@
 
 ## Unreleased
 
-- UIKit supports [foreground Bluetooth LE discovery](../../render/ios/docs/services.md#bluetooth-le)
-  through `bluetooth-le/v1` (`scan`) using CoreBluetooth (`CBCentralManager`),
-  gated on a nonempty `NSBluetoothAlwaysUsageDescription` in `Info.plist`
-  (`--bluetooth-le --bluetooth-usage "..."` on iOS builds) so capability
-  discovery never instantiates `CBCentralManager`, never prompts, and never
-  crashes when the key is absent. Scans enforce requested 128-bit `serviceUUIDs`
-  filtering (expanding 16-bit and 32-bit CoreBluetooth `CBUUID` values),
-  `durationMillis` and `maxResults` bounds, RSSI range checks, peripheral
-  deduplication with process-scoped opaque HMAC `ble-...` device IDs derived
-  from `peripheral.identifier`, permission-prompt preservation across transient
-  scene inactivity, and immediate `stopScan()` teardown on timeout,
-  cancellation, screen disappearance, backgrounding, termination, or renderer
-  stop. The iOS WebView bridge remains isolated. Go tests, CLI flag/plist
-  checks, and macOS Swift contract/compile checks cover the implementation;
-  physical-device BLE radio and permission verification is NOT RUN
+- UIKit supports [foreground Bluetooth LE discovery and bounded GATT operations](../../render/ios/docs/services.md#bluetooth-le)
+  through `bluetooth-le/v1` and `bluetooth-le-gatt/v1` (`scan`, `connect`,
+  `disconnect`, `read`, `write`, `read-notifications`) using CoreBluetooth
+  (`CBCentralManager` and `CBPeripheral`), gated on a nonempty
+  `NSBluetoothAlwaysUsageDescription` in `Info.plist` (`--bluetooth-le
+  --bluetooth-usage "..."` on iOS builds) so capability discovery never
+  instantiates `CBCentralManager`, never prompts, and never crashes when the key
+  is absent. Discovery enforces requested 128-bit `serviceUUIDs` filtering
+  (expanding 16-bit and 32-bit CoreBluetooth `CBUUID` values), `durationMillis`
+  and `maxResults` bounds, RSSI range checks, peripheral deduplication with
+  process-scoped opaque HMAC `ble-...` device IDs derived from
+  `peripheral.identifier`, and permission-prompt preservation across transient
+  scene inactivity. GATT maintains a bounded session table (at most 4 concurrent
+  opaque `bles-...` sessions), performs two-phase service and characteristic
+  discovery with timeouts, supports `read`, `write` (with response and
+  backpressured without-response), and bounded `read-notifications` (up to 32
+  packets / 15 s with 5 s disable confirmation), rejects unknown/stale session
+  IDs, and tears down scans and disconnects all active peripherals on screen
+  disappearance, backgrounding, radio loss, termination, or renderer stop. The
+  iOS WebView bridge remains isolated. Go tests, CLI flag/plist checks, and
+  macOS Swift contract/compile checks cover the implementation; physical-device
+  BLE radio, permission, and peripheral GATT verification is NOT RUN
   (`real-device-required`).
 - UIKit supports [display brightness](../../render/ios/docs/services.md#display-brightness)
   through `window-brightness/v1` (`set`, `reset`) using
