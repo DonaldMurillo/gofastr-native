@@ -111,6 +111,36 @@ affects the entire display rather than an isolated window:
 Physical-device backlight verification (including Control Center interaction and
 auto-brightness) remains pending real hardware (`VerifyRealDevice`).
 
+## Foreground video playback
+
+Check `contract.OperationSupport(nativeui.CapabilityVideo, operation)` for
+`nativeui.SupportAvailable` before authoring `Screen.Video`. UIKit advertises
+`video/v1` with `play-local`, `play-stream`, and `seek`, and keeps the iOS
+WebView bridge isolated. Picture-in-Picture is not advertised on UIKit; Go
+strips `allowPictureInPicture` on the wire and `AVPlayerViewController` disables
+PiP (`allowsPictureInPicturePlayback = false`,
+`canStartPictureInPictureAutomaticallyFromInline = false`) and Lock Screen
+metadata publication (`updatesNowPlayingInfoCenter = false`).
+
+- `GofastrVideo.swift` validates every source on iOS before loading an
+  `AVPlayerItem`: local paths must pass relative syntax checks and
+  segment-by-segment POSIX `lstat`/`realpath` containment inside
+  `Application Support/app` (rejecting traversal, escaping symlinks, dangling
+  symlinks, directories, and unreadable files), and stream URLs must use
+  credential-free `https://`.
+- `MobileVideoPlayerView` embeds `AVPlayerViewController` as a child view
+  controller of `NativeScreenController` with VoiceOver labels derived from
+  `PosterLabel`, `Title`, or `"Video player"` and bounded safe error banners.
+- Playback activates `AVAudioSession` (`.playback` / `.moviePlayback`) only
+  while visible and playing. Leaving the screen (outside the player’s own
+  fullscreen transition), presenting a modal sheet, audio interruptions,
+  headphone unplug (`oldDeviceUnavailable`), backgrounding, protected-screen
+  retirement, or disposal pause playback, release the audio session, and fence
+  late KVO/notification callbacks via a monotonic generation counter.
+
+Physical-device hardware video decode, streaming, and audio-interruption
+verification remains pending real hardware (`VerifyRealDevice`).
+
 ## Snapshots and speech
 
 UIKit advertises [network status](../../../docs/network-status.md) and
