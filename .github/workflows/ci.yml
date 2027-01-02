@@ -912,29 +912,15 @@ jobs:
           if [ "$RUN_UIKIT" = true ]; then pkgs+=(./render/ios); test_files+=(render/ios/*_test.go); fi
           if [ "$RUN_CANVAS" = true ]; then pkgs+=(./extension/canvas); test_files+=(extension/canvas/*_test.go); fi
           if [ "$RUN_BLOCKEDITOR" = true ]; then pkgs+=(./extension/blockeditor); test_files+=(extension/blockeditor/*_test.go); fi
-          pattern=$(awk '
-            /^\/\/gofastr:ci-uikit([[:space:]]|$)/ { mark=1; next }
-            mark && /^func Test[A-Za-z0-9_]+\(/ {
-              sub(/^func /, ""); sub(/\(.*/, "");
-              if (seen[$0]++) { mark=0; next }
-              out = (out == "" ? $0 : out "|" $0)
-              mark=0; next
-            }
-            { mark=0 }
-            END { print out }
-          ' "${test_files[@]}")
-          if [ -z "$pattern" ]; then
-            echo "::error::no //gofastr:ci-uikit tests found in ${pkgs[*]}"
-            exit 1
-          fi
-          go test -v -count=1 -p 2 -timeout=15m "${pkgs[@]}" -run "^(${pattern})\$"
+          pattern=$(scripts/marked-tests.sh ci-uikit "${test_files[@]}")
+          go test -v -count=1 -p 2 -timeout=15m "${pkgs[@]}" -run "$pattern"
 
       - name: Optimized UIKit simulator library and WMO compiles
         id: test-opt
         if: needs.scope.outputs.macos_uikit == 'true'
-        run: >-
-          go test -v -count=1 -timeout=12m ./render/ios
-          -run '^(TestComponentsUIKitOptimizedCompiles|TestFileStreamsUIKitSimulatorCompile)$'
+        run: |
+          pattern=$(scripts/marked-tests.sh ci-uikit-optimized render/ios/*_test.go)
+          go test -v -count=1 -timeout=12m ./render/ios -run "$pattern"
 
       - name: Save Go module cache (main only)
         if: github.ref == 'refs/heads/main' && steps.gomod-cache.outputs.cache-hit != 'true'

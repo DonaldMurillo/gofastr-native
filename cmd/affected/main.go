@@ -48,6 +48,7 @@ var alwaysAll = []string{
 	".github/workflows/verification.yml",
 	"scripts/go-cache-prune.sh",
 	"scripts/go-test-shard.sh",
+	"scripts/marked-tests.sh",
 	"scripts/coverage-floors.sh",
 	"Makefile",
 }

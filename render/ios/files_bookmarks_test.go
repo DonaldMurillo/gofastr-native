@@ -86,6 +86,7 @@ func TestBookmarkSourceContracts(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestBookmarkUIKitSimulatorZeroWarnings(t *testing.T) {
 	checkStrictFoundation(t, "iphonesimulator", "iOS bookmark Foundation sources failed simulator -warnings-as-errors typecheck",
 		"GofastrComponents.swift", "GofastrFiles.swift", "GofastrFileStreams.swift", "GofastrBookmarks.swift")
@@ -94,17 +95,20 @@ func TestBookmarkUIKitSimulatorZeroWarnings(t *testing.T) {
 		"GofastrForeground.swift", "GofastrNative.swift", "GofastrComponents.swift")
 }
 
+//gofastr:no-ci
 func TestBookmarkSwiftStoreAndNegotiation(t *testing.T) {
 	runFoundationChecks(t, "bookmark-store-checks", "", swiftScopeSpy+"\n"+bookmarkStoreChecks,
 		"document bookmark store checks do not compile", "document bookmark store or negotiation regression", nil)
 }
 
+//gofastr:no-ci
 func TestBookmarkPickerLifecycleAndRollback(t *testing.T) {
 	executable := prepareFilePickerLifecycle(t, "bookmark-lifecycle-checks", bookmarkPickerLifecycleChecks, false)
 	runExecutableScenarios(t, executable, "bookmark lifecycle scenario %q failed: %v\n%s",
 		"unsupported", "user-cancel", "background-rollback", "owner-rollback", "stop-drain-rollback", "reopen-cancel", "single-active")
 }
 
+//gofastr:no-ci
 func TestBookmarkUIKitCatalystEndToEnd(t *testing.T) {
 	requireSwift(t)
 	workDir := t.TempDir()
@@ -304,6 +308,7 @@ func TestFolderImportSourceContracts(t *testing.T) {
 	}, "%s lost a folder-import contract")
 }
 
+//gofastr:no-ci
 func TestFolderImportUIKitSimulatorZeroWarnings(t *testing.T) {
 	checkStrictFoundation(t, "macosx", "iOS folder-import Foundation sources failed macOS -warnings-as-errors typecheck",
 		"GofastrComponents.swift", "GofastrFiles.swift", "GofastrFileStreams.swift", "GofastrFolderImport.swift")
@@ -312,6 +317,7 @@ func TestFolderImportUIKitSimulatorZeroWarnings(t *testing.T) {
 		"GofastrForeground.swift", "GofastrNative.swift", "GofastrComponents.swift")
 }
 
+//gofastr:no-ci
 func TestFolderImportSwiftPolicyAndHardening(t *testing.T) {
 	requireSwift(t)
 	directory := t.TempDir()
@@ -334,6 +340,7 @@ func TestFolderImportSwiftPolicyAndHardening(t *testing.T) {
 		"folder import policy or security hardening regression", sources, []string{workRoot})
 }
 
+//gofastr:no-ci
 func TestFolderImportUIKitCatalystEndToEnd(t *testing.T) {
 	ctx := t.Context()
 	scratchRoot, fixturesRoot := t.TempDir(), t.TempDir()
@@ -500,6 +507,7 @@ func TestFileStreamsSwiftContracts(t *testing.T) {
 		"file stream checks do not compile", "file stream or multi-file import regression", nil)
 }
 
+//gofastr:ci-uikit-optimized
 func TestFileStreamsUIKitSimulatorCompile(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
@@ -558,6 +566,7 @@ func TestStreamedFilePickerLifecycle(t *testing.T) {
 		"suspend", "owner", "export", "published-export", "locked-export", "blocked-export")
 }
 
+//gofastr:no-ci
 func TestFilesWireAndBoundedAccess(t *testing.T) {
 	runFoundationChecks(t, "files-checks", "", filesChecks,
 		"file checks do not compile", "file wire, bounded I/O, or result lifecycle regression", nil)
@@ -605,6 +614,7 @@ func TestFilesForegroundAndSettlementContract(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestIncomingSharesExecutableInbox(t *testing.T) {
 	requireSwift(t)
 	directory := t.TempDir()

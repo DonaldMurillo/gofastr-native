@@ -16,6 +16,7 @@ func rendererSwift(t *testing.T) []string {
 	return sources
 }
 
+//gofastr:no-ci
 func TestSkeletonsTypeCheckAgainstUIKitRenderer(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {

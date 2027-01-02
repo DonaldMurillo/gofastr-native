@@ -204,6 +204,7 @@ func TestUIKitNotificationReplyDelivery(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestUIKitNotificationsSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -271,6 +272,7 @@ func TestUIKitNotificationsSwiftContracts(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestUIKitNotificationRunnerDeallocRollback(t *testing.T) {
 	runUIKitCatalystChecks(t, iosNotificationRunnerDeallocChecks)
 }
@@ -366,6 +368,7 @@ func TestPushInboxSwiftCallbacks(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestClipboardFilesSwiftExecutableFixtures(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -477,6 +480,7 @@ func TestClipboardFilesSwiftExecutableFixtures(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestClipboardFilesIOSSimulatorCompileNoWarnings(t *testing.T) {
 	dir := t.TempDir()
 	args := append(uikitSimulatorArguments(t, dir, "-O", "-emit-library", "-module-name", "GofastrNative", "-parse-as-library"),

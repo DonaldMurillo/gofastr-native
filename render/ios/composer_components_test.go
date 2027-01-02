@@ -23,6 +23,7 @@ func TestUIKitComposerRuntime(t *testing.T) {
 	runUIKitCatalystChecks(t, composerRuntimeChecks)
 }
 
+//gofastr:no-ci
 func TestUIKitComposerImagePasteService(t *testing.T) {
 	t.Parallel()
 	const paste = "composer_paste_image"
@@ -73,11 +74,13 @@ func TestUIKitComposerImagePasteService(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestComponentsWireRoutesAndState(t *testing.T) {
 	runFoundationChecks(t, "component-checks", "", componentChecks,
 		"component checks do not compile", "wire, selection, date, route, or metadata regression", nil)
 }
 
+//gofastr:ci-uikit-optimized
 func TestComponentsUIKitOptimizedCompiles(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
@@ -129,6 +132,7 @@ func TestComponentsUIKitContracts(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestRenderingComponentsSwiftLifecycleAndEvents(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -137,6 +141,7 @@ func TestRenderingComponentsSwiftLifecycleAndEvents(t *testing.T) {
 		"rendering component executable does not compile", "component bounds, keyed retention, event allowlist, or disposal regression", args, nil)
 }
 
+//gofastr:no-ci
 func TestRenderingComponentsMediaUIKitOptimizedCompiles(t *testing.T) {
 	compileExtUIKitLib(t, "GofastrMediaChecks", "../../extension/media/GofastrMedia.swift",
 		"import UIKit\nfunc installGeneratedMediaCatalog() {\n precondition(GofastrMediaComponent.name == \"gofastr.media/v1\")\n precondition(GofastrMediaComponent.capabilities() == [\"gofastr.media/v1\": \"available\"])\n MobileComponentExtensions.install([GofastrMediaComponent.self])\n MobileFileExtensions.install([])\n}\n",
@@ -171,6 +176,7 @@ func TestRenderingComponentsHostContracts(t *testing.T) {
 		"pushViewController", "openDestination", "UIApplication.shared.open", "host.", "notes/", `send("`)
 }
 
+//gofastr:no-ci
 func TestExtensionHostEventsAndResultsFoundation(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -178,10 +184,12 @@ func TestExtensionHostEventsAndResultsFoundation(t *testing.T) {
 		"compile extension host checks", "run extension host checks", swiftSources(t, dir, Sources, rendererSourceFiles...), nil)
 }
 
+//gofastr:no-ci
 func TestSwiftUIBridgeAndAsyncServiceFactory(t *testing.T) {
 	runUIKitCatalystChecks(t, swiftUIBridgeCatalystChecks)
 }
 
+//gofastr:no-ci
 func TestPDFPreviewAndPrintSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -200,6 +208,7 @@ func TestPDFPreviewAndPrintSwiftContract(t *testing.T) {
 		"PDF preview, printing policy, lifecycle, or legacy hello regression", sources, []string{fixturePath})
 }
 
+//gofastr:no-ci
 func TestPDFPreviewAndPrintUIKitSimulatorCompiles(t *testing.T) {
 	compileExtUIKitLib(t, "GofastrPDFPrintChecks", "../../extension/media/GofastrMedia.swift",
 		pdfPrintUIKitProbe, "libGofastrPDFPrintChecks.dylib", "UIKit simulator build for PDF preview and printing must compile and link")
@@ -239,6 +248,7 @@ func TestPDFPreviewAndPrintSourceWiring(t *testing.T) {
 	forbidTokens(t, mediaSource, "GofastrMedia.swift must not mount interactive", "import PDFKit", "PDFView")
 }
 
+//gofastr:no-ci
 func TestPDFPreviewUIKitMounted(t *testing.T) {
 	device := os.Getenv("GOFASTR_PDF_UIKIT_DEVICE")
 	if device == "" {
@@ -247,6 +257,7 @@ func TestPDFPreviewUIKitMounted(t *testing.T) {
 	runMountedUIKitTests(t, device, "NO", writePDFUIKitRouteFixture, "testdata/PDFUIKitTests.swift", "../../extension/media/GofastrMedia.swift")
 }
 
+//gofastr:no-ci
 func TestNavigationAndSheetsUIKitMounted(t *testing.T) {
 	device := os.Getenv("GOFASTR_UIKIT_DEVICE")
 	if device == "" {

@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -36,9 +35,7 @@ func swiftMethodBody(t *testing.T, source, signature string) string {
 
 func runSwiftComponentsDriver(t *testing.T, binName string, wireData []byte, driver, wantPass string, withCache bool) {
 	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("Swift host checks require macOS")
-	}
+	requireMac(t, "Swift host checks require macOS")
 	swiftc, err := exec.LookPath("swiftc")
 	if err != nil {
 		t.Skip("swiftc unavailable")
@@ -151,6 +148,7 @@ func TestUIKitViewRefreshSurvivesDisappear(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestUIKitViewTreeSwiftDecodeAndSwirl(t *testing.T) {
 	def := extension.Definition{
 		Manifest: extension.Manifest{
@@ -199,12 +197,14 @@ func TestUIKitViewTreeSwiftDecodeAndSwirl(t *testing.T) {
 	runSwiftComponentsDriver(t, "viewtest", []byte(wire), viewTreeSwirlDriver, "PASS: view/v1", false)
 }
 
+//gofastr:no-ci
 func TestUIKitViewTreeCompilesWithIOSSimulatorSDK(t *testing.T) {
 	dir := t.TempDir()
 	args := append(uikitSimulatorArguments(t, dir, "-typecheck"), swiftDirectorySources(t, dir, Sources)...)
 	requireXcrun(t, "iOS simulator swiftc typecheck failed", args...)
 }
 
+//gofastr:no-ci
 func TestMobileServiceResultExtensionWireRoundTrip(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -620,6 +620,7 @@ func TestUIKitViewLocalStateAndSequences(t *testing.T) {
 	runUIKitCatalystChecks(t, viewLocalStateChecks)
 }
 
+//gofastr:no-ci
 func TestUIKitToastSpacerSwipeAndLargeTitleScroll(t *testing.T) {
 	t.Parallel()
 	rt := newTestRuntime(t, "/", nativeui.Route{
@@ -734,6 +735,7 @@ func TestViewportSwiftContract(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestScreenLocalizationSwiftContract(t *testing.T) {
 	t.Parallel()
 	requireTokenMap(t, map[string][]string{
@@ -795,6 +797,7 @@ print("LOCALIZATION_OK")
 	runSwiftComponentsDriver(t, "loc_check", wire, driver, "LOCALIZATION_OK", true)
 }
 
+//gofastr:no-ci
 func TestTabBadgeSwiftContract(t *testing.T) {
 	t.Parallel()
 	requireTokenMap(t, map[string][]string{

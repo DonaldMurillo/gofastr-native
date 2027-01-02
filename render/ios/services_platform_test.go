@@ -59,6 +59,7 @@ func assertNativeOnlyDispatch(t *testing.T, capName, dispatchSnippet string) {
 	}
 }
 
+//gofastr:no-ci
 func TestPasskeysSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -141,6 +142,7 @@ func TestPasskeysSwiftContracts(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestPasskeysUIKitWiringAndSimulatorCompile(t *testing.T) {
 	requireTokenMap(t, map[string][]string{
 		"GofastrPasskeys.swift": {
@@ -175,6 +177,7 @@ func TestPasskeysUIKitWiringAndSimulatorCompile(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestServicesSwiftWireBoundsAndOneShotLifecycle(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -287,6 +290,7 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestStoreReviewSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -328,6 +332,7 @@ func TestStoreReviewUIKitWiringAndGuards(t *testing.T) {
 	forbidTokens(t, readSource(t, Sources, "GofastrStoreReview.swift"), "GofastrStoreReview.swift must not log", "NSLog(", "print(", "os_log(", "Logger(")
 }
 
+//gofastr:no-ci
 func TestReliabilitySwiftCheckpointOrderingAndRestoration(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -370,6 +375,7 @@ func TestUIKitAppEventWiring(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestWebLinksSwiftContracts(t *testing.T) {
 	requireSwift(t)
 	app := mustVal(nativeui.New("/",
@@ -399,6 +405,7 @@ func TestWebLinksSwiftContracts(t *testing.T) {
 	runFoundationChecks(t, "web-link-checks", "", webLinkChecks, "web link checks do not compile", "web link handoff or route admission regression", nil, path)
 }
 
+//gofastr:no-ci
 func TestCalendarSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -432,6 +439,7 @@ func TestCalendarSourceContract(t *testing.T) {
 	}, "%s lost calendar contract")
 }
 
+//gofastr:no-ci
 func TestLocationSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -456,6 +464,7 @@ func TestLocationSwiftContract(t *testing.T) {
 	must(t, (location.Request{Operation: location.Current}).Accept(*result.Location))
 }
 
+//gofastr:no-ci
 func TestLocationUIKitTypechecks(t *testing.T) {
 	dir := t.TempDir()
 	requireXcrun(t, "location adapter and service runner must compile without Go bindings",
@@ -525,6 +534,7 @@ func TestSystemHandoffWiring(t *testing.T) {
 	}, "%s is missing system handoff wiring")
 }
 
+//gofastr:no-ci
 func TestBrowserUI(t *testing.T) {
 	device := os.Getenv("GOFASTR_BROWSER_UI_DEVICE")
 	if device == "" {
@@ -546,6 +556,7 @@ func TestBrowserUI(t *testing.T) {
 	must(t, err)
 }
 
+//gofastr:no-ci
 func TestSecureStorageSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -563,6 +574,7 @@ func TestSecureStorageSwiftContract(t *testing.T) {
 		swiftSources(t, dir, Sources, "GofastrSecureStorage.swift"), []string{fixturePath})
 }
 
+//gofastr:no-ci
 func TestBackgroundRefreshSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -575,12 +587,14 @@ func TestBackgroundRefreshSwiftContract(t *testing.T) {
 		append([]string{"-O"}, swiftSources(t, dir, Sources, "GofastrBackgroundRefresh.swift")...), []string{fixturePath})
 }
 
+//gofastr:no-ci
 func TestMapsUIKitOptimizedCompiles(t *testing.T) {
 	compileExtUIKitLib(t, "GofastrMapsChecks", "../../extension/maps/GofastrMaps.swift",
 		"import UIKit\nfunc installMapsCatalog() {\n precondition(GofastrMapComponent.name == \"gofastr.maps/v1\")\n MobileComponentExtensions.install([GofastrMapComponent.self])\n}\n",
 		"libMaps.dylib", "maps-enabled UIKit library must compile and link")
 }
 
+//gofastr:no-ci
 func TestMapsFoundationDecode(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -588,6 +602,7 @@ func TestMapsFoundationDecode(t *testing.T) {
 	compileRunChecks(t, dir, "maps-checks", "import Foundation\n"+draftDTOs(t)+mapsFoundationChecks, "maps wire executable must compile", "maps payload regression", args, nil)
 }
 
+//gofastr:no-ci
 func TestWidgetSwiftContract(t *testing.T) {
 	requireSwift(t)
 	dir := t.TempDir()
@@ -618,6 +633,7 @@ func TestWidgetSwiftContract(t *testing.T) {
 	}
 }
 
+//gofastr:no-ci
 func TestWKWebViewServicesMounted(t *testing.T) {
 	device := os.Getenv("GOFASTR_UIKIT_DEVICE")
 	if device == "" {

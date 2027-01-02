@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -187,6 +188,32 @@ func TestVerificationWorkflowKeepsCoverage(t *testing.T) {
 		_, body, _ := strings.Cut(workflow, step)
 		body, _, _ = strings.Cut(body, "\n      - ")
 		mustErrLogIf(t, !strings.Contains(body, ".github/workflows/verification.yml"), "editing the workflow skips the step gated by %q", strings.TrimSpace(step))
+	}
+}
+
+// A _darwin_test.go file is not built on Linux, so a macOS job must run each
+// of its tests, or the test must say that none does.
+func TestEveryDarwinExtensionTestHasAJob(t *testing.T) {
+	root := filepath.Join("..", "..")
+	src, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
+	mustErr(t, err)
+	_, job, _ := strings.Cut(string(src), "\n  macos-extensions:")
+	listed, run, ok := strings.Cut(job, `"${ext_pkgs[@]}" \`)
+	match := regexp.MustCompile(`-run '([^']+)'`).FindStringSubmatch(run)
+	mustErrLogIf(t, !ok || match == nil, "ci.yml no longer runs the extension tests the way this test reads it")
+	inJob := regexp.MustCompile(match[1])
+	files, err := filepath.Glob(filepath.Join(root, "extension", "*", "*_darwin_test.go"))
+	mustErr(t, err)
+	mustErrLogIf(t, len(files) == 0, "no Darwin extension tests found")
+	for _, file := range files {
+		src, err := os.ReadFile(file)
+		mustErr(t, err)
+		dir := "./extension/" + filepath.Base(filepath.Dir(file)) + "\n"
+		for _, m := range regexp.MustCompile(`(?m)^(//gofastr:(?:ci-uikit|no-ci)\r?\n)?func (Test\w+)\(`).FindAllStringSubmatch(string(src), -1) {
+			if m[2] != "TestMain" && m[1] == "" && !(strings.Contains(listed, dir) && inJob.MatchString(m[2])) {
+				t.Errorf("%s: no CI job runs %s", file, m[2])
+			}
+		}
 	}
 }
 

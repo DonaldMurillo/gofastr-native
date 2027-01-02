@@ -152,6 +152,7 @@ func TestFormAndProgressControlsSwiftContracts(t *testing.T) {
 		"form, secure-text, slider, progress, or hello-downgrade contract regression", nil, fixturePath)
 }
 
+//gofastr:no-ci
 func TestFormAndProgressUIKitControlsCompileAndTypecheck(t *testing.T) {
 	directory := t.TempDir()
 	arguments := append(uikitSimulatorArguments(t, directory,
@@ -213,6 +214,7 @@ func TestUIKitSecureSettlementAndNegotiatedPreflight(t *testing.T) {
 	runUIKitCatalystChecks(t, secureSettlementPreflightChecks)
 }
 
+//gofastr:no-ci
 func TestUIKitCommittedSubmissionTargets(t *testing.T) {
 	for _, mode := range []string{"targets", "view-failed", "view-replace", "legacy", "paste"} {
 		t.Run(mode, func(t *testing.T) {
@@ -235,6 +237,7 @@ func (s *settlementDraftStore) Put(ctx context.Context, key string, snapshot beh
 	return s.DraftStore.Put(ctx, key, snapshot)
 }
 
+//gofastr:no-ci
 func TestUIKitRetainedDraftAfterCommittingService(t *testing.T) {
 	for _, outcome := range []string{"retained", "unsaved_changes", "draft"} {
 		t.Run(outcome, func(t *testing.T) {
@@ -297,6 +300,7 @@ func checkRetainedDraftAfterService(t *testing.T, outcome string) {
 	}
 }
 
+//gofastr:no-ci
 func TestUIKitSuspensionBeforeStreamActionReply(t *testing.T) {
 	route := nativeui.Route{
 		Path: "/controls",
@@ -848,6 +852,7 @@ func TestUIKitGridDisposalAndRefreshOwnership(t *testing.T) {
 	runUIKitCatalystChecks(t, gridDisposalRefreshChecks)
 }
 
+//gofastr:no-ci
 func TestPresentationWireAndSelectionState(t *testing.T) {
 	requireSwift(t)
 	directory := t.TempDir()
