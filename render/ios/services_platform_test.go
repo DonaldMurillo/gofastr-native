@@ -2907,7 +2907,8 @@ enum NFCChecks {
             MobileNFCRecord(kind: "mime", mimeType: #"text/plain; note=""; charset=utf-8;"#, payload: Data("ok".utf8).base64EncodedString())
         ]
         let preparedSemi = try MobileNFCCodec.encodeWriteMessage(quotedSemi)
-        precondition(try MobileNFCCodec.decodeReadMessage(preparedSemi.records, maxRecords: 4, maxRecordBytes: 128) == quotedSemi)
+        let decodedSemi = try MobileNFCCodec.decodeReadMessage(preparedSemi.records, maxRecords: 4, maxRecordBytes: 128)
+        precondition(decodedSemi == quotedSemi)
         for badMIME in [#"text/plain; name="unterminated"#, "text/plain; ;a=1", "text/plain; boundary=", #"text/plain; a="1" b="2""#, "text/plain; charset=utf-8; CHARSET=latin1"] {
             precondition(!MobileNFCCodec.isValidMIMEType(badMIME), "expected invalid MIME \(badMIME)")
         }
