@@ -1006,7 +1006,9 @@ and `MobileBackgroundJobCoordinator` lifecycle/generation fencing.
   records.
 - **Cross-launch reconciliation and reboot honesty**: `status` reconciles
   pending OS task identifiers with local per-job records (including interrupted
-  `running` recovery and durable cancellation intent). Because `BGTaskScheduler`
+  `running` recovery and durable cancellation intent). A launch that iOS
+  delivers after a cancel, even in a later process, ends without running the
+  job. Because `BGTaskScheduler`
   does not guarantee schedule survival across device reboots, iOS reports
   `persisted: false` (omitted) while retaining local run history across app
   launches.

@@ -2874,6 +2874,15 @@ enum BackgroundJobsChecks {
         }
     }
 
+    final class FailingFileManager: FileManager, @unchecked Sendable {
+        var failing = false
+
+        override func createDirectory(at url: URL, withIntermediateDirectories createIntermediates: Bool, attributes: [FileAttributeKey: Any]? = nil) throws {
+            if failing { throw CocoaError(.fileWriteOutOfSpace) }
+            try super.createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
+        }
+    }
+
     static func performSync(
         _ coordinator: MobileBackgroundJobCoordinator,
         _ request: MobileBackgroundJobRequest,
@@ -3174,6 +3183,53 @@ enum BackgroundJobsChecks {
         precondition(statusResultB?.backgroundJob?.scheduled == false && statusResultB?.backgroundJob?.phase == "cancelled")
         let storedAfterRaceB = MobileBackgroundJobStore(directory: storeDir).load(name: "sync")
         precondition(storedAfterRaceB?.phase == "cancelled")
+
+        let files = FailingFileManager()
+        func lateLaunch(afterRelaunch: Bool, beforeReady: (MobileBackgroundJobCoordinator) -> Void = { _ in }, _ setUp: (MobileBackgroundJobCoordinator) -> Void) -> (ran: Bool, phase: String?, cancelPending: Bool) {
+            let store = MobileBackgroundJobStore(directory: storeDir, fileManager: files)
+            let make = { MobileBackgroundJobCoordinator(configuration: { cfg }, scheduler: scheduler, store: store, now: { clock }, completionQueue: completionQueue) }
+            var target = make()
+            setUp(target)
+            scheduler.pendingIdentifiers.removeAll()
+            if afterRelaunch { target = make() }
+            let done = DispatchSemaphore(value: 0)
+            var start: (() -> Void)?
+            var ran = false, success = false, completions = 0
+            target.handleLaunch(
+                name: "sync",
+                ready: { start = $0 },
+                prepare: { _, _ in GofastrBackgroundJobWork(execute: { ran = true }, cancel: {}) },
+                installExpirationHandler: { _ in },
+                completeTask: { success = $0; completions += 1; done.signal() }
+            )
+            beforeReady(target)
+            start?()
+            precondition(done.wait(timeout: .now() + 5) == .success && completions == 1 && success == ran)
+            let record = store.load(name: "sync")
+            return (ran, record?.phase, record?.cancelPending ?? false)
+        }
+        let scheduleJob: (MobileBackgroundJobCoordinator) -> Void = { _ = performSync($0, oneShotReq.backgroundJob!) }
+        let cancelJob: (MobileBackgroundJobCoordinator) -> Void = { _ = performSync($0, cancelReq.backgroundJob!) }
+        for afterRelaunch in [false, true] {
+            precondition(lateLaunch(afterRelaunch: afterRelaunch) { scheduleJob($0); cancelJob($0) } == (false, "cancelled", false), "a launch after a cancel must not run")
+            precondition(lateLaunch(afterRelaunch: afterRelaunch) { scheduleJob($0); cancelJob($0); scheduleJob($0) } == (true, "succeeded", false), "a new schedule must run")
+        }
+        precondition(lateLaunch(afterRelaunch: true) {
+            scheduleJob($0)
+            var interrupted = MobileBackgroundJobStore(directory: storeDir).loadOrNew(name: "sync")
+            interrupted.cancelPending = true
+            precondition(MobileBackgroundJobStore(directory: storeDir).save(interrupted))
+        } == (false, "cancelled", false), "a saved cancel intent must survive until the launch")
+        precondition(lateLaunch(afterRelaunch: false, beforeReady: cancelJob, scheduleJob) == (false, "cancelled", false))
+        let unsavedSchedule: (MobileBackgroundJobCoordinator) -> Void = {
+            scheduleJob($0)
+            cancelJob($0)
+            files.failing = true
+            precondition(performSync($0, oneShotReq.backgroundJob!).status == "failed")
+            files.failing = false
+        }
+        precondition(lateLaunch(afterRelaunch: false, unsavedSchedule) == (true, "succeeded", false), "iOS accepted this schedule, so it must run")
+        precondition(lateLaunch(afterRelaunch: false) { unsavedSchedule($0); cancelJob($0) } == (false, "cancelled", false))
 
         var legacy = MobileHelloNegotiation(capabilities: ["background-jobs/v1": "available"], operations: [:])
         precondition(legacy.downgrade(commandError: "nativeui: invalid command"))

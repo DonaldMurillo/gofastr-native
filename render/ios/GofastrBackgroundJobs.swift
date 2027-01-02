@@ -411,6 +411,9 @@ final class MobileBackgroundJobCoordinator {
     private let completionQueue: DispatchQueue
     private var activeRuns: [String: ActiveRun] = [:]
     private var mutationRevisions: [String: UInt64] = [:]
+    /// Names whose latest schedule iOS accepted after any cancel, even if the
+    /// record could not be saved and still reads as cancelled.
+    private var submittedNames: Set<String> = []
 
     init(
         configuration: @escaping () -> MobileBackgroundJobConfiguration,
@@ -484,6 +487,7 @@ final class MobileBackgroundJobCoordinator {
                     deliver(Self.mapSubmitError(submitError))
                     return
                 }
+                self.submittedNames.insert(request.name)
                 self.bumpRevisionLocked(name: request.name)
                 let retiredWork = self.retireLocked(name: request.name)
                 if let retiredWork {
@@ -504,6 +508,7 @@ final class MobileBackgroundJobCoordinator {
                     deliver(MobileServiceResult(status: "failed", message: "The background job status could not be saved."))
                     return
                 }
+                self.submittedNames.remove(request.name)
                 self.scheduler.cancel(identifier: identifier)
                 let retiredWork = self.retireLocked(name: request.name)
                 if let retiredWork {
@@ -531,17 +536,29 @@ final class MobileBackgroundJobCoordinator {
         completeTask: @escaping (Bool) -> Void
     ) {
         let completion = MobileBackgroundJobTaskCompletion(completeTask)
-        let activeRun: ActiveRun = stateQueue.sync {
+        let admitted: ActiveRun? = stateQueue.sync {
             self.bumpRevisionLocked(name: name)
             let retiredPrevious = self.retireLocked(name: name)
             if let retiredPrevious {
                 self.workQueue.async { retiredPrevious.cancel() }
             }
-            let existing = self.store.loadOrNew(name: name)
+            var existing = self.store.loadOrNew(name: name)
+            let wasSubmitted = self.submittedNames.remove(name) != nil
+            if !wasSubmitted && (existing.cancelPending || existing.phase == MobileBackgroundJobValidation.phaseCancelled) {
+                // iOS had already delivered this launch when the cancel arrived,
+                // or the process ended before the cancel finished.
+                existing.markCancelled()
+                _ = self.store.save(existing)
+                return nil
+            }
             let generation = existing.generation.isEmpty ? UUID().uuidString.lowercased() : existing.generation
             let run = ActiveRun(name: name, generation: generation)
             self.activeRuns[name] = run
             return run
+        }
+        guard let activeRun = admitted else {
+            completion.finish(false)
+            return
         }
 
         installExpirationHandler { [weak self] in
