@@ -1326,6 +1326,13 @@ public final class GofastrNativeRenderer {
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)
+            self.host.foreground.suspendBluetoothLE(preservePermissionPrompt: true)
+            self.host.bluetoothLE.suspend(preservePermissionPrompt: true)
+        })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
+            guard !self.stopped, !self.privacyLockPending, self.host.active, !self.host.privacyShielded else { return }
+            self.host.bluetoothLE.resume()
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
