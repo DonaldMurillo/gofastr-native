@@ -19,6 +19,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private let orientationController: MobileScreenOrientationController?
     private let statusBarController: MobileStatusBarController?
     private let brightnessController: MobileWindowBrightnessController?
+    private let mediaControlsController: MobileMediaControlsController?
     private let audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)?
     private let queue: DispatchQueue
     private let notifications: MobileNotificationCoordinator
@@ -65,6 +66,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
          orientationController: MobileScreenOrientationController? = nil,
          statusBarController: MobileStatusBarController? = nil,
          brightnessController: MobileWindowBrightnessController? = nil,
+         mediaControlsController: MobileMediaControlsController? = nil,
          composerImagePasteToken: Int? = nil,
          audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)? = nil,
          queue: DispatchQueue? = nil,
@@ -81,6 +83,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         self.orientationController = orientationController
         self.statusBarController = statusBarController
         self.brightnessController = brightnessController
+        self.mediaControlsController = mediaControlsController
         self.audioRoutePickerPresenterFactory = audioRoutePickerPresenterFactory
         self.queue = queue ?? DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
         self.notifications = notificationCoordinator
@@ -112,6 +115,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             "screen-orientation/v1": screenOrientationOperations.isEmpty ? "unavailable" : "available",
             "status-bar/v1": statusBarOperations.isEmpty ? "unavailable" : "available",
             "window-brightness/v1": windowBrightnessOperations.isEmpty ? "unavailable" : "available",
+            "media-controls/v1": "available",
             "system-handoff/v1": handoffOperations.isEmpty ? "unavailable" : "available",
             "ar/v1": "available",
             "audio/v1": "available",
@@ -188,7 +192,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         queue.async {
             let decoded = Result { () throws -> MobileServiceRequest in
                 let request = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(requestJSON.utf8))
-                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil {
+                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil || request.mediaControls != nil {
                     throw MobileServiceFailure.unsupported
                 }
                 if request.passkey != nil, !allowPasskeys {
@@ -248,7 +252,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.handoff != nil || request.print != nil || request.storeReview != nil || request.passkey != nil || request.audioRoute != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil {
+        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.handoff != nil || request.print != nil || request.storeReview != nil || request.passkey != nil || request.audioRoute != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil || request.mediaControls != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
@@ -336,6 +340,21 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 hasScreen: MobileWindowBrightnessEnvironment.screen(for: window) != nil,
                 readBrightness: { MobileWindowBrightnessEnvironment.readBrightness(for: window) },
                 writeBrightness: { MobileWindowBrightnessEnvironment.writeBrightness($0, for: window) }
+            )
+            finish(token, result)
+            return
+        }
+        if let mediaControls = request.mediaControls {
+            guard let presenter,
+                  let controller = mediaControlsController ?? (presenter as? NativeScreenController)?.mediaControlsController else {
+                finish(token, MobileServiceResult(status: "cancelled", message: "The screen left the foreground."))
+                return
+            }
+            let canApply = canPresent && presenter.viewIfLoaded?.window != nil && presenter.presentedViewController == nil
+            let result = controller.perform(
+                mediaControls,
+                canApply: canApply,
+                supportsBackgroundAudio: MobileMediaControlsEnvironment.supportsBackgroundAudio
             )
             finish(token, result)
             return

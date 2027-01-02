@@ -90,6 +90,7 @@ struct MobileServiceRequest: Codable {
     var orientation: MobileScreenOrientationRequest? = nil
     var statusBar: MobileStatusBarRequest? = nil
     var brightness: MobileWindowBrightnessRequest? = nil
+    var mediaControls: MobileMediaControlsRequest? = nil
     var handoff: MobileSystemHandoffRequest? = nil
     let clipboard: MobileClipboardRequest?
     let audio: MobileAudioRequest?
@@ -119,7 +120,7 @@ struct MobileServiceRequest: Codable {
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, appSettings != nil, keepAwake != nil, orientation != nil, statusBar != nil, brightness != nil, handoff != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, quickActions != nil, spotlight != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, appSettings != nil, keepAwake != nil, orientation != nil, statusBar != nil, brightness != nil, mediaControls != nil, handoff != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, quickActions != nil, spotlight != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
@@ -144,6 +145,10 @@ struct MobileServiceRequest: Codable {
         if let brightness {
             guard commit != true else { throw MobileServiceFailure.invalid }
             try brightness.validate()
+        }
+        if let mediaControls {
+            guard commit != true else { throw MobileServiceFailure.invalid }
+            try mediaControls.validate()
         }
         if let handoff {
             guard commit != true else { throw MobileServiceFailure.invalid }
@@ -617,6 +622,7 @@ struct MobileServiceResult: Codable {
     /// A completed service extension's JSON result, sent as "extension".
     var extensionResult: String?
     var clipboard: MobileClipboardResult? = nil
+    var mediaControlsId: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case status, message, permission, identifier, file, durationMillis
@@ -624,7 +630,7 @@ struct MobileServiceResult: Codable {
         case scan, ar, authentication, passkey, refresh, push, iap
         case network, deviceInfo, storeReview, appSettings, audioRoute, transcript, speechCapabilities
         case extensionResult = "extension"
-        case clipboard
+        case clipboard, mediaControlsId
     }
 
     var wire: [String: Any] {
@@ -661,6 +667,7 @@ struct MobileServiceResult: Codable {
             if let appSettings { value["appSettings"] = ["handedOff": appSettings.handedOff] }
             if let storeReview { value["storeReview"] = ["handedOff": storeReview.handedOff] }
             if let audioRoute { value["audioRoute"] = audioRoute.wire }
+            if let mediaControlsId, !mediaControlsId.isEmpty { value["mediaControlsId"] = mediaControlsId }
         }
         return value
     }

@@ -126,7 +126,7 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 		}
 	}
 	if mc := def.MediaControls; mc != nil {
-		if !rendererIn(r, "android", "win32", "gpu") || unavail(CapabilityMediaControls, string(mc.Operation)) {
+		if !rendererIn(r, "android", "uikit", "win32", "gpu") || unavail(CapabilityMediaControls, string(mc.Operation)) {
 			return fail("unsupported", "Media controls are unavailable in this window.")
 		}
 		if implicit {

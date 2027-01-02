@@ -88,7 +88,7 @@ func (runtime *Runtime) hello(command Command, reply Reply) Reply {
 func applyRendererPolicy(contract *Contract, reply *Reply) {
 	android := contract.Renderer == "android"
 	mobile := android || contract.Renderer == "uikit"
-	mediaControlsRenderer := android || contract.Renderer == "win32" || contract.Renderer == "gpu"
+	mediaControlsRenderer := mobile || contract.Renderer == "win32" || contract.Renderer == "gpu"
 	notificationExtras := mobile
 	androidOrWebView := android || contract.Renderer == "webview"
 	localeRead := androidOrWebView || contract.Renderer == "win32" || contract.Renderer == "gpu"

@@ -680,7 +680,7 @@ struct MobileHelloNegotiation {
         "slider/v1",
         "progress/v1", "pdf-preview/v1", "print/v1",
         "table/v1", "grid/v1", "rich-text/v1",
-        "sectioned-list/v1", "list-reorder/v1", "store-review/v1", "app-settings/v1", "keep-awake/v1", "screen-orientation/v1", "status-bar/v1", "window-brightness/v1",
+        "sectioned-list/v1", "list-reorder/v1", "store-review/v1", "app-settings/v1", "keep-awake/v1", "screen-orientation/v1", "status-bar/v1", "window-brightness/v1", "media-controls/v1",
         "notification-actions/v1", "passkeys/v1",
         "widget-actions/v1", "quick-actions/v1", "spotlight/v1",
         "view/v1", "view-patch/v1", "viewport/v1"
@@ -834,6 +834,16 @@ struct MobileHelloNegotiation {
                 capabilities["audio/v1"] = "unavailable"
             }
             return true
+        }
+        if message.contains(#""media-controls/v1""#) {
+            if message.contains("observe-controls"), removeOperations(["observe-controls"], for: "media-controls/v1") {
+                return true
+            }
+            if message.contains("invalid operation") {
+                let removedOps = operations.removeValue(forKey: "media-controls/v1") != nil
+                let removedCap = capabilities.removeValue(forKey: "media-controls/v1") != nil
+                return removedOps || removedCap
+            }
         }
         let prefix = "nativeui: invalid capability \""
         let suffix = "\""

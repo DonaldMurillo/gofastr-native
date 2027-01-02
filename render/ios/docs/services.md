@@ -111,6 +111,55 @@ affects the entire display rather than an isolated window:
 Physical-device backlight verification (including Control Center interaction and
 auto-brightness) remains pending real hardware (`VerifyRealDevice`).
 
+## Media controls
+
+Check `contract.OperationSupport(nativeui.CapabilityMediaControls, op)` for
+`nativeui.SupportAvailable` with `string(mediacontrols.Publish)`,
+`string(mediacontrols.Clear)`, and `mediacontrols.ObserveControls`. UIKit
+advertises `media-controls/v1` on native iOS, iPadOS, and Mac Catalyst hosts
+and keeps the iOS WebView bridge isolated. Discovery never touches
+`MPNowPlayingInfoCenter` or `MPRemoteCommandCenter`.
+
+An explicit, non-committing foreground screen action publishes bounded Now
+Playing metadata (`Title`, optional `Artist`, `Album`, `PositionMillis`,
+`DurationMillis`, `PlaybackRate`, and `State`) to
+`MPNowPlayingInfoCenter.default()` and registers only the actions declared in
+`AllowedActions` on `MPRemoteCommandCenter.shared()` (`play`, `pause`, `stop`,
+`next`, `previous`, and `seek` via `changePlaybackPositionCommand`).
+Single-button headset toggles (`togglePlayPauseCommand`) are mapped to the
+explicit allowed `pause` or `play` action matching the active playback state.
+Remote commands are filtered against the current publication generation and
+`AllowedActions`, negative seeks are dropped, seeks past positive durations are
+clamped to `DurationMillis`, and every emitted `ControlEvent` carries a
+strictly monotonic positive nanosecond timestamp.
+
+When `RuntimeOptions.Events` is attached, Go receives remote transport
+commands through `AppEvents.SubscribeMediaControls()` and receives a
+`*nativeui.MediaControlsPublication` handle on completed non-stopped
+publications (both foreground and background) so the player can issue
+asynchronous `Update(ctx, request)` calls via `media-controls-interest` /
+`media-controls-result` without blocking screen watches or lifecycle events:
+
+- **Foreground sessions (`BackgroundAudio: false`)** require no `Info.plist`
+  background mode, stay active across in-app screen navigation and transient
+  Control Center deactivation (`willResignActive`), and clear automatically
+  when the app enters the background (`didEnterBackground`).
+- **Background sessions (`BackgroundAudio: true`)** require
+  `UIBackgroundModes` in `Info.plist` to include `audio` (otherwise `publish`
+  or `Update` returns `unsupported`). When declared, the Now Playing session,
+  remote command targets, and event relay survive backgrounding so Lock Screen
+  and headset commands reach Go and `Update` works while hidden.
+- **`clear`, `StateStopped`, scene disconnect, termination, or renderer stop**
+  unconditionally remove all registered `MPRemoteCommandCenter` targets,
+  disable managed commands, clear `MPNowPlayingInfoCenter.default()`, and
+  invalidate active publication handles so stale metadata and handlers are
+  never leaked.
+
+The application or player owns audio playback and `AVAudioSession` lifecycle.
+Physical-device Lock Screen, Control Center, AirPods/Bluetooth headset media
+keys, and background audio persistence remain pending real hardware
+(`VerifyRealDevice`).
+
 ## Snapshots and speech
 
 UIKit advertises [network status](../../../docs/network-status.md) and

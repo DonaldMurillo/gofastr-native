@@ -747,12 +747,12 @@ func TestInspectStreamShareProfiles(t *testing.T) {
 }
 
 func TestInspectWindowsMediaControlsProfiles(t *testing.T) {
-	for _, n := range []string{"win32", "windows-gpu"} {
+	for _, n := range []string{"uikit", "win32", "windows-gpu"} {
 		if p := findInspectProfile(t, n); p.Caps["media-controls/v1"] != "available" || !slices.Equal(p.Operations["media-controls/v1"], []string{"publish", "clear", "observe-controls"}) {
 			t.Fatalf("%s media-controls: %+v", n, p)
 		}
 	}
-	for _, n := range []string{"gpu", "linux-gpu-portal"} {
+	for _, n := range []string{"ios-webview", "gpu", "linux-gpu-portal"} {
 		if p := findInspectProfile(t, n); p.Caps["media-controls/v1"] != "" || len(p.Operations["media-controls/v1"]) != 0 {
 			t.Fatalf("%s unexpected media-controls: %+v", n, p)
 		}

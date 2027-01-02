@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- UIKit supports [media controls](../../render/ios/docs/services.md#media-controls)
+  through `media-controls/v1` (`publish`, `clear`, `observe-controls`) using
+  public `MediaPlayer` APIs (`MPNowPlayingInfoCenter.default()` and
+  `MPRemoteCommandCenter.shared()`), with `AllowedActions` command filtering,
+  headset `togglePlayPauseCommand` mapping, bounded/clamped seek translation,
+  strictly monotonic positive nanosecond timestamps, live
+  `MediaControlsPublication.Update` and `AppEvents.SubscribeMediaControls()`
+  relay on dedicated wait/control queues, `UIBackgroundModes` `audio` gating
+  for `BackgroundAudio: true` requests, foreground-session cleanup on
+  backgrounding, and unconditional target/metadata teardown on `clear`,
+  `StateStopped`, scene disconnect, termination, or renderer stop. The iOS
+  WebView bridge remains isolated. Go tests, CLI inspection profile checks,
+  and macOS Swift contract/compile checks cover the implementation;
+  physical-device Lock Screen, Control Center, and Bluetooth/headset media-key
+  verification is NOT RUN (`real-device-required`).
 - UIKit supports [display brightness](../../render/ios/docs/services.md#display-brightness)
   through `window-brightness/v1` (`set`, `reset`) using
   `UIWindowScene.screen.brightness` with full-screen scene gating (returning

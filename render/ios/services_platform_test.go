@@ -26,6 +26,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
+	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/passkeys"
@@ -2715,6 +2716,255 @@ enum WindowBrightnessChecks {
         var oldGo = MobileHelloNegotiation(capabilities: ["window-brightness/v1": "available"], operations: ["window-brightness/v1": ["set", "reset"]])
         precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "window-brightness/v1""#))
         precondition(oldGo.capabilities["window-brightness/v1"] == nil && oldGo.operations["window-brightness/v1"] == nil)
+    }
+}
+`
+
+func TestMediaControlsWiring(t *testing.T) {
+	assertNativeOnlyDispatch(t, "media-controls/v1", "if let mediaControls = request.mediaControls")
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"media-controls/v1": "available"`,
+			"|| request.mediaControls != nil",
+			"MobileMediaControlsEnvironment.supportsBackgroundAudio",
+		},
+		"GofastrNative.swift": {
+			`operations["media-controls/v1"] = ["publish", "clear", "observe-controls"]`,
+			"MobileMediaControlsEventRelay(",
+			"host.stopMediaControls()",
+			"host.mediaControls.handleDidEnterBackground()",
+			"host.mediaControls.handleWillEnterForeground()",
+			"var mediaControlsController: MobileMediaControlsController { host.mediaControls }",
+		},
+		"GofastrMediaControls.swift": {
+			"MPNowPlayingInfoCenter.default()",
+			"MPRemoteCommandCenter.shared()",
+			"changePlaybackPositionCommand",
+			"togglePlayPauseCommand",
+			"removeTarget(token)",
+			"UIBackgroundModes",
+		},
+		"GofastrComponents.swift": {`"media-controls/v1"`},
+	}, "%s is missing media-controls wiring")
+}
+
+func TestMediaControlsSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	pubReq := nativeui.ServiceRequest{ID: "media", MediaControls: &mediacontrols.Request{
+		Operation: mediacontrols.Publish, Title: "Episode 1", Artist: "Host", Album: "Series",
+		State: mediacontrols.StatePlaying, PositionMillis: 5000, DurationMillis: 120000, PlaybackRate: 1.0,
+		AllowedActions: []mediacontrols.Action{mediacontrols.ActionPause, mediacontrols.ActionStop, mediacontrols.ActionSeek},
+	}}
+	clearReq := nativeui.ServiceRequest{ID: "media", MediaControls: &mediacontrols.Request{Operation: mediacontrols.Clear}}
+	runFoundationChecks(t, "media-controls-checks", "", mediaControlsSwiftChecks, "media-controls checks do not compile", "media-controls contract regression", nil,
+		writeJSON(t, dir, "publish.json", pubReq), writeJSON(t, dir, "clear.json", clearReq))
+}
+
+const mediaControlsSwiftChecks = `
+final class FakeMediaControlsBackend: MobileMediaControlsBackend {
+    var snapshots: [MobileMediaControlsSnapshot] = []
+    var handlers: [(String, Int64?) -> Void] = []
+    var clearCount = 0
+
+    func publish(_ snapshot: MobileMediaControlsSnapshot, onCommand: @escaping (String, Int64?) -> Void) {
+        snapshots.append(snapshot)
+        handlers.append(onCommand)
+    }
+
+    func clear() {
+        clearCount += 1
+    }
+}
+
+@main
+enum MediaControlsChecks {
+    static func main() throws {
+        let pubReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let clearReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        try pubReq.validate()
+        try clearReq.validate()
+
+        let longTitle = String(repeating: "a", count: 129)
+        for bad in [
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"   ","state":"playing","playbackRate":1.0}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"bad\ntitle","state":"playing","playbackRate":1.0}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":""# + longTitle + #"","state":"playing","playbackRate":1.0}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"Ok","state":"playing","playbackRate":0.0}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"Ok","state":"playing","playbackRate":5.0}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"Ok","state":"paused","playbackRate":1.0}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"Ok","state":"playing","playbackRate":1.0,"positionMillis":200,"durationMillis":100}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"Ok","state":"playing","playbackRate":1.0,"allowedActions":["play","play"]}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"Ok","state":"playing","playbackRate":1.0,"allowedActions":["rewind"]}}"#,
+            #"{"id":"media","mediaControls":{"operation":"clear","title":"extra"}}"#,
+            #"{"id":"media","mediaControls":{"operation":"clear","backgroundAudio":true}}"#,
+            #"{"id":"media","mediaControls":{"operation":"bogus"}}"#,
+            #"{"id":"media","commit":true,"mediaControls":{"operation":"clear"}}"#
+        ] {
+            precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: Data(bad.utf8)).validate()) == nil, "expected rejection for \(bad)")
+        }
+
+        precondition(!MobileMediaControlsController.supportsBackgroundAudio(infoDictionary: nil))
+        precondition(!MobileMediaControlsController.supportsBackgroundAudio(infoDictionary: ["UIBackgroundModes": ["fetch"]]))
+        precondition(MobileMediaControlsController.supportsBackgroundAudio(infoDictionary: ["UIBackgroundModes": ["fetch", "audio"]]))
+
+        precondition(MobileMediaControlsController.seekMillis(fromSeconds: -0.1) == nil)
+        precondition(MobileMediaControlsController.seekMillis(fromSeconds: .nan) == nil)
+        precondition(MobileMediaControlsController.seekMillis(fromSeconds: .infinity) == nil)
+        precondition(MobileMediaControlsController.seekMillis(fromSeconds: 1e20) == nil)
+        precondition(MobileMediaControlsController.seekMillis(fromSeconds: 12.3456) == 12346)
+
+        let playToggle = MobileMediaControlsSnapshot(title: "T", artist: "", album: "", state: "playing", positionMillis: 0, durationMillis: 0, playbackRate: 1, allowedActions: ["pause"])
+        precondition(playToggle.togglePlayPauseAction == "pause")
+        let pauseToggle = MobileMediaControlsSnapshot(title: "T", artist: "", album: "", state: "paused", positionMillis: 0, durationMillis: 0, playbackRate: 0, allowedActions: ["play"])
+        precondition(pauseToggle.togglePlayPauseAction == "play")
+        let bufToggle = MobileMediaControlsSnapshot(title: "T", artist: "", album: "", state: "buffering", positionMillis: 0, durationMillis: 0, playbackRate: 0, allowedActions: ["play", "pause"])
+        precondition(bufToggle.togglePlayPauseAction == "pause")
+        let noneToggle = MobileMediaControlsSnapshot(title: "T", artist: "", album: "", state: "playing", positionMillis: 0, durationMillis: 0, playbackRate: 1, allowedActions: ["stop"])
+        precondition(noneToggle.togglePlayPauseAction == nil)
+
+        let backend = FakeMediaControlsBackend()
+        let fixedClock: () -> Int64 = { 1_000 }
+        let controller = MobileMediaControlsController(backend: backend, clockNanos: fixedClock)
+
+        let idleClear = controller.perform(clearReq.mediaControls!, canApply: true, supportsBackgroundAudio: false)
+        precondition(idleClear.status == "completed" && backend.clearCount == 0 && backend.snapshots.isEmpty)
+
+        let cancelled = controller.perform(pubReq.mediaControls!, canApply: false, supportsBackgroundAudio: false)
+        precondition(cancelled.status == "cancelled" && backend.snapshots.isEmpty)
+
+        var bgReq = pubReq.mediaControls!
+        bgReq.backgroundAudio = true
+        let unsupportedBg = controller.perform(bgReq, canApply: true, supportsBackgroundAudio: false)
+        precondition(unsupportedBg.status == "unsupported" && backend.snapshots.isEmpty)
+
+        let fgNoUpdates = controller.perform(pubReq.mediaControls!, canApply: true, supportsBackgroundAudio: false)
+        precondition(fgNoUpdates.status == "completed" && fgNoUpdates.mediaControlsId == nil && backend.snapshots.count == 1)
+
+        controller.setUpdatesEnabled(true)
+        var received: [(String, MobileMediaControlEvent)] = []
+        controller.observe { sid, ev in received.append((sid, ev)) }
+        let fgPub = controller.perform(pubReq.mediaControls!, canApply: true, supportsBackgroundAudio: false)
+        guard fgPub.status == "completed", let fgId = fgPub.mediaControlsId, !fgId.isEmpty else {
+            preconditionFailure("expected foreground publication ID")
+        }
+        precondition(fgPub.wire["mediaControlsId"] as? String == fgId)
+        precondition(backend.snapshots.count == 2 && backend.snapshots[1].title == "Episode 1" && backend.snapshots[1].artist == "Host" && backend.snapshots[1].album == "Series")
+
+        backend.handlers[0]("pause", nil)
+        precondition(received.isEmpty)
+        backend.handlers[1]("play", nil)
+        precondition(received.isEmpty)
+        backend.handlers[1]("seek", -5)
+        precondition(received.isEmpty)
+        backend.handlers[1]("seek", 999_999)
+        backend.handlers[1]("pause", nil)
+        precondition(received.count == 2)
+        precondition(received[0].0 == fgId && received[0].1.command == "seek" && received[0].1.seekPositionMillis == 120000 && received[0].1.timestampNanos == 1_000)
+        precondition(received[1].0 == fgId && received[1].1.command == "pause" && received[1].1.seekPositionMillis == nil && received[1].1.timestampNanos == 1_001)
+        precondition(received[1].1.wire["seekPositionMillis"] == nil)
+
+        controller.handleDidEnterBackground()
+        precondition(!controller.hasActiveSession && backend.clearCount == 1)
+        backend.handlers[1]("pause", nil)
+        precondition(received.count == 2)
+        controller.handleWillEnterForeground()
+
+        let bgPub = controller.perform(bgReq, canApply: true, supportsBackgroundAudio: true)
+        guard bgPub.status == "completed", let bgId = bgPub.mediaControlsId, bgId != fgId else {
+            preconditionFailure("expected fresh background publication ID")
+        }
+        controller.handleDidEnterBackground()
+        precondition(controller.hasActiveSession && controller.isBackgroundAudioSession && backend.clearCount == 1)
+        backend.handlers.last?("stop", nil)
+        precondition(received.count == 3 && received[2].1.command == "stop" && received[2].1.timestampNanos == 1_002)
+
+        var pausedBg = bgReq
+        pausedBg.state = "paused"
+        pausedBg.playbackRate = 0.0
+        pausedBg.positionMillis = 42_000
+        pausedBg.allowedActions = ["play", "stop"]
+        let updated = controller.update(publication: bgId, request: pausedBg, supportsBackgroundAudio: true)
+        precondition(updated.status == "completed" && updated.mediaControlsId == nil && updated.wire["mediaControlsId"] == nil)
+        let wrongPub = controller.update(publication: fgId, request: pausedBg, supportsBackgroundAudio: true)
+        precondition(wrongPub.status == "cancelled")
+
+        var downgradedFg = pausedBg
+        downgradedFg.backgroundAudio = false
+        let bgRejectFg = controller.update(publication: bgId, request: downgradedFg, supportsBackgroundAudio: true)
+        precondition(bgRejectFg.status == "cancelled" && !controller.hasActiveSession && backend.clearCount == 2)
+
+        controller.handleWillEnterForeground()
+        let bgPub2 = controller.perform(bgReq, canApply: true, supportsBackgroundAudio: true)
+        guard let bgId2 = bgPub2.mediaControlsId else { preconditionFailure("expected second bg id") }
+        let stoppedReq = MobileMediaControlsRequest(operation: "publish", title: "Episode 1", state: "stopped", playbackRate: 0)
+        let stoppedRes = controller.update(publication: bgId2, request: stoppedReq, supportsBackgroundAudio: true)
+        precondition(stoppedRes.status == "completed" && stoppedRes.mediaControlsId == nil && !controller.hasActiveSession && backend.clearCount == 3)
+
+        let relayBackend = FakeMediaControlsBackend()
+        let relayCtrl = MobileMediaControlsController(backend: relayBackend, clockNanos: fixedClock)
+        var sentPayloads: [[String: Any]] = []
+        var interestStep = 0
+        var relayPubId = ""
+        let relay = MobileMediaControlsEventRelay(
+            connection: "conn-1",
+            controller: relayCtrl,
+            allowUpdates: true,
+            supportsBackgroundAudio: { true },
+            sendCommand: { raw in
+                let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+                sentPayloads.append(obj)
+                let kind = obj["kind"] as? String ?? ""
+                if kind == "media-controls-interest" {
+                    interestStep += 1
+                    if interestStep == 1 {
+                        return #"{"version":1,"mediaControlsWatch":{"generation":2,"active":true}}"#
+                    }
+                    if interestStep == 2 {
+                        relayBackend.handlers.last?("pause", nil)
+                        return #"{"version":1,"mediaControlsWatch":{"generation":2,"active":true},"mediaControlsUpdate":{"id":"upd-1","publication":""# + relayPubId + #"","request":{"operation":"clear"}}}"#
+                    }
+                    if interestStep == 3 {
+                        return #"{"version":1,"mediaControlsWatch":{"generation":3,"active":false}}"#
+                    }
+                    return #"{"version":1,"error":{"code":"expired","message":"closed"}}"#
+                }
+                return #"{"version":1}"#
+            },
+            mainExecutor: { $0() },
+            waitExecutor: { $0() },
+            controlExecutor: { $0() }
+        )
+        let relayPub = relayCtrl.perform(bgReq, canApply: true, supportsBackgroundAudio: true)
+        relayPubId = relayPub.mediaControlsId ?? ""
+        precondition(!relayPubId.isEmpty)
+        relay.start()
+        let kinds = sentPayloads.compactMap { $0["kind"] as? String }
+        precondition(kinds.contains("media-controls-interest") && kinds.contains("media-controls-event") && kinds.contains("media-controls-result"))
+        let eventMsg = sentPayloads.first { ($0["kind"] as? String) == "media-controls-event" }!
+        precondition((eventMsg["eventGeneration"] as? Int) == 2)
+        let resultMsg = sentPayloads.first { ($0["kind"] as? String) == "media-controls-result" }!
+        precondition((resultMsg["mediaUpdateId"] as? String) == "upd-1")
+        let sr = resultMsg["serviceResult"] as? [String: Any]
+        precondition((sr?["status"] as? String) == "completed" && sr?["mediaControlsId"] == nil)
+        precondition(!relayCtrl.hasActiveSession && relayBackend.clearCount == 1)
+        relay.close()
+
+        let activeBeforeDispose = relayCtrl.perform(bgReq, canApply: true, supportsBackgroundAudio: true)
+        precondition(activeBeforeDispose.status == "completed" && relayCtrl.hasActiveSession)
+        relayCtrl.dispose()
+        precondition(!relayCtrl.hasActiveSession && relayBackend.clearCount == 2)
+        precondition(relayCtrl.perform(bgReq, canApply: true, supportsBackgroundAudio: true).status == "cancelled")
+
+        var legacy = MobileHelloNegotiation(capabilities: ["media-controls/v1": "available"], operations: ["media-controls/v1": ["publish", "clear", "observe-controls"]])
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["media-controls/v1"] == nil && legacy.operations.isEmpty)
+        var oldGo = MobileHelloNegotiation(capabilities: ["media-controls/v1": "available"], operations: ["media-controls/v1": ["publish", "clear", "observe-controls"]])
+        precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "media-controls/v1""#))
+        precondition(oldGo.capabilities["media-controls/v1"] == nil && oldGo.operations["media-controls/v1"] == nil)
+        var partialGo = MobileHelloNegotiation(capabilities: ["media-controls/v1": "available"], operations: ["media-controls/v1": ["publish", "clear", "observe-controls"]])
+        precondition(partialGo.downgradeForErrorMessage(#"nativeui: invalid operation "observe-controls" for capability "media-controls/v1""#))
+        precondition(partialGo.operations["media-controls/v1"] == ["publish", "clear"])
     }
 }
 `
