@@ -2733,7 +2733,9 @@ func TestNFCWiring(t *testing.T) {
 		},
 		"GofastrNative.swift": {
 			`operations["nfc/v1"] = ["read-ndef", "write-ndef"]`,
+			"if service.nfc != nil { return result.nfc != nil }",
 			"if !preservePermissionPrompts { host.foreground.suspendNFC() }",
+			"self.host.foreground.suspendNFC()",
 			"host.foreground.cancelNFC(for: self)",
 		},
 		"GofastrForeground.swift": {
