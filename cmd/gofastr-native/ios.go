@@ -144,10 +144,10 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 	return appDir, nil
 }
 
-func swiftCompileFlags(sdk string, release, dryRun bool) []string {
+func swiftCompileFlags(sdk string, optimize, dryRun bool) []string {
 	jobs := strconv.Itoa(max(runtime.NumCPU(), 1))
 	flags := []string{"-j", jobs}
-	if release {
+	if optimize {
 		flags = append(flags, "-O")
 	} else {
 		flags = append(flags, "-Onone")

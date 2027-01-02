@@ -5,6 +5,15 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## Unreleased
+
+### Changed
+
+- iOS builds without `--profile release`, on the simulator or a device, now
+  compile the app's Swift code with `-Onone` instead of `-O`. They build faster
+  and run slower. Use `--profile release` on a device to measure performance.
+  Release and macOS builds still use `-O`.
+
 ## v0.18.0 (2026-12-31)
 
 Full-bleed macOS title-bar chrome across AppKit, Metal GPU and WKWebView,

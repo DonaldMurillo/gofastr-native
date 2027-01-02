@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -398,10 +399,21 @@ func TestDryRunPlans(t *testing.T) {
 			stdout, _ := assertCLI(t, 0, "", "run", "--platform", tc.platform, "--pkg", notesPkg,
 				"--id", "dev.gofastr.notes", "--name", "Notes", "--out", out, "--screenshot", filepath.Join(out, "s.png"), "--dry-run")
 			assertContainsAll(t, tc.platform+" plan", planText(stdout), tc.want...)
+			if tc.platform == "ios-sim" {
+				checkSwiftHostOptimization(t, planText(stdout), "-Onone")
+			}
 			if entries, _ := os.ReadDir(out); len(entries) != 0 {
 				t.Errorf("dry run wrote %d entries into --out", len(entries))
 			}
 		})
+	}
+}
+
+func checkSwiftHostOptimization(t *testing.T, plan, want string) {
+	t.Helper()
+	m := regexp.MustCompile(`swiftc -parse-as-library -j \d+ (-O\w*) `).FindStringSubmatch(plan)
+	if m == nil || m[1] != want {
+		t.Errorf("Swift host compile has %q, want %s", m, want)
 	}
 }
 

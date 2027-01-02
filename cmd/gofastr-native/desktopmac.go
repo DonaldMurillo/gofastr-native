@@ -61,7 +61,8 @@ func buildMacOS(r *runner, a app, out string) (string, error) {
 		return "", err
 	}
 	args := []string{"--sdk", "macosx", "swiftc", "-parse-as-library"}
-	args = append(args, swiftCompileFlags("macosx", false, r.dryRun)...)
+	// Always optimize: macOS has no release profile yet, so this is the app people ship.
+	args = append(args, swiftCompileFlags("macosx", true, r.dryRun)...)
 	args = append(args, "-module-name", "GofastrHost",
 		"-target", macArch()+"-apple-macos"+a.MacMinOS, "-sdk", sdk, "-F", slice, "-framework", a.Prefix,
 		"-framework", "AppKit", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-lresolv",

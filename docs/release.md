@@ -1,8 +1,8 @@
 # Release builds
 
 `build` and `run` take `--profile debug` (the default) or `--profile release`.
-Debug output is unchanged from earlier versions: the same commands, the same
-debug-signed APK, the same ad hoc simulator app. Release builds sign with
+Debug builds make a debug-signed APK or an ad hoc signed simulator app, or sign
+a device app with your development profile. Release builds sign with
 credentials you supply. The CLI does not create release keys, download SDKs
 or bundletool, unlock keychains, or upload artifacts. Go dependencies resolve
 through your normal Go module configuration.
@@ -11,6 +11,7 @@ through your normal Go module configuration.
 | --- | --- | --- |
 | WebView inspection (`setWebContentsDebuggingEnabled`, `isInspectable`) | compiled in | left out |
 | Go build flags | defaults | `-trimpath`, `-s -w`, and `-tags=gofastr_release` |
+| iOS app Swift code | `-Onone`, faster to build and slower to run | `-O` |
 | `android:debuggable` | absent | absent; the build checks badging |
 | Build number | 1 unless `--build-number` | `--build-number` required |
 | Default `--out` | `dist/mobile/<platform>` | `dist/mobile/<platform>-release` |
@@ -23,6 +24,9 @@ higher number than the last; the CLI does not track it for you.
 
 `--profile release` is refused for `--platform ios-sim`. A simulator build is
 never a release artifact.
+
+macOS has no release profile yet, so every macOS build compiles its Swift code
+with `-O`.
 
 Release binds explicitly select `gofastr_release`, replacing ambient
 `GOFLAGS` build tags. This keeps the `gofastr_inspect` export and

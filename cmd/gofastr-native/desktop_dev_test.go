@@ -439,6 +439,7 @@ func TestDesktopDefaultOutputDirectory(t *testing.T) {
 func TestMacOSBuildPlan(t *testing.T) {
 	stdout, _ := assertCLI(t, 0, "", "build", "--pkg", "../../examples/notes/notesnative", "--out", t.TempDir(), "--dry-run", "--platform", "macos", "--renderer", "native")
 	assertContainsAll(t, "plan", stdout, "bind -target=macos -macosversion=14.0", "/render/macos/macfilebind", "-module-name GofastrHost", "GofastrMac.swift", "codesign --force --sign -")
+	checkSwiftHostOptimization(t, planText(stdout), "-O")
 }
 
 func TestMacOSWebBuildPlan(t *testing.T) {
