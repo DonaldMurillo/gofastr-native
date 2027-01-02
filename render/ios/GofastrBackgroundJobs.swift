@@ -376,7 +376,11 @@ final class MobileBackgroundJobStore {
             try? mutableDir.setResourceValues(dirValues)
             let data = try JSONEncoder().encode(record)
             guard data.count <= MobileBackgroundJobValidation.maxRecordBytes else { return false }
+            #if os(iOS)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
             try data.write(to: url, options: [.atomic])
+            #endif
             return true
         } catch {
             return false

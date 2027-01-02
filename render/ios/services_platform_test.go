@@ -2740,6 +2740,7 @@ func TestBackgroundJobsWiring(t *testing.T) {
 			"BGTaskScheduler.Error.unavailable",
 			"BGTaskScheduler.Error.notPermitted",
 			"BGTaskScheduler.Error.tooManyPendingTaskRequests",
+			"ready: { work in DispatchQueue.main.async { ready(work) } }",
 		},
 		"GofastrBackgroundJobs.swift": {
 			"public struct GofastrBackgroundJobWork",
@@ -2748,6 +2749,7 @@ func TestBackgroundJobsWiring(t *testing.T) {
 			"MobileBackgroundJobStore",
 			"MobileBackgroundJobCoordinator",
 			"isExcludedFromBackup",
+			".completeFileProtectionUntilFirstUserAuthentication",
 		},
 		"GofastrComponents.swift": {`"background-jobs/v1"`},
 	}, "%s is missing background-jobs wiring")

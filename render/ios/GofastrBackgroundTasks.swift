@@ -173,7 +173,7 @@ public enum GofastrNamedBackgroundJobs {
             let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: entry.identifier, using: nil) { task in
                 coordinator.handleLaunch(
                     name: entry.name,
-                    ready: ready,
+                    ready: { work in DispatchQueue.main.async { ready(work) } },
                     prepare: prepare,
                     installExpirationHandler: { handler in task.expirationHandler = handler },
                     completeTask: { success in task.setTaskCompleted(success: success) }
