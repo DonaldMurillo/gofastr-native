@@ -3298,6 +3298,66 @@ enum BackgroundJobsChecks {
         precondition(expiredLaunch(.beforeExecute, scheduleJob).lastErrorCode == "interrupted")
         precondition(expiredLaunch(.beforeExecute, expire: false, then: cancelJob, scheduleJob).phase == "cancelled")
 
+        let jobID = "dev.gofastr.app.job.sync"
+        let plainStore = MobileBackgroundJobStore(directory: storeDir)
+        let failingCoordinator = { MobileBackgroundJobCoordinator(configuration: { cfg }, scheduler: scheduler, store: MobileBackgroundJobStore(directory: storeDir, fileManager: files), now: { clock }, completionQueue: completionQueue) }
+        func saveCancelIntent(phase: String = "scheduled") {
+            var record = plainStore.loadOrNew(name: "sync")
+            record.phase = phase
+            record.cancelPending = true
+            precondition(plainStore.save(record))
+            scheduler.cancelledIdentifiers.removeAll()
+        }
+        for phase in ["scheduled", "running"] {
+            scheduleJob(postRunCoordinator)
+            saveCancelIntent(phase: phase)
+            let restarted = failingCoordinator()
+            files.failing = true
+            precondition(performSync(restarted, statusReq.backgroundJob!).status == "failed")
+            files.failing = false
+            precondition(plainStore.load(name: "sync")?.cancelPending == true, "a cancel that was not saved must stay pending")
+            scheduler.pendingIdentifiers = [jobID]
+            scheduler.cancelledIdentifiers.removeAll()
+            let finished = performSync(restarted, statusReq.backgroundJob!).backgroundJob!
+            precondition(finished.phase == "cancelled" && !finished.scheduled, "status must finish a saved cancel: \(finished)")
+            precondition(scheduler.cancelledIdentifiers == [jobID] && scheduler.pendingIdentifiers.isEmpty)
+            precondition(lateLaunch(afterRelaunch: false) { _ in } == (false, "cancelled", false))
+        }
+
+        // A cancel whose last save failed, then a schedule whose save failed.
+        let staleIntent: (MobileBackgroundJobCoordinator) -> Void = { scheduleJob($0); saveCancelIntent() }
+        let newer = failingCoordinator()
+        staleIntent(newer)
+        let kept = performSync(newer, statusReq.backgroundJob!).backgroundJob!
+        precondition(kept.phase == "scheduled" && kept.scheduled && scheduler.cancelledIdentifiers.isEmpty && plainStore.load(name: "sync")?.cancelPending == false)
+        precondition(lateLaunch(afterRelaunch: false, staleIntent) == (true, "succeeded", false), "a newer schedule must run")
+        scheduleJob(newer)
+        saveCancelIntent(phase: "running")
+        scheduler.pendingIdentifiers.removeAll()
+        precondition(performSync(newer, statusReq.backgroundJob!).backgroundJob?.phase == "idle", "a newer schedule is not an interrupted run")
+        precondition(expiredLaunch(.ready, staleIntent).phase == "failed", "an old cancel intent must not hide the expiry of a newer schedule")
+        for setUp in [staleIntent, unsavedSchedule] {
+            precondition(lateLaunch(afterRelaunch: false, beforeReady: { precondition(performSync($0, statusReq.backgroundJob!).backgroundJob?.phase == "running") }, setUp) == (true, "succeeded", false))
+        }
+
+        scheduleJob(postRunCoordinator)
+        let busy = failingCoordinator()
+        let held = DispatchSemaphore(value: 0), busyDone = DispatchSemaphore(value: 0)
+        var busyResult: MobileServiceResult?
+        scheduler.heldPendingSem = held
+        scheduler.holdNextPendingCallback = true
+        busy.perform(statusReq.backgroundJob!) { busyResult = $0; busyDone.signal() }
+        for attempt in 0..<4 {
+            precondition(held.wait(timeout: .now() + 5) == .success)
+            files.failing = true
+            precondition(performSync(busy, cancelReq.backgroundJob!).status == "failed")
+            files.failing = false
+            if attempt == 3 { saveCancelIntent() } else { scheduler.holdNextPendingCallback = true }
+            scheduler.releaseHeldPendingCallbacks()
+        }
+        precondition(busyDone.wait(timeout: .now() + 5) == .success)
+        precondition(busyResult?.backgroundJob?.phase == "cancelled" && busyResult?.backgroundJob?.scheduled == false && scheduler.cancelledIdentifiers == [jobID], "a status out of retries must finish a saved cancel")
+
         for _ in 0..<200 {
             scheduleJob(postRunCoordinator)
             scheduler.pendingIdentifiers.removeAll()
