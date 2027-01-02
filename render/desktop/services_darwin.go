@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"path/filepath"
 	"sync"
 
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
@@ -18,25 +19,30 @@ var (
 )
 
 func platformServices(post func(func())) nativeframe.DesktopServices {
-	return platformServicesContext(context.Background(), post, nil)
+	return platformServicesContext(context.Background(), "", post, nil)
 }
 
 func (w *screens) platformServices(ctx context.Context) nativeframe.DesktopServices {
-	return platformServicesContext(ctx, w.post, &w.serviceWorkers)
+	return platformServicesContext(ctx, w.dir, w.post, &w.serviceWorkers)
 }
 
-func platformServicesContext(ctx context.Context, post func(func()), workers *sync.WaitGroup) nativeframe.DesktopServices {
+func platformServicesContext(ctx context.Context, dataDir string, post func(func()), workers *sync.WaitGroup) nativeframe.DesktopServices {
 	board := darwinPasteboard("com.apple.pasteboard.clipboard")
+	stagingRoot := ""
+	if dataDir != "" {
+		stagingRoot = filepath.Join(dataDir, "share")
+	}
 	return (macServiceHost{
-		windowCtx:    ctx,
-		post:         post,
-		workers:      workers,
-		isForeground: darwinWindowForeground,
-		readText:     board.readText,
-		writeText:    board.writeText,
-		runOpen:      execMacOpen,
-		presentShare: presentDarwinShare,
-		shareState:   newMacShareController(),
+		windowCtx:        ctx,
+		post:             post,
+		workers:          workers,
+		isForeground:     darwinWindowForeground,
+		readText:         board.readText,
+		writeText:        board.writeText,
+		runOpen:          execMacOpen,
+		presentShare:     presentDarwinShare,
+		shareState:       newMacShareController(),
+		shareStagingRoot: stagingRoot,
 	}).services()
 }
 

@@ -1224,7 +1224,7 @@ func TestScreenServiceActions(t *testing.T) {
 		(services.OpenURLAsync != nil) != darwin {
 		t.Fatalf("unexpected platform services on %s", runtime.GOOS)
 	}
-	if !windows && (services.ShareText != nil || services.ShareFiles != nil || services.PrintPDF != nil || services.RecognizeText != nil) {
+	if !windows && ((services.ShareText != nil) != darwin || (services.ShareFiles != nil) != darwin || services.PrintPDF != nil || services.RecognizeText != nil) {
 		t.Fatalf("unexpected non-Windows platform services on %s", runtime.GOOS)
 	}
 	f := framefixture.NewServices(t)
@@ -1694,4 +1694,14 @@ func TestMacSharePolicyAndStaging(t *testing.T) {
 	cancelWin()
 	mustErrIf(t, awaitPortalChan(t, cancelRes, 2*time.Second, "window cancel did not settle share") != nativeui.EffectCancelled, "window cancel did not settle cancelled")
 	workers.Wait()
+
+	_, _, err = stageMacShareFiles(root, []files.Document{{Name: "../escape.txt", MediaType: "text/plain", Data: []byte("x")}})
+	mustErrIf(t, err == nil, "traversal filename was accepted by stageMacShareFiles")
+	if runtime.GOOS != "windows" {
+		targetDir := t.TempDir()
+		linkRoot := filepath.Join(t.TempDir(), "link-root")
+		mustErr(t, os.Symlink(targetDir, linkRoot))
+		_, _, err = stageMacShareFiles(linkRoot, []files.Document{{Name: "ok.txt", MediaType: "text/plain", Data: []byte("x")}})
+		mustErrIf(t, err == nil, "symlink staging root was accepted by stageMacShareFiles")
+	}
 }

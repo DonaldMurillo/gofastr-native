@@ -195,9 +195,15 @@ func stageMacShareFiles(root string, docs []files.Document) (string, []string, e
 		_ = os.RemoveAll(shareDir)
 		return "", nil, err
 	}
+	dirRoot, err := os.OpenRoot(shareDir)
+	if err != nil {
+		_ = os.RemoveAll(shareDir)
+		return "", nil, err
+	}
+	defer dirRoot.Close()
 	paths := make([]string, 0, len(docs))
 	for i, doc := range docs {
-		target, err := writeStagedMacShareFile(shareDir, i, doc)
+		target, err := writeStagedMacShareFile(dirRoot, shareDir, i, doc)
 		if err != nil {
 			_ = os.RemoveAll(shareDir)
 			return "", nil, err
@@ -224,19 +230,20 @@ func ensurePrivateShareRoot(root string) error {
 	return os.Chmod(root, 0o700)
 }
 
-func writeStagedMacShareFile(shareDir string, index int, doc files.Document) (string, error) {
+func writeStagedMacShareFile(dirRoot *os.Root, shareDir string, index int, doc files.Document) (string, error) {
 	if !validMacShareFilename(doc.Name) {
 		return "", errors.New("share: invalid filename")
 	}
-	slot := filepath.Join(shareDir, strconv.Itoa(index))
-	if err := os.Mkdir(slot, 0o700); err != nil {
+	slotName := strconv.Itoa(index)
+	if err := dirRoot.Mkdir(slotName, 0o700); err != nil {
 		return "", err
 	}
-	target := filepath.Join(slot, doc.Name)
-	if filepath.Dir(target) != slot || filepath.Base(target) != doc.Name {
-		return "", errors.New("share: invalid target path")
+	slotRoot, err := dirRoot.OpenRoot(slotName)
+	if err != nil {
+		return "", err
 	}
-	f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	defer slotRoot.Close()
+	f, err := slotRoot.OpenFile(doc.Name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return "", err
 	}
@@ -248,7 +255,7 @@ func writeStagedMacShareFile(shareDir string, index int, doc files.Document) (st
 	if closeErr != nil {
 		return "", closeErr
 	}
-	return target, nil
+	return filepath.Join(shareDir, slotName, doc.Name), nil
 }
 
 func validMacShareFilename(name string) bool {

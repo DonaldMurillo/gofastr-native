@@ -254,7 +254,7 @@ func (c *macFileChooser) chooseMultiple(id string, request nativeui.FileRequest)
 }
 
 func isValidMacSelectedPath(path string) bool {
-	return path != "" && strings.HasPrefix(path, "/") && !strings.ContainsRune(path, 0)
+	return path != "" && filepath.IsAbs(path) && !strings.ContainsRune(path, 0)
 }
 
 func validMacSaveName(name string) bool {
