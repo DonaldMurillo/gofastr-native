@@ -18,6 +18,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
+	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
@@ -624,4 +625,55 @@ func TestSystemSurfacesRoute(t *testing.T) {
 	added, err := app.Dispatch(ctx, surfacesPath, "quick_add", map[string]string{"title": "Ship widgets", "priority": "high"})
 	mustErr(t, err)
 	mustErrIf(t, !strings.Contains(added.Announcement, "Ship widgets (high)"), "quick_add = %+v", added)
+}
+
+func TestDemoMediaControlsUsesAdvertisedOperations(t *testing.T) {
+	for _, renderer := range []string{"android", "uikit"} {
+		t.Run(renderer, func(t *testing.T) {
+			mustErr(t, Start(t.TempDir()))
+			t.Cleanup(func() { _ = Stop() })
+			send := demoCommand(t)
+			hello := &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "webview",
+				Capabilities: map[nativeui.Capability]nativeui.Support{
+					nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+				}}
+			connected := send(nativeui.Command{Kind: "hello", Hello: hello})
+			opened := send(nativeui.Command{Kind: "open", Route: Root(), Connection: connected.Connection})
+			mustErrIf(t, slices.ContainsFunc(opened.Screen.List.Rows, func(row nativeui.Row) bool { return row.ID == "media-controls" }),
+				"a WebView without media-controls support advertised the demo")
+			hello.Renderer = renderer
+			hello.Capabilities[nativeui.CapabilityLifecycle] = nativeui.SupportAvailable
+			hello.Capabilities[nativeui.CapabilityMediaControls] = nativeui.SupportAvailable
+			hello.Operations = map[nativeui.Capability][]string{
+				nativeui.CapabilityMediaControls: {string(mediacontrols.Publish), string(mediacontrols.Clear), mediacontrols.ObserveControls},
+			}
+			connected = send(nativeui.Command{Kind: "hello", Hello: hello})
+			opened = send(nativeui.Command{Kind: "open", Route: Root(), Connection: connected.Connection})
+			index := slices.IndexFunc(opened.Screen.List.Rows, func(row nativeui.Row) bool { return row.ID == "media-controls" })
+			mustErrIf(t, index == -1, "media-controls demo missing from the native %s list", renderer)
+			opened = send(nativeui.Command{Kind: "open", Route: opened.Screen.List.Rows[index].Destination, Connection: connected.Connection})
+			mustErrIf(t, len(opened.Screen.Actions) != 3, "media-controls actions = %+v", opened.Screen.Actions)
+			for _, step := range []struct {
+				action string
+				op     mediacontrols.Operation
+				want   string
+			}{
+				{"publish-playing", mediacontrols.Publish, "Published Now Playing controls (playing)."},
+				{"clear-media", mediacontrols.Clear, "Cleared Now Playing controls."},
+			} {
+				cmd := nativeui.Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance, Revision: 1, Action: step.action, RequestID: step.action}
+				send(cmd)
+				cmd.Kind = "complete"
+				admitted := send(cmd)
+				mustErrIf(t, admitted.Error != nil || admitted.ServiceID == "" || admitted.Response.Service == nil || admitted.Response.Service.MediaControls == nil || admitted.Response.Service.MediaControls.Operation != step.op,
+					"%s admission failed: %+v", step.action, admitted)
+				cmd.Kind, cmd.RequestID, cmd.ServiceID = "service-result", step.action+"-res", admitted.ServiceID
+				cmd.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted}
+				observed := send(cmd)
+				mustErrIf(t, observed.Error != nil || observed.Response.Announcement != step.want, "%s result = %+v", step.action, observed)
+				cmd.Kind = "complete"
+				mustErrIf(t, send(cmd).Error != nil, "%s complete failed", step.action)
+			}
+		})
+	}
 }

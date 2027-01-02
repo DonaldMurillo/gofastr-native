@@ -755,7 +755,7 @@ public final class AndroidMultiImportFixture {
     static final class ServiceLifecycle {
         static final int FIRST_BATCH = 0x400, LAST_BATCH = 0x7ff, MULTI_PICK = FIRST_BATCH;
         final MultiImport multiImport;
-        OtherServices geofenceRelay;
+        OtherServices geofenceRelay, iap;
         final OtherServices nfc = new OtherServices(), passkeys = new OtherServices(), mediaControls = new OtherServices(),
                 mediaPicker = new OtherServices();
         final OtherServices bluetoothLE = new OtherServices(), documentScan = new OtherServices(),
@@ -797,6 +797,7 @@ public final class AndroidMultiImportFixture {
         void resume() {}
         void pause() {}
         void cancel() {}
+        void hostStopped() {}
         void ownerLost(Object owner) {}
         boolean activityResult(int code, int status) { return false; }
         boolean activityResult(int code) { return false; }

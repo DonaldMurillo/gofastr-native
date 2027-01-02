@@ -76,6 +76,8 @@
 	<string>{{xml .SpeechUsage}}</string>
 {{end}}{{if .IOSLocalNetworkUsage}}	<key>NSLocalNetworkUsageDescription</key>
 	<string>{{xml .IOSLocalNetworkUsage}}</string>
+{{end}}{{if .IOSMotionUsage}}	<key>NSMotionUsageDescription</key>
+	<string>{{xml .IOSMotionUsage}}</string>
 {{end}}{{if .IOSBonjourServices}}	<key>NSBonjourServices</key>
 	<array>
 {{range .IOSBonjourServices}}		<string>{{xml .}}</string>

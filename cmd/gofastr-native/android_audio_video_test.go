@@ -428,9 +428,11 @@ func TestAndroidVideoPictureInPictureBuildGatingAndManifest(t *testing.T) {
 		}
 	}
 	profiles := inspectcmd.InspectProfiles()
-	idx := slices.IndexFunc(profiles, func(p inspectcmd.InspectProfile) bool { return p.Name == "android" })
-	if idx < 0 || !slices.Equal(profiles[idx].Operations[string(nativeui.CapabilityVideo)], []string{video.PlayLocal, video.PlayStream, video.Seek}) {
-		t.Fatalf("baseline android video ops mismatch")
+	for _, name := range []string{"android", "uikit"} {
+		idx := slices.IndexFunc(profiles, func(p inspectcmd.InspectProfile) bool { return p.Name == name })
+		if idx < 0 || !slices.Equal(profiles[idx].Operations[string(nativeui.CapabilityVideo)], []string{video.PlayLocal, video.PlayStream, video.Seek}) {
+			t.Fatalf("baseline %s video ops mismatch", name)
+		}
 	}
 	assertAndroidFeatureCLIGating(t, "../../examples/gallery/gallerynative", "--picture-in-picture")
 }

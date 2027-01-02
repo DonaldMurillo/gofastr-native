@@ -31,15 +31,17 @@ func main() {
 		Start:   app.Start,
 		Stop:    app.Stop,
 		Root:    app.Root,
-		Command: app.Command,
+		Command: app.Command,{{if .NotificationAreaIcon}}
+		NotificationAreaIcon: true,{{end}}
 	}))
 }
 `))
 
 func linuxMainSource(a app) ([]byte, error) {
 	var out bytes.Buffer
-	err := linuxMain.Execute(&out, map[string]string{
+	err := linuxMain.Execute(&out, map[string]any{
 		"Import": strconv.Quote(a.PkgPath), "Name": strconv.Quote(a.Name), "ID": strconv.Quote(a.ID),
+		"NotificationAreaIcon": a.NotificationAreaIcon,
 	})
 	return out.Bytes(), err
 }

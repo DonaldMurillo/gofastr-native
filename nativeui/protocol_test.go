@@ -232,6 +232,10 @@ func TestCapabilityMatrixCoversEveryBuiltinCapability(t *testing.T) {
 	if !ok || keepAwake.Verification != VerifyRealDevice || !slices.Contains(keepAwake.Renderers, "uikit") || slices.Contains(keepAwake.Renderers, "webview") {
 		t.Fatalf("keep-awake spec mismatch: %+v ok=%v", keepAwake, ok)
 	}
+	motionSpec, ok := CapabilityInfo(CapabilityMotion)
+	if !ok || motionSpec.Verification != VerifyRealDevice || !slices.Equal(motionSpec.Renderers, []string{"android", "uikit"}) {
+		t.Fatalf("motion spec mismatch: %+v ok=%v", motionSpec, ok)
+	}
 	if len(RealDeviceCapabilities()) == 0 {
 		t.Fatal("expected real-device capabilities")
 	}

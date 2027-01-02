@@ -860,6 +860,18 @@ func TestIOSLocalNetworkExtensionMerge(t *testing.T) {
 			t.Errorf("%s count != 1", k)
 		}
 	}
+	a.IOSMotionUsage = "App measures steps & altitude."
+	mergedMotion, _ := mergeIOSExtensionPlist(a)
+	for _, e := range mergedMotion.IOSExtensionUsage {
+		if e.Key == "NSMotionUsageDescription" {
+			t.Fatalf("extension overrode app NSMotionUsageDescription: %+v", e)
+		}
+	}
+	motionPlist := renderIOSPlist(t, mergedMotion)
+	assertContainsAll(t, "motion override plist", motionPlist, "<key>NSMotionUsageDescription</key>\n\t<string>App measures steps &amp; altitude.</string>")
+	if strings.Count(motionPlist, "<key>NSMotionUsageDescription</key>") != 1 {
+		t.Errorf("NSMotionUsageDescription count != 1 after app override")
+	}
 	assertNotContainsAny(t, "plist", plist, "C records.", "B joins", "replaces the app")
 }
 

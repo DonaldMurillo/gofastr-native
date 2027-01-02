@@ -24,38 +24,39 @@ const minimumMinor = 12
 
 // GTK and GLib constants.
 const (
-	orientationHorizontal   = 0
-	orientationVertical     = 1
-	alignStart              = 1
-	alignEnd                = 2
-	alignCenter             = 3
-	policyNever             = 2
-	policyAutomatic         = 1
-	ellipsizeEnd            = 3
-	phaseCapture            = 1
-	accessibleDescription   = 1          // GTK_ACCESSIBLE_PROPERTY_DESCRIPTION
-	accessibleLabel         = 4          // GTK_ACCESSIBLE_PROPERTY_LABEL
-	accessibleModal         = 6          // GTK_ACCESSIBLE_PROPERTY_MODAL
-	accessibleMultiSelect   = 8          // GTK_ACCESSIBLE_PROPERTY_MULTI_SELECTABLE
-	accessibleRequired      = 12         // GTK_ACCESSIBLE_PROPERTY_REQUIRED
-	accessibleInvalid       = 5          // GTK_ACCESSIBLE_STATE_INVALID
-	wrapWordChar            = 3          // GTK_WRAP_WORD_CHAR
-	invalidListPosition     = 0xffffffff // GTK_INVALID_LIST_POSITION
-	listScrollNone          = 0          // GTK_LIST_SCROLL_NONE
-	listScrollFocus         = 1          // GTK_LIST_SCROLL_FOCUS
-	sourceRemove            = 0          // G_SOURCE_REMOVE
-	gIOErrorNotSupported    = 15
-	gIOErrorCancelled       = 19
-	gtkDialogErrorCancelled = 1
-	gtkDialogErrorDismissed = 2
-	gtkFileChooserOpen      = 0  // GTK_FILE_CHOOSER_ACTION_OPEN
-	gtkFileChooserSave      = 1  // GTK_FILE_CHOOSER_ACTION_SAVE
-	gtkResponseAccept       = -3 // GTK_RESPONSE_ACCEPT
-	accessiblePlaceholder   = 10 // GTK_ACCESSIBLE_PROPERTY_PLACEHOLDER
-	sourceContinue          = 1  // G_SOURCE_CONTINUE
-	phaseBubble             = 2
-	pangoWrapWordChar       = 2 // PANGO_WRAP_WORD_CHAR
-	selectionNone           = 0 // GTK_SELECTION_NONE
+	orientationHorizontal      = 0
+	orientationVertical        = 1
+	alignStart                 = 1
+	alignEnd                   = 2
+	alignCenter                = 3
+	policyNever                = 2
+	policyAutomatic            = 1
+	ellipsizeEnd               = 3
+	phaseCapture               = 1
+	accessibleDescription      = 1          // GTK_ACCESSIBLE_PROPERTY_DESCRIPTION
+	accessibleLabel            = 4          // GTK_ACCESSIBLE_PROPERTY_LABEL
+	accessibleModal            = 6          // GTK_ACCESSIBLE_PROPERTY_MODAL
+	accessibleMultiSelect      = 8          // GTK_ACCESSIBLE_PROPERTY_MULTI_SELECTABLE
+	accessibleRequired         = 12         // GTK_ACCESSIBLE_PROPERTY_REQUIRED
+	accessibleInvalid          = 5          // GTK_ACCESSIBLE_STATE_INVALID
+	wrapWordChar               = 3          // GTK_WRAP_WORD_CHAR
+	invalidListPosition        = 0xffffffff // GTK_INVALID_LIST_POSITION
+	listScrollNone             = 0          // GTK_LIST_SCROLL_NONE
+	listScrollFocus            = 1          // GTK_LIST_SCROLL_FOCUS
+	sourceRemove               = 0          // G_SOURCE_REMOVE
+	gIOErrorNotSupported       = 15
+	gIOErrorCancelled          = 19
+	gtkDialogErrorCancelled    = 1
+	gtkDialogErrorDismissed    = 2
+	gtkFileChooserOpen         = 0  // GTK_FILE_CHOOSER_ACTION_OPEN
+	gtkFileChooserSave         = 1  // GTK_FILE_CHOOSER_ACTION_SAVE
+	gtkFileChooserSelectFolder = 2  // GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER
+	gtkResponseAccept          = -3 // GTK_RESPONSE_ACCEPT
+	accessiblePlaceholder      = 10 // GTK_ACCESSIBLE_PROPERTY_PLACEHOLDER
+	sourceContinue             = 1  // G_SOURCE_CONTINUE
+	phaseBubble                = 2
+	pangoWrapWordChar          = 2 // PANGO_WRAP_WORD_CHAR
+	selectionNone              = 0 // GTK_SELECTION_NONE
 )
 
 var (
@@ -357,6 +358,7 @@ var (
 	gTypeNameFromInstance            func(instance uintptr) string
 	gdkClipboardSetText              func(clipboard uintptr, text string)
 	gdkClipboardSetContent           func(clipboard, provider uintptr) bool
+	gdkContentProviderNewForBytes    func(mimeType string, bytes uintptr) uintptr
 	gdkClipboardReadAsync            func(clipboard, mimeTypes uintptr, priority int32, cancellable, callback, data uintptr)
 	gdkClipboardReadFinish           func(clipboard, result uintptr, mimeType, failure *uintptr) uintptr
 	gInputStreamReadBytesAsync       func(stream, count uintptr, priority int32, cancellable, callback, data uintptr)
@@ -370,6 +372,14 @@ var (
 	gtkURILauncherLaunch       func(launcher, parent, cancellable, callback, data uintptr)
 	gtkURILauncherLaunchFinish func(launcher, result, err uintptr) bool
 	gtkDialogErrorQuark        func() uint32
+
+	// Optional GTK 4.12+ GtkFileLauncher symbols for single-file desktop
+	// app-chooser handoff (sharing/v1 files).
+	gtkFileLauncherNew          func(file uintptr) uintptr
+	gtkFileLauncherSetAlwaysAsk func(launcher uintptr, alwaysAsk bool)
+	gtkFileLauncherLaunch       func(launcher, parent, cancellable, callback, data uintptr)
+	gtkFileLauncherLaunchFinish func(launcher, result uintptr, err *uintptr) bool
+	gtkFileLauncherAvailable    bool
 
 	// Copy-only file drops and bounded URI list decoding.
 	gtkDropTargetNew                 func(gtype uintptr, actions uint32) uintptr
@@ -395,37 +405,47 @@ var (
 
 	// File dialogs and filters. On supported GTK versions, use
 	// GtkFileChooserNative when the GtkFileDialog symbols are missing.
-	gFileGetPath                  func(file uintptr) unsafe.Pointer
-	gListStoreNew                 func(itemType uintptr) uintptr
-	gListStoreAppend              func(store, item uintptr)
-	gtkFileFilterGetType          func() uintptr
-	gtkFileFilterNew              func() uintptr
-	gtkFileFilterSetName          func(filter uintptr, name string)
-	gtkFileFilterAddPattern       func(filter uintptr, pattern string)
-	gtkFileFilterAddSuffix        func(filter uintptr, suffix string)
-	gtkFileDialogNew              func() uintptr
-	gtkFileDialogSetTitle         func(dialog uintptr, title string)
-	gtkFileDialogSetModal         func(dialog uintptr, modal bool)
-	gtkFileDialogSetInitialName   func(dialog uintptr, name string)
-	gtkFileDialogSetFilters       func(dialog, filters uintptr)
-	gtkFileDialogSetDefaultFilter func(dialog, filter uintptr)
-	gtkFileDialogOpen             func(dialog, parent, cancellable, callback, data uintptr)
-	gtkFileDialogOpenFinish       func(dialog, result, err uintptr) uintptr
-	gtkFileDialogSave             func(dialog, parent, cancellable, callback, data uintptr)
-	gtkFileDialogSaveFinish       func(dialog, result, err uintptr) uintptr
-	gtkFileChooserNativeNew       func(title string, parent uintptr, action int32, acceptLabel, cancelLabel *byte) uintptr
-	gtkNativeDialogSetModal       func(dialog uintptr, modal bool)
-	gtkNativeDialogShow           func(dialog uintptr)
-	gtkNativeDialogHide           func(dialog uintptr)
-	gtkNativeDialogDestroy        func(dialog uintptr)
-	gtkFileChooserSetMultiple     func(chooser uintptr, selectMultiple bool)
-	gtkFileChooserSetCurrentName  func(chooser uintptr, name string)
-	gtkFileChooserAddFilter       func(chooser, filter uintptr)
-	gtkFileChooserSetFilter       func(chooser, filter uintptr)
-	gtkFileChooserGetFile         func(chooser uintptr) uintptr
+	gFileNewForPath                 func(path string) uintptr
+	gFileGetPath                    func(file uintptr) unsafe.Pointer
+	gListModelGetNItems             func(model uintptr) uint32
+	gListModelGetItem               func(model uintptr, position uint32) uintptr
+	gListStoreNew                   func(itemType uintptr) uintptr
+	gListStoreAppend                func(store, item uintptr)
+	gtkFileFilterGetType            func() uintptr
+	gtkFileFilterNew                func() uintptr
+	gtkFileFilterSetName            func(filter uintptr, name string)
+	gtkFileFilterAddPattern         func(filter uintptr, pattern string)
+	gtkFileFilterAddSuffix          func(filter uintptr, suffix string)
+	gtkFileDialogNew                func() uintptr
+	gtkFileDialogSetTitle           func(dialog uintptr, title string)
+	gtkFileDialogSetModal           func(dialog uintptr, modal bool)
+	gtkFileDialogSetInitialName     func(dialog uintptr, name string)
+	gtkFileDialogSetFilters         func(dialog, filters uintptr)
+	gtkFileDialogSetDefaultFilter   func(dialog, filter uintptr)
+	gtkFileDialogOpen               func(dialog, parent, cancellable, callback, data uintptr)
+	gtkFileDialogOpenFinish         func(dialog, result, err uintptr) uintptr
+	gtkFileDialogOpenMultiple       func(dialog, parent, cancellable, callback, data uintptr)
+	gtkFileDialogOpenMultipleFinish func(dialog, result, err uintptr) uintptr
+	gtkFileDialogSelectFolder       func(dialog, parent, cancellable, callback, data uintptr)
+	gtkFileDialogSelectFolderFinish func(dialog, result, err uintptr) uintptr
+	gtkFileDialogSave               func(dialog, parent, cancellable, callback, data uintptr)
+	gtkFileDialogSaveFinish         func(dialog, result, err uintptr) uintptr
+	gtkFileChooserNativeNew         func(title string, parent uintptr, action int32, acceptLabel, cancelLabel *byte) uintptr
+	gtkNativeDialogSetModal         func(dialog uintptr, modal bool)
+	gtkNativeDialogShow             func(dialog uintptr)
+	gtkNativeDialogHide             func(dialog uintptr)
+	gtkNativeDialogDestroy          func(dialog uintptr)
+	gtkFileChooserSetMultiple       func(chooser uintptr, selectMultiple bool)
+	gtkFileChooserSetCurrentName    func(chooser uintptr, name string)
+	gtkFileChooserAddFilter         func(chooser, filter uintptr)
+	gtkFileChooserSetFilter         func(chooser, filter uintptr)
+	gtkFileChooserGetFile           func(chooser uintptr) uintptr
+	gtkFileChooserGetFiles          func(chooser uintptr) uintptr
 
-	gtkFileDialogAvailable  bool
-	gtkFileChooserAvailable bool
+	gtkFileDialogAvailable       bool
+	gtkFileDialogMultiAvailable  bool
+	gtkFileDialogFolderAvailable bool
+	gtkFileChooserAvailable      bool
 
 	// Sortable tables, collection grids and read-only rich text.
 	gtkLabelSetMarkup                  func(label uintptr, markup string)
@@ -739,13 +759,17 @@ func loadGTK() error {
 		{&gTypeNameFromInstance, "g_type_name_from_instance"},
 		{&gdkClipboardSetText, "gdk_clipboard_set_text"},
 		{&gdkClipboardSetContent, "gdk_clipboard_set_content"},
+		{&gdkContentProviderNewForBytes, "gdk_content_provider_new_for_bytes"},
 		{&gdkClipboardReadAsync, "gdk_clipboard_read_async"},
 		{&gdkClipboardReadFinish, "gdk_clipboard_read_finish"},
 		{&gInputStreamReadBytesAsync, "g_input_stream_read_bytes_async"},
 		{&gInputStreamReadBytesFinish, "g_input_stream_read_bytes_finish"},
 		{&gBytesGetData, "g_bytes_get_data"},
 		{&gBytesUnref, "g_bytes_unref"},
+		{&gFileNewForPath, "g_file_new_for_path"},
 		{&gFileGetPath, "g_file_get_path"},
+		{&gListModelGetNItems, "g_list_model_get_n_items"},
+		{&gListModelGetItem, "g_list_model_get_item"},
 		{&gtkDropTargetNew, "gtk_drop_target_new"},
 		{&gtkDropTargetAsyncNew, "gtk_drop_target_async_new"},
 		{&gdkDropGetFormats, "gdk_drop_get_formats"},
@@ -805,6 +829,7 @@ func loadGTK() error {
 		}
 	}
 	bindOptionalURILauncher(lib)
+	bindOptionalFileLauncher(lib)
 	_ = bind(lib, &gtkFileFilterAddSuffix, "gtk_file_filter_add_suffix")
 	gtkFileDialogAvailable = tryBindGroup(lib, []gtkSymbol{
 		{&gtkFileDialogNew, "gtk_file_dialog_new"},
@@ -819,6 +844,14 @@ func loadGTK() error {
 		{&gtkFileDialogSaveFinish, "gtk_file_dialog_save_finish"},
 		{&gtkDialogErrorQuark, "gtk_dialog_error_quark"},
 	})
+	gtkFileDialogMultiAvailable = gtkFileDialogAvailable && tryBindGroup(lib, []gtkSymbol{
+		{&gtkFileDialogOpenMultiple, "gtk_file_dialog_open_multiple"},
+		{&gtkFileDialogOpenMultipleFinish, "gtk_file_dialog_open_multiple_finish"},
+	})
+	gtkFileDialogFolderAvailable = gtkFileDialogAvailable && tryBindGroup(lib, []gtkSymbol{
+		{&gtkFileDialogSelectFolder, "gtk_file_dialog_select_folder"},
+		{&gtkFileDialogSelectFolderFinish, "gtk_file_dialog_select_folder_finish"},
+	})
 	gtkFileChooserAvailable = tryBindGroup(lib, []gtkSymbol{
 		{&gtkFileChooserNativeNew, "gtk_file_chooser_native_new"},
 		{&gtkNativeDialogSetModal, "gtk_native_dialog_set_modal"},
@@ -831,6 +864,10 @@ func loadGTK() error {
 		{&gtkFileChooserSetFilter, "gtk_file_chooser_set_filter"},
 		{&gtkFileChooserGetFile, "gtk_file_chooser_get_file"},
 	})
+	gtkFileChooserGetFiles = nil
+	if gtkFileChooserAvailable {
+		_ = bindOptional(lib, &gtkFileChooserGetFiles, "gtk_file_chooser_get_files")
+	}
 	return nil
 }
 
@@ -850,6 +887,14 @@ func tryBindGroup(lib uintptr, symbols []gtkSymbol) bool {
 
 func gtkFileDialogsAvailable() bool {
 	return gtkFileDialogAvailable || gtkFileChooserAvailable
+}
+
+func gtkMultiFileDialogsAvailable() bool {
+	return gtkFileDialogMultiAvailable || (gtkFileChooserAvailable && gtkFileChooserGetFiles != nil)
+}
+
+func gtkFolderDialogsAvailable() bool {
+	return gtkFileDialogFolderAvailable || gtkFileChooserAvailable
 }
 
 func bind(lib uintptr, fn any, name string) error {
@@ -884,6 +929,28 @@ func bindOptionalURILauncher(lib uintptr) {
 	gtkURILauncherNew = nil
 	gtkURILauncherLaunch = nil
 	gtkURILauncherLaunchFinish = nil
+}
+
+func bindOptionalFileLauncher(lib uintptr) {
+	gtkFileLauncherNew = nil
+	gtkFileLauncherSetAlwaysAsk = nil
+	gtkFileLauncherLaunch = nil
+	gtkFileLauncherLaunchFinish = nil
+	gtkFileLauncherAvailable = false
+	if bindOptional(lib, &gtkFileLauncherNew, "gtk_file_launcher_new") &&
+		bindOptional(lib, &gtkFileLauncherSetAlwaysAsk, "gtk_file_launcher_set_always_ask") &&
+		bindOptional(lib, &gtkFileLauncherLaunch, "gtk_file_launcher_launch") &&
+		bindOptional(lib, &gtkFileLauncherLaunchFinish, "gtk_file_launcher_launch_finish") {
+		if gtkDialogErrorQuark == nil {
+			bindOptional(lib, &gtkDialogErrorQuark, "gtk_dialog_error_quark")
+		}
+		gtkFileLauncherAvailable = true
+		return
+	}
+	gtkFileLauncherNew = nil
+	gtkFileLauncherSetAlwaysAsk = nil
+	gtkFileLauncherLaunch = nil
+	gtkFileLauncherLaunchFinish = nil
 }
 
 // cString returns s as a NUL-terminated C string in Go memory, for an

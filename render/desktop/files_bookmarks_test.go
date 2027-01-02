@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -2079,4 +2080,160 @@ func TestNonWindowsGPUOmitsStreamFileSharing(t *testing.T) {
 	services := platformServices(nil)
 	mustErrIf(t, runtime.GOOS != "windows" && services.ShareStreamFiles != nil, "non-Windows GPU (%s) unexpectedly installed ShareStreamFiles", runtime.GOOS)
 	mustErrIf(t, runtime.GOOS == "windows" && services.ShareFiles != nil && services.ShareStreamFiles == nil, "Windows GPU omitted ShareStreamFiles while ShareFiles is available")
+}
+
+type fakeDropDirEntry struct {
+	name    string
+	dir     bool
+	absPath string
+}
+
+func (e fakeDropDirEntry) Name() string { return e.name }
+func (e fakeDropDirEntry) IsDir() bool  { return e.dir }
+func (e fakeDropDirEntry) Type() fs.FileMode {
+	if e.dir {
+		return fs.ModeDir
+	}
+	return 0
+}
+func (e fakeDropDirEntry) Info() (fs.FileInfo, error) { return nil, errors.New("unsupported") }
+func (e fakeDropDirEntry) AbsPath() string            { return e.absPath }
+
+type plainDropDirEntry struct{ name string }
+
+func (e plainDropDirEntry) Name() string               { return e.name }
+func (e plainDropDirEntry) IsDir() bool                { return false }
+func (e plainDropDirEntry) Type() fs.FileMode          { return 0 }
+func (e plainDropDirEntry) Info() (fs.FileInfo, error) { return nil, errors.New("unsupported") }
+
+type fakeDropFS struct {
+	entries []fs.DirEntry
+	err     error
+}
+
+func (f fakeDropFS) Open(string) (fs.File, error)          { return nil, fs.ErrNotExist }
+func (f fakeDropFS) ReadDir(string) ([]fs.DirEntry, error) { return f.entries, f.err }
+
+func TestEbitenFileDropDispatch(t *testing.T) {
+	abs := filepath.Join(t.TempDir(), "note.txt")
+	cases := []struct {
+		name    string
+		dropped fs.FS
+		want    string
+	}{
+		{"nil fs", nil, ""},
+		{"single abs file", fakeDropFS{entries: []fs.DirEntry{fakeDropDirEntry{name: "note.txt", absPath: abs}}}, abs},
+		{"multiple files", fakeDropFS{entries: []fs.DirEntry{
+			fakeDropDirEntry{name: "a.txt", absPath: abs},
+			fakeDropDirEntry{name: "b.txt", absPath: abs + ".2"},
+		}}, ""},
+		{"directory", fakeDropFS{entries: []fs.DirEntry{fakeDropDirEntry{name: "dir", dir: true, absPath: filepath.Dir(abs)}}}, ""},
+		{"relative path", fakeDropFS{entries: []fs.DirEntry{fakeDropDirEntry{name: "note.txt", absPath: "relative/note.txt"}}}, ""},
+		{"missing AbsPather", fakeDropFS{entries: []fs.DirEntry{plainDropDirEntry{name: "note.txt"}}}, ""},
+		{"read error", fakeDropFS{err: errors.New("boom")}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := singleDroppedFilePath(tc.dropped); got != tc.want {
+				t.Fatalf("singleDroppedFilePath = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	var left, right []string
+	areas := []fileDropArea{
+		{box: image.Rect(0, 0, 200, 300), drop: func(p string) { left = append(left, p) }},
+		{box: image.Rect(200, 0, 400, 300), drop: func(p string) { right = append(right, p) }},
+	}
+	single := fakeDropFS{entries: []fs.DirEntry{fakeDropDirEntry{name: "note.txt", absPath: abs}}}
+	multi := fakeDropFS{entries: []fs.DirEntry{
+		fakeDropDirEntry{name: "a.txt", absPath: abs},
+		fakeDropDirEntry{name: "b.txt", absPath: abs + ".2"},
+	}}
+	mustErrIf(t, dispatchDroppedFiles(areas, image.Pt(10, 10), single, true), "blocked popup dispatched drop")
+	mustErrIf(t, dispatchDroppedFiles(areas, image.Pt(450, 10), single, false), "out-of-bounds point dispatched drop")
+	mustErrIf(t, !dispatchDroppedFiles(areas, image.Pt(250, 50), single, false), "in-bounds drop did not dispatch")
+	mustErrIf(t, !dispatchDroppedFiles(areas, image.Pt(20, 50), multi, false), "multi-file drop inside target did not dispatch empty failure path")
+	mustErrIf(t, !slices.Equal(right, []string{abs}) || !slices.Equal(left, []string{""}), "left=%v right=%v", left, right)
+}
+
+func TestMacFilePanelSpecAndChooser(t *testing.T) {
+	specCases := []struct {
+		name       string
+		req        nativeui.FileRequest
+		wantMode   macFilePanelMode
+		wantStatus nativeui.EffectStatus
+		wantExts   []string
+	}{
+		{"pick", nativeui.FileRequest{Pick: &files.Pick{Title: "Open", Extensions: []string{".TXT", ".md", ".txt"}, MaxBytes: 1024}}, macFileOpenSingle, nativeui.EffectCompleted, []string{"txt", "md"}},
+		{"stream pick", nativeui.FileRequest{StreamPick: &files.StreamPick{Title: "Import", Extensions: []string{".pdf"}, MaxBytes: 2048}}, macFileOpenSingle, nativeui.EffectCompleted, []string{"pdf"}},
+		{"multi pick", nativeui.FileRequest{MultiPick: &files.MultiPick{Title: "Import many", Extensions: []string{".txt"}, MaxFiles: 4, MaxBytes: 1024, MaxTotalBytes: 4096}}, macFileOpenMultiple, nativeui.EffectCompleted, []string{"txt"}},
+		{"folder pick", nativeui.FileRequest{FolderPick: &files.FolderPick{Title: "Import folder", MaxFiles: 4, MaxBytes: 1024, MaxTotalBytes: 4096}}, macFileOpenFolder, nativeui.EffectCompleted, nil},
+		{"export", nativeui.FileRequest{Export: &files.Document{Name: "report.PDF", MediaType: "application/pdf", Data: []byte("%PDF-")}}, macFileSave, nativeui.EffectCompleted, []string{"pdf"}},
+		{"stream export", nativeui.FileRequest{StreamExport: &files.StreamExport{Name: "notes.txt"}}, macFileSave, nativeui.EffectCompleted, []string{"txt"}},
+		{"invalid pick", nativeui.FileRequest{Pick: &files.Pick{Title: "", MaxBytes: 1024}}, 0, nativeui.EffectFailed, nil},
+		{"unsupported bookmark", nativeui.FileRequest{ListBookmarks: &files.ListBookmarks{}}, 0, nativeui.EffectUnsupported, nil},
+	}
+	for _, tc := range specCases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, status := buildMacFilePanelSpec(tc.req)
+			mustErrIf(t, status != tc.wantStatus || spec.mode != tc.wantMode || !slices.Equal(spec.extensions, tc.wantExts),
+				"got (%+v, %s), want mode=%d status=%s exts=%v", spec, status, tc.wantMode, tc.wantStatus, tc.wantExts)
+		})
+	}
+
+	tmp := t.TempDir()
+	sample := filepath.Join(tmp, "sample.txt")
+	mustErr(t, os.WriteFile(sample, []byte("hello mac"), 0o600))
+	folder := filepath.Join(tmp, "folder")
+	mustErr(t, os.Mkdir(folder, 0o700))
+	mustErr(t, os.WriteFile(filepath.Join(folder, "a.txt"), []byte("folder item"), 0o600))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var lastSpec macFilePanelSpec
+	var nextPaths []string
+	nextStatus := nativeui.EffectCompleted
+	chooser := newMacFileChooser(ctx, func(spec macFilePanelSpec) ([]string, nativeui.EffectStatus) {
+		lastSpec = spec
+		return nextPaths, nextStatus
+	})
+	dialogs := chooser.dialogs()
+	mustErrIf(t, dialogs.choose == nil || dialogs.chooseStream == nil || dialogs.chooseMultiple == nil || dialogs.transferFolder == nil || dialogs.close == nil,
+		"macFileChooser dialogs missing required handlers")
+
+	nextPaths = []string{sample}
+	gotPath, status := dialogs.choose(nativeui.FileRequest{Pick: &files.Pick{Title: "Open", Extensions: []string{".txt"}, MaxBytes: 1024}})
+	mustErrIf(t, status != nativeui.EffectCompleted || gotPath != sample || lastSpec.mode != macFileOpenSingle, "pick=(%q, %s)", gotPath, status)
+
+	nextPaths = []string{"relative.txt"}
+	_, status = dialogs.choose(nativeui.FileRequest{Pick: &files.Pick{Title: "Open", MaxBytes: 1024}})
+	mustErrIf(t, status != nativeui.EffectFailed, "relative path status=%s", status)
+
+	multiPick := files.MultiPick{Title: "Many", MaxFiles: 2, MaxBytes: 1024, MaxTotalBytes: 2048}
+	multiReq := nativeui.FileRequest{MultiPick: &multiPick}
+	ticket1, ticket2 := "mac-multi-1", "mac-multi-2"
+	filebridge.ClaimMultiImport(ticket1, multiPick.MaxFiles, multiPick.MaxBytes, multiPick.MaxTotalBytes, multiPick.Accept)
+	defer filebridge.Release(ticket1)
+	filebridge.ClaimMultiImport(ticket2, multiPick.MaxFiles, multiPick.MaxBytes, multiPick.MaxTotalBytes, multiPick.Accept)
+	defer filebridge.Release(ticket2)
+	nextPaths = []string{sample}
+	paths, status := dialogs.chooseMultiple(ticket1, multiReq)
+	mustErrIf(t, status != nativeui.EffectCompleted || !slices.Equal(paths, []string{sample}), "multi1=(%v, %s)", paths, status)
+	nextPaths = []string{sample, sample, sample}
+	_, status = dialogs.chooseMultiple(ticket2, multiReq)
+	mustErrIf(t, status != nativeui.EffectFailed, "overflow multi status=%s", status)
+	mustErrIf(t, filebridge.Check(ticket1) == nil, "superseded multi ticket was not released")
+
+	folderPick := files.FolderPick{Title: "Folder", Extensions: []string{".txt"}, MaxFiles: 4, MaxBytes: 1024, MaxTotalBytes: 4096}
+	folderTicket := "mac-folder-1"
+	filebridge.ClaimMultiImport(folderTicket, folderPick.MaxFiles, folderPick.MaxBytes, folderPick.MaxTotalBytes, folderPick.Accept)
+	defer filebridge.Release(folderTicket)
+	folderStatus := dialogs.transferFolder(folderTicket, folder, tmp, folderPick)
+	mustErrIf(t, folderStatus != nativeui.EffectCompleted, "folder transfer status=%s", folderStatus)
+
+	dialogs.close()
+	mustErrIf(t, filebridge.Check(ticket2) == nil, "close did not release active multi ticket")
+	_, status = dialogs.choose(nativeui.FileRequest{Pick: &files.Pick{Title: "Open", MaxBytes: 1024}})
+	mustErrIf(t, status != nativeui.EffectCancelled, "closed chooser status=%s", status)
 }

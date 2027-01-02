@@ -346,3 +346,63 @@ func TestVideoPictureInPictureDegradesOnActionAndContinuationReplies(t *testing.
 		})
 	}
 }
+
+func TestVideoUIKitNegotiationAndCapabilityMatrix(t *testing.T) {
+	spec, ok := nativeui.CapabilityInfo(nativeui.CapabilityVideo)
+	if !ok || spec.Verification != nativeui.VerifyRealDevice || !slices.Contains(spec.Renderers, "uikit") || !slices.Contains(spec.Renderers, "android") || slices.Contains(spec.Renderers, "webview") {
+		t.Fatalf("CapabilityVideo spec mismatch: %+v ok=%v", spec, ok)
+	}
+	ctx := context.Background()
+	app, err := nativeui.New("/",
+		nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Local", Video: &video.Player{LocalPath: "clips/intro.mp4", Title: "Intro", InitialPositionMillis: 1500, AllowPictureInPicture: true}}, nil
+		}},
+		nativeui.Route{Path: "/stream", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Stream", Video: &video.Player{StreamURL: "https://media.example.com/clip.mp4", Muted: true, Loop: true}}, nil
+		}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uikitHello := nativeui.Hello{
+		Minimum: 1, Maximum: 1, Renderer: "uikit",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+			nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+			nativeui.CapabilityVideo:      nativeui.SupportAvailable,
+		},
+		Operations: map[nativeui.Capability][]string{
+			nativeui.CapabilityVideo: {video.PlayLocal, video.PlayStream, video.Seek},
+		},
+	}
+	h := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "hello", Hello: &uikitHello})
+	if h.Error != nil || h.Contract == nil {
+		t.Fatalf("uikit hello failed: %+v", h)
+	}
+	localReply := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: h.Connection, Route: "/"})
+	if localReply.Error != nil || localReply.Screen == nil || localReply.Screen.Video == nil || localReply.Screen.Video.AllowPictureInPicture {
+		t.Fatalf("uikit local video open mismatch: %+v", localReply)
+	}
+	streamReply := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: h.Connection, Route: "/stream"})
+	if streamReply.Error != nil || streamReply.Screen == nil || streamReply.Screen.Video == nil || streamReply.Screen.Video.StreamURL != "https://media.example.com/clip.mp4" {
+		t.Fatalf("uikit stream video open mismatch: %+v", streamReply)
+	}
+	legacyHello := nativeui.Hello{
+		Minimum: 1, Maximum: 1, Renderer: "uikit",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+			nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+		},
+	}
+	lh := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "hello", Hello: &legacyHello})
+	if lh.Error != nil {
+		t.Fatalf("legacy uikit hello failed: %+v", lh.Error)
+	}
+	if refused := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: lh.Connection, Route: "/"}); refused.Error == nil || refused.Error.Code != "unsupported" {
+		t.Fatalf("expected unsupported for uikit without video/v1, got %+v", refused)
+	}
+}

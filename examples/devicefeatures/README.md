@@ -105,3 +105,12 @@ Open **System surfaces** (`/features/surfaces`) to try:
   **Open Surfaces** button and **Focus Mode** toggle from iOS 18+ Control
   Center / Lock Screen / Action Button.
 
+## Media controls
+
+On renderers advertising `media-controls/v1` (UIKit, Android with
+`--android-background-audio`, Win32, and Windows GPU), open **Media controls**
+(`/features/media-controls`) to publish playing/paused Now Playing metadata and
+clear the session. On iOS, foreground sessions clear when the app enters the
+background unless `UIBackgroundModes` includes `audio`. See
+[UIKit media controls](../../render/ios/docs/services.md#media-controls) and
+[Android background audio and media controls](../../docs/android.md#background-audio-and-media-controls).

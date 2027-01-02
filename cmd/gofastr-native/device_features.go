@@ -64,6 +64,7 @@ func validateDeviceFeatures(a app, platform string) error {
 		cmdflags.CheckRule{Bad: a.LocationUsage != "" && !a.Location, Msg: "--location-usage requires --location"},
 		cmdflags.CheckRule{Bad: a.Location && strings.HasPrefix(platform, "ios") && strings.TrimSpace(a.LocationUsage) == "", Msg: "iOS location requires --location-usage for when-in-use authorization"},
 		cmdflags.CheckRule{Bad: a.SignInWithApple && notIOSNative, Msg: "--sign-in-with-apple requires the native iOS renderer"},
+		cmdflags.CheckRule{Bad: a.iosMotionUsageNeedsIOS(notIOSNative), Msg: "--ios-motion-usage requires iOS and --renderer native"},
 		cmdflags.CheckRule{Bad: len(a.IOSPasskeysRPIDs) > 0 && notIOSNative, Msg: "--ios-passkeys-rp-id requires the native iOS renderer"},
 		cmdflags.CheckRule{Bad: a.iosNFCNeedsNative(notIOSNative), Msg: "--ios-nfc requires the native iOS renderer"},
 		cmdflags.CheckRule{Bad: a.iosNFCUsageWithoutFlag(), Msg: "--ios-nfc-usage requires --ios-nfc"},
@@ -89,6 +90,10 @@ func validateDeviceFeatures(a app, platform string) error {
 }
 
 func (a app) hasIOSWidgetExtension() bool { return a.Widgets || a.LiveActivities || a.IOSControls }
+
+func (a app) iosMotionUsageNeedsIOS(notIOSNative bool) bool {
+	return a.IOSMotionUsage != "" && notIOSNative
+}
 
 func (a app) liveActivitiesNeedsIOS(notIOSNative bool) bool { return a.LiveActivities && notIOSNative }
 
