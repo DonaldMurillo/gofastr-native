@@ -1899,24 +1899,34 @@ func TestAndroidVirtualListKeepsPlaceAndFooter(t *testing.T) {
 	activity := readAndroidSource(t, "GofastrActivity.java")
 	frame := strings.ReplaceAll(strings.Join([]string{
 		androidJavaSection(t, activity, "        final class ReadingPlace {", "        Map<String,View> readingItems() {"),
-		androidJavaSection(t, activity, "        private void ensureVirtualListHost() {", "        private void teardownVirtualListHost() {"),
+		androidJavaSection(t, activity, "        private static final int VIRTUAL_LIST_THRESHOLD", "        void syncVirtualListInteractive("),
+		androidJavaSection(t, activity, "        private void ensureVirtualListHost() {", "        /** The controls above a virtual list."),
+		androidJavaSection(t, activity, "        View displayRoot() {", "        final RichText richText"),
 		androidJavaSection(t, activity, "        /** The controls above a virtual list.", "        private final class VirtualRowHolder {"),
 	}, "\n"), "GofastrActivity.this", "VirtualListFixture.this")
+	update := androidJavaSection(t, activity, "            // Another list host moves the search box", "            if(list!=null && list.optJSONObject(\"grid\")!=null) {") +
+		"                renderVirtualOrPlain(list);\n" +
+		androidJavaSection(t, androidJavaSection(t, activity, "        void update() {", "        boolean consumeInitialComposerAutoScroll() {"), "            syncPictureInPictureLayout();", "            settleReadingPlace(readingPlace);")
+	feedback := androidJavaSection(t, activity, "        if(response.has(\"haptic\"))", "        if (response.has(\"composerInsert\")")
 	runAndroidJavaFixture(t, "VirtualListFixture", `import java.util.*; import java.util.function.*;
 class VirtualListFixture {
-`+strings.Replace(androidJSONFixtureStubs, "        String optString(", "        String optString(String k) { return optString(k, \"\"); }\n        String optString(", 1)+`    static class android { static class text { static class TextUtils { enum TruncateAt { END } } } }
+`+strings.Replace(androidJSONFixtureStubs, "        String optString(", "        String optString(String k) { return optString(k, \"\"); } boolean optBoolean(String k) { return optBoolean(k, false); }\n        String optString(", 1)+`    static class android { static class os { static class Build { static class VERSION { static final int SDK_INT = 35; } } } static class view { static class HapticFeedbackConstants { static final int CONFIRM = 16, VIRTUAL_KEY = 1; } }
+        static class text { static class TextUtils { enum TruncateAt { END } } } }
     static class Gravity { static final int CENTER = 17; } static class Color { static final int TRANSPARENT = 0; } static class ColorDrawable { ColorDrawable(int c) {} }
     static class Typeface { static final int BOLD = 1; } static class Appearance { enum Tone { SURFACE, SECONDARY } void apply(View v, Tone t) {} Object icon(String n, int c, int s) { return null; } }
     static class View {
-        static final int GONE = 8, VISIBLE = 0, IMPORTANT_FOR_ACCESSIBILITY_NO = 2; int top, height = 80, visibility, heightSpec; View parent;
+        static final int GONE = 8, VISIBLE = 0, IMPORTANT_FOR_ACCESSIBILITY_NO = 2; int top, height = 80, visibility, heightSpec, haptics; View parent; final List<String> said = new ArrayList<>();
+        boolean performHapticFeedback(int kind) { haptics++; return true; } void announceForAccessibility(String s) { said.add(s); } View root() { return parent == null ? this : parent.root(); }
         static class MeasureSpec { static final int UNSPECIFIED = 0, EXACTLY = 1 << 30, AT_MOST = 2 << 30; static int getMode(int s) { return s & (3 << 30); } static int getSize(int s) { return s & ~(3 << 30); } static int makeMeasureSpec(int n, int m) { return n | m; } }
-        int getTop() { return top; } int getHeight() { return height; } void setVisibility(int v) { visibility = v; } void setPadding(int l, int t, int r, int b) {} void setImportantForAccessibility(int v) {}
+        View getParent() { return parent; } int getTop() { return top; } int getHeight() { return height; } void setVisibility(int v) { visibility = v; } void setPadding(int l, int t, int r, int b) {} void setImportantForAccessibility(int v) {}
         void onMeasure(int w, int h) { heightSpec = h; }
     }
+    // A view that leaves the window loses the focus, as removeView does.
+    static View focus; static ViewGroup window = new ViewGroup(); static void blur() { if (focus != null && focus.root() != window) focus = null; }
     static class TextView extends View { String text = ""; void setText(String t) { text = t; } void setTypeface(Object f, int s) {} void setGravity(int g) {} void setCompoundDrawables(Object a, Object b, Object c, Object d) {} }
     static class ViewGroup extends View {
         final List<View> kids = new ArrayList<>(); int getChildCount() { return kids.size(); } View getChildAt(int i) { return i >= 0 && i < kids.size() ? kids.get(i) : null; } int indexOfChild(View v) { return kids.indexOf(v); }
-        void addView(View v) { kids.add(v); v.parent = this; } void addView(View v, Object params) { addView(v); } void removeView(View v) { kids.remove(v); v.parent = null; } void removeAllViews() { kids.clear(); } void setGravity(int g) {}
+        void addView(View v) { kids.add(v); v.parent = this; } void addView(View v, Object params) { addView(v); } void removeView(View v) { kids.remove(v); v.parent = null; blur(); } void removeAllViews() { for (View v : kids) v.parent = null; kids.clear(); blur(); } void setGravity(int g) {}
     }
     static class LinearLayout extends ViewGroup { static class LayoutParams { LayoutParams(int w, int h) {} LayoutParams(int w, int h, float weight) {} } }
     static class FrameLayout extends ViewGroup { static class LayoutParams { LayoutParams(int w, int h) {} } } static class ScrollView extends FrameLayout { ScrollView(Object context) {} }
@@ -1934,12 +1944,23 @@ class VirtualListFixture {
     static class SectionedLists {
         static class FlatItem { static final int KIND_SECTION = 0, KIND_ROW = 1; final int kind; final String rowId; FlatItem(int k, String id) { kind = k; rowId = id; } }
         static List<FlatItem> flattenItems(JSONObject list, List<JSONObject> rows) { List<FlatItem> out = new ArrayList<>(); for (String id : list.optString("ids", "").split(" ")) if (!id.isEmpty()) { out.add(new FlatItem(id.startsWith("s") ? 0 : 1, id)); rows.add(new JSONObject()); } return out; }
+        static int totalRowCount(JSONObject list) { return flattenItems(list, new ArrayList<>()).size(); }
         static LinkedHashSet<String> reconcileSelection(JSONObject s, List<JSONObject> rows, Map<String, String> values) { return new LinkedHashSet<>(); } void setInteractiveListener(Consumer<Boolean> l) {}
     }
 `+androidJavaSection(t, readAndroidSource(t, "DragBoard.java"), "final class DragBoard {", "\n}\n")+`}
     Appearance appearance = new Appearance(); int dp(int v) { return v; } int accent() { return 0; } boolean canAct(Frame f) { return true; } void refresh(Frame f) {} void identify(View v, String id) {}
     LinearLayout column() { return new LinearLayout(); } TextView text(String s, int size) { TextView v = new TextView(); v.text = s; return v; } TextView sectionLabel(String s) { return text(s, 12); } TextView button(String s, String id, Consumer<View> run) { return text(s, 14); }
+    Frame current; static View retained; final List<String> acked = new ArrayList<>(); void ack(JSONObject reply, String id, String capability, String status) { acked.add(capability + " " + status); }
+    void syncDisplayRoot(Frame f) { if (f.displayRoot().parent != window) { window.removeAllViews(); window.addView(f.displayRoot()); } }
+    void applyFeedback(Frame f, JSONObject response, JSONObject reply, Map<String, String> effects) {
+`+feedback+`    }
     class Frame {
+        JSONObject screen = new JSONObject(), editor; View composerHost, fullBleedHost; final ScrollView scroll = new ScrollView(null); String said = ""; void status(String s) { said = s; }
+        void syncPictureInPictureLayout() {} boolean shouldAutoScrollOnRefresh(JSONObject c) { return false; } void scrollContentToBottom() {}
+        void rememberFocus() { retained = focus; } void restoreFocus() { if (retained != null && retained.root() == window) focus = retained; }
+        void renderVirtualOrPlain(JSONObject list) { if (isVirtualListScreen(list)) renderVirtualList(list, null); }
+        void update(JSONObject list) { boolean keepTable = false;
+`+update+`        }
         LinearLayout virtualListHost, virtualListTop, virtualFooterBox; ListView virtualListView; TextView virtualListHeader; View virtualEmptyView; VirtualListAdapter virtualListAdapter; final SectionedLists listRenderer = new SectionedLists();
         final LinearLayout content = new LinearLayout(), rows = new LinearLayout(); final Map<String, View> rowViews = new HashMap<>(); final Map<String, String> values = new HashMap<>(); boolean selectionMode; long revision; void syncVirtualListInteractive(boolean b) {}
 `+frame+`
@@ -1965,6 +1986,18 @@ class VirtualListFixture {
         f.show("", null); ViewGroup footer = (ViewGroup) list.footer;
         check(list.visibility == View.VISIBLE && footer.kids.size() == 3, "an empty list hid its footer: " + footer.kids.size());
         f.show(ids("r", 50), null); check(footer.kids.size() == 2, "rows take the message away");
+        // The search box keeps the focus when the list becomes long and when the list leaves.
+        VirtualListFixture h = new VirtualListFixture(); Frame typed = h.new Frame(); h.current = typed;
+        TextView search = new TextView(); typed.scroll.addView(typed.content); typed.content.addView(search); typed.content.addView(typed.rows); window.addView(typed.scroll);
+        typed.update(new JSONObject().put("ids", ids("r", 5))); focus = search;
+        typed.update(new JSONObject().put("ids", ids("r", 50)));
+        check(search.parent == typed.virtualListTop && focus == search, "the search box lost the focus when the list became long");
+        // Haptics and announcements use the view in the window; scroll is not in it.
+        h.applyFeedback(typed, new JSONObject().put("haptic", "success").put("announcement", "Saved"), new JSONObject(), new HashMap<>());
+        check(typed.virtualListHost.haptics == 1 && typed.scroll.haptics == 0, "the haptic went to a view outside the window");
+        check(typed.virtualListHost.said.equals(List.of("Saved")) && typed.scroll.said.isEmpty(), "the announcement went to a view outside the window");
+        check(h.acked.size() == 2 && typed.said.equals("Saved"), "both effects are answered: " + h.acked);
+        typed.update(null); check(search.parent == typed.content && focus == search, "the search box lost the focus when the list left");
         View controls = f.virtualListTop.parent; controls.onMeasure(0, View.MeasureSpec.EXACTLY | 600);
         check(controls instanceof ScrollView && controls.heightSpec == (View.MeasureSpec.AT_MOST | 300), "tall controls leave no room for the rows");
     }
