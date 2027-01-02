@@ -827,7 +827,6 @@ func releaseApp(t *testing.T, sdk androidSDK, abis []string) app {
 }
 
 func TestAndroidReleaseSignsAndVerifiesWithOwnerKey(t *testing.T) {
-	t.Parallel()
 	sdk, abis := releaseSDK(t), []string{"arm64-v8a", "x86_64"}
 	a := releaseApp(t, sdk, abis)
 	ks, pw := testKeystore(t, sdk, "GOFASTR_TEST_RELEASE_PASS", "upload", "CN=gofastr test")

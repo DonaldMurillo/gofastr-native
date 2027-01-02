@@ -169,26 +169,46 @@ jobs:
           cache: false
 
       - name: Desktop, native controls, WebView2, file permissions and tray
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          target_re='gofastr-native/(render/windows|render/desktop|render/internal/winhost|render/internal/wintray|render/webview2|internal/privatefile|examples/notes/cmd/notes-desktop)$'
-          if [ "$GOFASTR_TEST_ALL" = 1 ]; then
+          $ErrorActionPreference = 'Stop'
+          $targetRe = 'gofastr-native/(render/windows|render/desktop|render/internal/winhost|render/internal/wintray|render/webview2|internal/privatefile|examples/notes/cmd/notes-desktop)$'
+          if ($env:GOFASTR_TEST_ALL -eq '1') {
             go test -count=1 -timeout=15m ./render/windows ./render/desktop ./render/internal/winhost ./render/internal/wintray ./render/webview2 ./internal/privatefile ./examples/notes/cmd/notes-desktop
-          else
-            go build -buildvcs=false -o "$RUNNER_TEMP/affected.exe" ./cmd/affected
-            GOOS=windows CGO_ENABLED=0 "$RUNNER_TEMP/affected.exe" -match "$target_re" -- go test -count=1 -timeout=15m
-          fi
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            $afBin = Join-Path $env:RUNNER_TEMP "affected.exe"
+            go build -buildvcs=false -o $afBin ./cmd/affected
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $pkgs = @(& $afBin -match $targetRe | Where-Object { $_ -and $_.Trim() -ne '' })
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($pkgs.Count -eq 0) {
+              Write-Host "::notice::No Windows desktop packages affected; skipped (runs on main)."
+              exit 0
+            }
+            go test -count=1 -timeout=15m @pkgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Windows audio
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          if [ "$GOFASTR_TEST_ALL" = 1 ] || [ -n "$(git diff --name-only "$GOFASTR_AFFECTED_BASE" HEAD -- examples/chordharp)" ]; then
-            (cd examples/chordharp && go test -count=1 ./cmd/chordharp)
-          else
-            echo "::notice::examples/chordharp unchanged; skipping Windows audio test (runs on main)."
-          fi
+          $ErrorActionPreference = 'Stop'
+          $changed = @()
+          if ($env:GOFASTR_TEST_ALL -ne '1') {
+            $changed = @(git diff --name-only $env:GOFASTR_AFFECTED_BASE HEAD -- examples/chordharp | Where-Object { $_ -and $_.Trim() -ne '' })
+          }
+          if ($env:GOFASTR_TEST_ALL -eq '1' -or $changed.Count -gt 0) {
+            Push-Location examples/chordharp
+            try {
+              go test -count=1 ./cmd/chordharp
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+              Pop-Location
+            }
+          } else {
+            Write-Host "::notice::examples/chordharp unchanged; skipping Windows audio test (runs on main)."
+          }
 
       - name: Save Go module cache (main only)
         if: github.ref == 'refs/heads/main' && steps.gomod-cache.outputs.cache-hit != 'true'
