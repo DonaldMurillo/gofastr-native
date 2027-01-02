@@ -1704,4 +1704,42 @@ func TestMacSharePolicyAndStaging(t *testing.T) {
 		_, _, err = stageMacShareFiles(linkRoot, []files.Document{{Name: "ok.txt", MediaType: "text/plain", Data: []byte("x")}})
 		mustErrIf(t, err == nil, "symlink staging root was accepted by stageMacShareFiles")
 	}
+
+	for _, rejectPost := range []bool{true, false} {
+		shutdownRoot := filepath.Join(t.TempDir(), "shutdown-stage")
+		var sw sync.WaitGroup
+		var queued screensWork
+		postedCh := make(chan struct{}, 1)
+		shutdownSvc := (macServiceHost{
+			workers:          &sw,
+			isForeground:     func() bool { return true },
+			shareStagingRoot: shutdownRoot,
+			postWork: func(work screensWork) bool {
+				if rejectPost {
+					return false
+				}
+				queued = work
+				postedCh <- struct{}{}
+				return true
+			},
+			presentShare: func(macShareRequest, func(nativeui.EffectStatus)) func() {
+				t.Error("shutdown share must not present")
+				return nil
+			},
+		}).services()
+		gotCh := make(chan nativeui.EffectStatus, 1)
+		shutdownSvc.ShareFiles(sharing.Request{Files: []files.Document{{Name: "bye.txt", MediaType: "text/plain", Data: []byte("bye")}}}, func(s nativeui.EffectStatus) {
+			gotCh <- s
+		})
+		if !rejectPost {
+			awaitPortalChan(t, postedCh, 2*time.Second, "staged share work did not queue")
+			mustErrIf(t, queued.cancel == nil, "staged share queued without shutdown cancel handler")
+			queued.cancel()
+		}
+		mustErrIf(t, awaitPortalChan(t, gotCh, 2*time.Second, "shutdown share did not settle") != nativeui.EffectCancelled, "shutdown share did not settle cancelled")
+		sw.Wait()
+		entries, readErr := os.ReadDir(shutdownRoot)
+		mustErr(t, readErr)
+		mustErrIf(t, len(entries) != 0, "shutdown share leaked staged dir entries: %v", entries)
+	}
 }

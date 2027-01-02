@@ -32,6 +32,7 @@ var errMacClipboardTooLarge = errors.New("clipboard text exceeds 64 KiB")
 type macServiceHost struct {
 	windowCtx        context.Context
 	post             func(func())
+	postWork         func(screensWork) bool
 	workers          *sync.WaitGroup
 	isForeground     func() bool
 	readText         func(context.Context) ([]byte, error)
@@ -238,6 +239,20 @@ func (h macServiceHost) launch(work func()) {
 }
 
 func (h macServiceHost) deliver(done func()) {
+	if h.post != nil {
+		h.post(done)
+		return
+	}
+	done()
+}
+
+func (h macServiceHost) deliverWithCancel(done, cancel func()) {
+	if h.postWork != nil {
+		if !h.postWork(screensWork{done: done, cancel: cancel}) && cancel != nil {
+			cancel()
+		}
+		return
+	}
 	if h.post != nil {
 		h.post(done)
 		return

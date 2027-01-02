@@ -19,14 +19,14 @@ var (
 )
 
 func platformServices(post func(func())) nativeframe.DesktopServices {
-	return platformServicesContext(context.Background(), "", post, nil)
+	return platformServicesContext(context.Background(), "", post, nil, nil)
 }
 
 func (w *screens) platformServices(ctx context.Context) nativeframe.DesktopServices {
-	return platformServicesContext(ctx, w.dir, w.post, &w.serviceWorkers)
+	return platformServicesContext(ctx, w.dir, w.post, w.postWork, &w.serviceWorkers)
 }
 
-func platformServicesContext(ctx context.Context, dataDir string, post func(func()), workers *sync.WaitGroup) nativeframe.DesktopServices {
+func platformServicesContext(ctx context.Context, dataDir string, post func(func()), postWork func(screensWork) bool, workers *sync.WaitGroup) nativeframe.DesktopServices {
 	board := darwinPasteboard("com.apple.pasteboard.clipboard")
 	stagingRoot := ""
 	if dataDir != "" {
@@ -35,6 +35,7 @@ func platformServicesContext(ctx context.Context, dataDir string, post func(func
 	return (macServiceHost{
 		windowCtx:        ctx,
 		post:             post,
+		postWork:         postWork,
 		workers:          workers,
 		isForeground:     darwinWindowForeground,
 		readText:         board.readText,

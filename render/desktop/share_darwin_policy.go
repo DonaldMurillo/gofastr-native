@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -97,25 +98,44 @@ func (h macServiceHost) startShare(request sharing.Request, answer func(nativeui
 	h.launch(func() {
 		shareDir, paths, err := stageMacShareFiles(h.shareStagingRoot, request.Files)
 		if err != nil {
-			h.shareState.release()
-			h.deliver(func() { answer(nativeui.EffectFailed) })
+			h.deliverWithCancel(
+				func() {
+					h.shareState.release()
+					answer(nativeui.EffectFailed)
+				},
+				func() {
+					h.shareState.release()
+					answer(nativeui.EffectCancelled)
+				},
+			)
 			return
 		}
-		h.deliver(func() {
-			if serviceCancelled(h.windowCtx, nil) {
+		var cleaned atomic.Bool
+		cleanup := func() {
+			if cleaned.CompareAndSwap(false, true) {
 				_ = os.RemoveAll(shareDir)
 				h.shareState.release()
+			}
+		}
+		h.deliverWithCancel(
+			func() {
+				if serviceCancelled(h.windowCtx, nil) {
+					cleanup()
+					answer(nativeui.EffectCancelled)
+					return
+				}
+				if !h.foreground() {
+					cleanup()
+					answer(nativeui.EffectDenied)
+					return
+				}
+				h.presentActiveShare(macShareRequest{title: request.Title, text: request.Text, filePaths: paths}, shareDir, answer)
+			},
+			func() {
+				cleanup()
 				answer(nativeui.EffectCancelled)
-				return
-			}
-			if !h.foreground() {
-				_ = os.RemoveAll(shareDir)
-				h.shareState.release()
-				answer(nativeui.EffectDenied)
-				return
-			}
-			h.presentActiveShare(macShareRequest{title: request.Title, text: request.Text, filePaths: paths}, shareDir, answer)
-		})
+			},
+		)
 	})
 }
 
@@ -151,7 +171,7 @@ func (h macServiceHost) presentActiveShare(req macShareRequest, shareDir string,
 			_ = os.RemoveAll(shareDir)
 		}
 		h.shareState.release()
-		h.deliver(func() { answer(status) })
+		h.deliverWithCancel(func() { answer(status) }, func() { answer(status) })
 	}
 
 	mu.Lock()
