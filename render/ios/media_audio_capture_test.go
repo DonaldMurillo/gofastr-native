@@ -2893,6 +2893,10 @@ func TestVideoPlayerWiring(t *testing.T) {
 			`"picture-in-picture"`,
 		},
 	}, "%s is missing video/v1 wiring")
+	disappear := swiftMethodBody(t, readSource(t, Sources, "GofastrNative.swift"), "override func viewWillDisappear(")
+	if strings.Contains(disappear, "videoPlayerView?.dispose()") || !strings.Contains(disappear, "videoPlayerView?.suspend()") {
+		t.Fatal("viewWillDisappear must suspend video, not dispose it: a cancelled swipe back returns to the same player")
+	}
 }
 
 func TestVideoPlayerSwiftContracts(t *testing.T) {
@@ -3238,6 +3242,14 @@ import UIKit
 import AVFoundation
 import AVKit
 
+final class PoppingNavigationController: UINavigationController {
+    var reportsPopped = false
+    override var viewControllers: [UIViewController] {
+        get { reportsPopped ? [] : super.viewControllers }
+        set { super.viewControllers = newValue }
+    }
+}
+
 final class StubCatalystVideoBackend: MobileVideoPlayerBackend {
     var position: Int64 = 0
     func load(url: URL, isStream: Bool, muted: Bool, token: Int) {}
@@ -3344,7 +3356,7 @@ enum VideoCatalystChecks {
         host.makeVideoBackend = { StubCatalystVideoBackend() }
 
         let controller = NativeScreenController(screen, host: host)
-        let nav = UINavigationController(rootViewController: controller)
+        let nav = PoppingNavigationController(rootViewController: controller)
         window.rootViewController = nav
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
@@ -3399,6 +3411,14 @@ enum VideoCatalystChecks {
         videoView.setFullScreenPresentation(false)
         controller.viewWillAppear(false)
         controller.viewDidAppear(false)
+
+        nav.reportsPopped = true
+        controller.viewWillDisappear(true)
+        nav.reportsPopped = false
+        precondition(!videoView.playbackController.disposed && !videoView.playbackController.visible)
+        controller.viewWillAppear(true)
+        controller.viewDidAppear(true)
+        precondition(controller.videoPlayer === videoView && videoView.playbackController.visible, "a cancelled swipe back must keep the player")
 
         controller.suspendReads()
         precondition(!videoView.playbackController.visible && videoView.playbackController.state == .paused)

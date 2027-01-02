@@ -2457,9 +2457,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         attachmentList?.stop()
         mediaRefreshGeneration.cancel()
         pdfPreview?.suspend()
-        if isBeingRemovedFromHierarchy {
-            videoPlayerView?.dispose()
-        } else if videoPlayerView?.isPresentingFullScreen != true {
+        // A swipe back can still be cancelled here; closeSession() disposes the player.
+        if isBeingRemovedFromHierarchy || videoPlayerView?.isPresentingFullScreen != true {
             videoPlayerView?.suspend()
         }
         componentViews?.dispose()
