@@ -1768,4 +1768,35 @@ func TestMacSharePolicyAndStaging(t *testing.T) {
 	mustErrIf(t, !os.IsNotExist(statErr), "CancelPending returned before removing staged share file")
 	mustErrIf(t, awaitPortalChan(t, tdStatus, 2*time.Second, "CancelPending did not settle share") != nativeui.EffectCancelled, "CancelPending did not settle cancelled")
 	tdWorkers.Wait()
+
+	queuedRoot := filepath.Join(t.TempDir(), "queued-cancel-stage")
+	var qWorkers sync.WaitGroup
+	var qWork screensWork
+	qPosted := make(chan struct{}, 1)
+	qSvc := (macServiceHost{
+		workers:          &qWorkers,
+		isForeground:     func() bool { return true },
+		shareStagingRoot: queuedRoot,
+		postWork: func(work screensWork) bool {
+			qWork = work
+			qPosted <- struct{}{}
+			return true
+		},
+		presentShare: func(macShareRequest, func(nativeui.EffectStatus)) func() {
+			t.Error("cancelled queued share must not present")
+			return nil
+		},
+	}).services()
+	qStatus := make(chan nativeui.EffectStatus, 1)
+	qSvc.ShareFiles(sharing.Request{Files: []files.Document{{Name: "queued.txt", MediaType: "text/plain", Data: []byte("q")}}}, func(s nativeui.EffectStatus) {
+		qStatus <- s
+	})
+	awaitPortalChan(t, qPosted, 2*time.Second, "queued share did not post")
+	qSvc.CancelPending()
+	qWork.done()
+	mustErrIf(t, awaitPortalChan(t, qStatus, 2*time.Second, "cancelled queued share did not settle") != nativeui.EffectCancelled, "cancelled queued share did not settle cancelled")
+	qWorkers.Wait()
+	qEntries, qErr := os.ReadDir(queuedRoot)
+	mustErr(t, qErr)
+	mustErrIf(t, len(qEntries) != 0, "cancelled queued share leaked staged files: %v", qEntries)
 }

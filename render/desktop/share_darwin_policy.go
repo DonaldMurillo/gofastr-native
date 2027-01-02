@@ -27,62 +27,76 @@ type macShareRequest struct {
 
 type macSharePresentFunc func(req macShareRequest, settle func(nativeui.EffectStatus)) (closePicker func())
 
+type macShareOp struct {
+	mu            sync.Mutex
+	cancelled     bool
+	presentCancel func()
+	done          chan struct{}
+}
+
+func (o *macShareOp) isCancelled() bool {
+	o.mu.Lock()
+	cancelled := o.cancelled
+	o.mu.Unlock()
+	return cancelled
+}
+
+func (o *macShareOp) bindPresentation(cancel func()) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.cancelled {
+		return false
+	}
+	o.presentCancel = cancel
+	return true
+}
+
+func (o *macShareOp) cancel() {
+	o.mu.Lock()
+	o.cancelled = true
+	presentCancel := o.presentCancel
+	done := o.done
+	o.mu.Unlock()
+	if presentCancel != nil {
+		presentCancel()
+		<-done
+	}
+}
+
 type macShareController struct {
-	mu     sync.Mutex
-	active bool
-	cancel func()
-	done   chan struct{}
+	mu      sync.Mutex
+	current *macShareOp
 }
 
 func newMacShareController() *macShareController {
 	return &macShareController{}
 }
 
-func (c *macShareController) acquire() bool {
+func (c *macShareController) acquire() *macShareOp {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.active {
-		return false
+	if c.current != nil {
+		return nil
 	}
-	c.active = true
-	return true
+	op := &macShareOp{done: make(chan struct{})}
+	c.current = op
+	return op
 }
 
-func (c *macShareController) setActive(cancel func(), done chan struct{}) {
+func (c *macShareController) release(op *macShareOp) {
 	c.mu.Lock()
-	c.cancel = cancel
-	c.done = done
-	c.mu.Unlock()
-}
-
-func (c *macShareController) clearActive(done chan struct{}) {
-	c.mu.Lock()
-	if c.done == done {
-		c.cancel = nil
-		c.done = nil
+	if c.current == op {
+		c.current = nil
 	}
-	c.active = false
-	c.mu.Unlock()
-}
-
-func (c *macShareController) release() {
-	c.mu.Lock()
-	c.active = false
-	c.cancel = nil
-	c.done = nil
 	c.mu.Unlock()
 }
 
 func (c *macShareController) cancelActive() {
 	c.mu.Lock()
-	cancel := c.cancel
-	done := c.done
+	op := c.current
 	c.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
+	if op != nil {
+		op.cancel()
 	}
 }
 
@@ -127,39 +141,36 @@ func (h macServiceHost) startShare(request sharing.Request, answer func(nativeui
 		answer(nativeui.EffectDenied)
 		return
 	}
-	if !h.shareState.acquire() {
+	op := h.shareState.acquire()
+	if op == nil {
 		answer(nativeui.EffectFailed)
 		return
 	}
 	if len(request.Files) == 0 {
-		h.presentActiveShare(macShareRequest{title: request.Title, text: request.Text}, "", answer)
+		h.presentActiveShare(op, macShareRequest{title: request.Title, text: request.Text}, "", answer)
 		return
 	}
+	h.stageAndPresentShare(op, request, answer)
+}
+
+func (h macServiceHost) stageAndPresentShare(op *macShareOp, request sharing.Request, answer func(nativeui.EffectStatus)) {
 	h.launch(func() {
 		shareDir, paths, err := stageMacShareFiles(h.shareStagingRoot, request.Files)
 		if err != nil {
-			h.deliverWithCancel(
-				func() {
-					h.shareState.release()
-					answer(nativeui.EffectFailed)
-				},
-				func() {
-					h.shareState.release()
-					answer(nativeui.EffectCancelled)
-				},
-			)
+			h.finishStagedShareFailure(op, answer)
 			return
 		}
 		var cleaned atomic.Bool
 		cleanup := func() {
 			if cleaned.CompareAndSwap(false, true) {
 				_ = os.RemoveAll(shareDir)
-				h.shareState.release()
+				h.shareState.release(op)
+				close(op.done)
 			}
 		}
 		h.deliverWithCancel(
 			func() {
-				if serviceCancelled(h.windowCtx, nil) {
+				if op.isCancelled() || serviceCancelled(h.windowCtx, nil) {
 					cleanup()
 					answer(nativeui.EffectCancelled)
 					return
@@ -169,7 +180,7 @@ func (h macServiceHost) startShare(request sharing.Request, answer func(nativeui
 					answer(nativeui.EffectDenied)
 					return
 				}
-				h.presentActiveShare(macShareRequest{title: request.Title, text: request.Text, filePaths: paths}, shareDir, answer)
+				h.presentActiveShare(op, macShareRequest{title: request.Title, text: request.Text, filePaths: paths}, shareDir, answer)
 			},
 			func() {
 				cleanup()
@@ -179,13 +190,31 @@ func (h macServiceHost) startShare(request sharing.Request, answer func(nativeui
 	})
 }
 
-func (h macServiceHost) presentActiveShare(req macShareRequest, shareDir string, answer func(nativeui.EffectStatus)) {
+func (h macServiceHost) finishStagedShareFailure(op *macShareOp, answer func(nativeui.EffectStatus)) {
+	var once sync.Once
+	settle := func(status nativeui.EffectStatus) {
+		once.Do(func() {
+			h.shareState.release(op)
+			close(op.done)
+			answer(status)
+		})
+	}
+	status := nativeui.EffectFailed
+	if op.isCancelled() || serviceCancelled(h.windowCtx, nil) {
+		status = nativeui.EffectCancelled
+	}
+	h.deliverWithCancel(
+		func() { settle(status) },
+		func() { settle(nativeui.EffectCancelled) },
+	)
+}
+
+func (h macServiceHost) presentActiveShare(op *macShareOp, req macShareRequest, shareDir string, answer func(nativeui.EffectStatus)) {
 	var mu sync.Mutex
 	var settled bool
 	var closePicker func()
 	var timer *time.Timer
 	var stopCtx func() bool
-	done := make(chan struct{})
 
 	finish := func(status nativeui.EffectStatus, closeUI bool) {
 		mu.Lock()
@@ -199,7 +228,7 @@ func (h macServiceHost) presentActiveShare(req macShareRequest, shareDir string,
 		stop := stopCtx
 		mu.Unlock()
 
-		defer close(done)
+		defer close(op.done)
 		if t != nil {
 			t.Stop()
 		}
@@ -212,11 +241,14 @@ func (h macServiceHost) presentActiveShare(req macShareRequest, shareDir string,
 		if shareDir != "" {
 			_ = os.RemoveAll(shareDir)
 		}
-		h.shareState.clearActive(done)
+		h.shareState.release(op)
 		h.deliverWithCancel(func() { answer(status) }, func() { answer(status) })
 	}
 
-	h.shareState.setActive(func() { finish(nativeui.EffectCancelled, true) }, done)
+	if !op.bindPresentation(func() { finish(nativeui.EffectCancelled, true) }) {
+		finish(nativeui.EffectCancelled, false)
+		return
+	}
 
 	mu.Lock()
 	timer = time.AfterFunc(h.shareLimit(), func() { finish(nativeui.EffectFailed, true) })
