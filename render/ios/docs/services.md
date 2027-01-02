@@ -806,3 +806,55 @@ once.
 Interactive iOS Simulator and physical iPhone AirPlay/Bluetooth route-picker
 UI, physical Bluetooth/headset route switching, and VoiceOver checks are
 **NOT RUN**.
+
+## Foreground motion sensors
+
+Native UIKit advertises [foreground motion sensors](../../../docs/motion.md)
+(`motion/v1`) from `MobileHost` using public `CoreMotion` APIs in
+`GofastrMotion.swift`. Discovery inspects hardware availability without starting
+listeners or prompting:
+
+- `accelerometer`: `CMMotionManager.isAccelerometerAvailable` (converts g-units
+  to m/s² via `-g * 9.80665` to match `device/motion` proper acceleration).
+- `gyroscope`: `CMMotionManager.isGyroAvailable` (rad/s, right-hand axes).
+- `compass`: `CMMotionManager.isDeviceMotionAvailable` with
+  `.xMagneticNorthZVertical` (`showsDeviceMovementDisplay = false`, rejecting
+  negative uncalibrated headings and normalizing into `[0, 360)`).
+- `barometer`: `CMAltimeter.isRelativeAltitudeAvailable()` gated on a nonempty
+  `NSMotionUsageDescription` in `Info.plist` (opt-in via `--ios-motion-usage`;
+  converts kPa to hPa via `× 10`).
+- `steps`: `CMPedometer.isStepCountingAvailable()` gated on a nonempty
+  `NSMotionUsageDescription` in `Info.plist` (opt-in via `--ios-motion-usage`;
+  monotonic non-negative counts in `[0, motion.MaxSteps]` with counter-reset
+  re-anchoring).
+
+Without `NSMotionUsageDescription`, `barometer` and `steps` are omitted and
+`CMAltimeter`/`CMPedometer` are never instantiated. On iOS Simulator and Mac
+Catalyst (`#if canImport(CoreMotion) && os(iOS) && !targetEnvironment(macCatalyst)`),
+hardware discovery reports no operations and advertises `motion/v1` as
+`unavailable`. Older Go runtimes that reject `steps` (or another operation) or
+`motion/v1` selectively downgrade during `hello` via `MobileHelloNegotiation`.
+Hosted iOS WKWebView runners (`GofastrServiceRunner`) never advertise or handle
+`motion/v1`.
+
+`MobileMotionEventRelay` runs one `motion-interest` long-poll on a dedicated
+serial wait queue and delivers at most one pending latest-wins `motion-sample`
+per sensor on a separate serial delivery queue, enforcing a 50 ms sampling
+floor and monotonic timestamps. Sensors start only when Go has active
+subscribers and the UIKit host is active, foregrounded, and not privacy-shielded.
+Resign-active / scene deactivation, backgrounding, privacy lock, termination,
+scene disconnect, `stop()`, `closeAppEvents()`, and `deinit` stop active
+hardware updates (preserving only a `.notDetermined` `CMAltimeter`/`CMPedometer`
+authorization prompt across transient `willResignActive` until backgrounding or
+dismissal) and cancel per-sensor queues so hardware updates never leak.
+
+Go protocol tests (`nativeui`), CLI `--ios-motion-usage` packaging and `inspect`
+profile tests (`cmd/gofastr-native`), full iOS Simulator `-O` library
+compilation, and executable macOS Swift contract tests
+(`TestMotionSwiftContracts`) cover availability, `NSMotionUsageDescription`
+gating, unit/sign conversions, 50 ms sampling floor, step-count monotonicity
+across resets and transient pauses, latest-wins coalescing, teardown on
+suspend/stop/close/`deinit`, and legacy `hello` downgrade. Physical iPhone/iPad
+CoreMotion hardware sampling, Motion & Fitness TCC prompt flows, and VoiceOver
+checks are **NOT RUN**.
+

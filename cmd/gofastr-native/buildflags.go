@@ -35,7 +35,7 @@ type buildFlags struct {
 	platform, pkg, id, name, version, out, hostTemplate, renderer                   *string
 	cameraUsage, microphoneUsage, urlScheme, biometricUsage                         *string
 	photoLibraryUsage, speechUsage                                                  *string
-	iosLocalNetworkUsage, iosBonjourServices                                        *string
+	iosLocalNetworkUsage, iosMotionUsage, iosBonjourServices                        *string
 	iosPrivacyManifest                                                              *string
 	iosAppIntents                                                                   *string
 	iosNonExemptEncryption                                                          *bool
@@ -93,6 +93,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		cameraUsage:               fs.String("camera-usage", defaultCameraUsage, "iOS camera purpose string; empty disables native camera"),
 		photoLibraryUsage:         fs.String("photo-library-usage", "", "iOS purpose text for browsing photo albums and items"),
 		iosLocalNetworkUsage:      fs.String("ios-local-network-usage", "", "iOS local network purpose text for peer-to-peer and LAN hosting"),
+		iosMotionUsage:            fs.String("ios-motion-usage", "", "iOS Motion & Fitness purpose text (NSMotionUsageDescription) for barometer and step-counter sensors"),
 		iosBonjourServices:        fs.String("ios-bonjour-services", "", "comma-separated Bonjour service types for iOS NSBonjourServices (e.g. _app._tcp,_app._udp)"),
 		iosPrivacyManifest:        fs.String("ios-privacy-manifest", "", "optional iOS PrivacyInfo.xcprivacy XML plist override"),
 		iosAppIntents:             fs.String("ios-app-intents", "", "run a Go command package declaring App Shortcuts (native iOS)"),
@@ -249,13 +250,17 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 	if *f.wait < 0 {
 		return fail("--wait must not be negative")
 	}
-	for _, u := range []struct{ name, val, empty string }{
-		{"camera-usage", *f.cameraUsage, "disables native camera access"},
-		{"photo-library-usage", *f.photoLibraryUsage, "omits the photo library purpose"},
-		{"microphone-usage", *f.microphoneUsage, "disables microphone access"},
-		{"speech-usage", *f.speechUsage, "disables speech recognition"},
+	for _, u := range []struct {
+		name, val, empty string
+		iosNativeOnly    bool
+	}{
+		{"camera-usage", *f.cameraUsage, "disables native camera access", false},
+		{"photo-library-usage", *f.photoLibraryUsage, "omits the photo library purpose", false},
+		{"microphone-usage", *f.microphoneUsage, "disables microphone access", false},
+		{"speech-usage", *f.speechUsage, "disables speech recognition", false},
+		{"ios-motion-usage", *f.iosMotionUsage, "disables barometer and step-counter access", true},
 	} {
-		if err := validateUsage(u.name, u.val, u.empty); err != nil {
+		if err := validateUsageFlag(u.name, u.val, u.empty, u.iosNativeOnly, isIOS, r); err != nil {
 			return fail(err.Error())
 		}
 	}
@@ -376,7 +381,8 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.TargetSDK = *f.androidTargetAPI
 	a.Renderer, a.DebugTrace = *f.renderer, *f.debugTrace
 	a.CameraUsage, a.PhotoLibraryUsage = strings.TrimSpace(*f.cameraUsage), strings.TrimSpace(*f.photoLibraryUsage)
-	a.IOSLocalNetworkUsage, a.MicrophoneUsage, a.SpeechUsage = strings.TrimSpace(*f.iosLocalNetworkUsage), strings.TrimSpace(*f.microphoneUsage), strings.TrimSpace(*f.speechUsage)
+	a.IOSLocalNetworkUsage, a.IOSMotionUsage = strings.TrimSpace(*f.iosLocalNetworkUsage), strings.TrimSpace(*f.iosMotionUsage)
+	a.MicrophoneUsage, a.SpeechUsage = strings.TrimSpace(*f.microphoneUsage), strings.TrimSpace(*f.speechUsage)
 	if a.IOSBonjourServices, err = parseIOSBonjourServices(*f.iosBonjourServices); err != nil {
 		return fail(2, err)
 	}

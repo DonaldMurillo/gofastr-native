@@ -2718,3 +2718,403 @@ enum WindowBrightnessChecks {
     }
 }
 `
+
+func TestMotionWiring(t *testing.T) {
+	runner := readSource(t, Sources, "GofastrServiceRunner.swift")
+	forbidTokens(t, runner, "GofastrServiceRunner must keep motion/v1 out of WebView/service runner capabilities", `"motion/v1"`)
+	requireTokenMap(t, map[string][]string{
+		"GofastrMotion.swift": {
+			`static let capability = "motion/v1"`,
+			`static let usageDescriptionKey = "NSMotionUsageDescription"`,
+			"CMMotionManager",
+			"isAccelerometerAvailable",
+			"isGyroAvailable",
+			"isDeviceMotionAvailable",
+			"xMagneticNorthZVertical",
+			"CMAltimeter.isRelativeAltitudeAvailable()",
+			"CMPedometer.isStepCountingAvailable()",
+			"CMAltimeter.authorizationStatus()",
+			"CMPedometer.authorizationStatus()",
+			"showsDeviceMovementDisplay = false",
+			"stopAccelerometerUpdates()",
+			"stopGyroUpdates()",
+			"stopDeviceMotionUpdates()",
+			"stopRelativeAltitudeUpdates()",
+			"stopUpdates()",
+			"#if canImport(CoreMotion) && os(iOS) && !targetEnvironment(macCatalyst)",
+		},
+		"GofastrNative.swift": {
+			`"motion/v1": motionProvider.availableOperations().isEmpty ? "unavailable" : "available"`,
+			`operations["motion/v1"] = ["accelerometer", "gyroscope", "compass"]`,
+			"var motionWatch: MobileMotionWatch? = nil",
+			"MobileMotionEventRelay(",
+			"host.setMotionActive(UIApplication.shared.applicationState == .active",
+			"host.setMotionActive(false, preservePermissionPrompt: preservePermissionPrompts)",
+			"host.setMotionActive(true)",
+			"self.host.stopMotion()",
+			"motionRelay?.close()",
+		},
+		"GofastrComponents.swift": {
+			`"motion/v1"`,
+			`let candidates = ["steps", "barometer", "compass", "gyroscope", "accelerometer"]`,
+		},
+	}, "%s is missing motion/v1 wiring")
+}
+
+func TestMotionSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	idleWatch := nativeui.Reply{Version: 1, MotionWatch: &nativeui.MotionWatch{Generation: 1}}
+	activeWatch := nativeui.Reply{Version: 1, MotionWatch: &nativeui.MotionWatch{
+		Generation: 4, Accelerometer: 2, Gyroscope: 0, Compass: 3, Barometer: 0, Steps: 4,
+	}}
+	runFoundationChecks(t, "motion-checks", "", motionSwiftChecks, "motion checks do not compile", "motion contract regression", nil,
+		writeJSON(t, dir, "idle-watch.json", idleWatch), writeJSON(t, dir, "active-watch.json", activeWatch))
+}
+
+const motionSwiftChecks = `
+private final class FakeMotionProvider: MobileMotionProvider {
+    private let lock = NSLock()
+    var advertised: [String] = ["accelerometer", "gyroscope", "compass", "barometer", "steps"]
+    var awaitingPermissionOps: Set<String> = []
+    var sinks: [String: MobileMotionSampleSink] = [:]
+    var startCounts: [String: Int] = [:]
+    var stopCounts: [String: Int] = [:]
+    var activeOps: Set<String> = []
+
+    func availableOperations() -> [String] { advertised }
+
+    func isAwaitingPermission(operation: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return awaitingPermissionOps.contains(operation)
+    }
+
+    private func start(_ op: String, _ sink: @escaping MobileMotionSampleSink) -> MobileMotionCancel? {
+        let token = UUID()
+        lock.lock()
+        startCounts[op, default: 0] += 1
+        activeOps.insert(op)
+        sinks[op] = sink
+        let captured = token
+        lock.unlock()
+        var cancelled = false
+        return { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            guard !cancelled else { self.lock.unlock(); return }
+            cancelled = true
+            _ = captured
+            self.stopCounts[op, default: 0] += 1
+            self.activeOps.remove(op)
+            self.sinks.removeValue(forKey: op)
+            self.lock.unlock()
+        }
+    }
+
+    func emit(_ op: String, _ sample: [String: Any]) {
+        lock.lock()
+        let sink = sinks[op]
+        lock.unlock()
+        sink?(sample)
+    }
+
+    func isActive(_ op: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeOps.contains(op)
+    }
+
+    func observeAccelerometer(_ sink: @escaping MobileMotionSampleSink) -> MobileMotionCancel? { start("accelerometer", sink) }
+    func observeGyroscope(_ sink: @escaping MobileMotionSampleSink) -> MobileMotionCancel? { start("gyroscope", sink) }
+    func observeCompass(_ sink: @escaping MobileMotionSampleSink) -> MobileMotionCancel? { start("compass", sink) }
+    func observeBarometer(_ sink: @escaping MobileMotionSampleSink) -> MobileMotionCancel? { start("barometer", sink) }
+    func observeSteps(_ sink: @escaping MobileMotionSampleSink) -> MobileMotionCancel? { start("steps", sink) }
+}
+
+@main
+enum MotionChecks {
+    static func main() throws {
+        // 1. Decode Go-encoded MotionWatch fixtures inside MobileReply.
+        let idleReply = try JSONDecoder().decode(MobileReply.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let activeReply = try JSONDecoder().decode(MobileReply.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        precondition(idleReply.motionWatch == MobileMotionWatch(generation: 1, accelerometer: 0, gyroscope: 0, compass: 0, barometer: 0, steps: 0))
+        precondition(activeReply.motionWatch == MobileMotionWatch(generation: 4, accelerometer: 2, gyroscope: 0, compass: 3, barometer: 0, steps: 4))
+
+        // 2. Availability and NSMotionUsageDescription gating (never expose barometer/steps without purpose text).
+        let fullHW = MobileMotionAvailability(accelerometer: true, gyroscope: true, compass: true, barometer: true, steps: true)
+        precondition(fullHW.operations(hasMotionUsageDescription: false) == ["accelerometer", "gyroscope", "compass"])
+        precondition(fullHW.operations(hasMotionUsageDescription: true) == ["accelerometer", "gyroscope", "compass", "barometer", "steps"])
+        precondition(MobileMotionAvailability.none.operations(hasMotionUsageDescription: true).isEmpty)
+        precondition(!MobileMotionMath.hasMotionUsageDescription(nil))
+        precondition(!MobileMotionMath.hasMotionUsageDescription(""))
+        precondition(!MobileMotionMath.hasMotionUsageDescription("   \n\t "))
+        precondition(MobileMotionMath.hasMotionUsageDescription("Count steps and measure air pressure."))
+        let defaultProvider = MobileMotionEnvironment.makeDefaultProvider()
+        precondition(defaultProvider.availableOperations().isEmpty)
+        precondition(defaultProvider.observeAccelerometer({ _ in }) == nil)
+
+        // 3. Unit conversions, sign conventions, normalization, and invalid-sample rejection.
+        let ts: Int64 = 1_000_000_000
+        let acc = MobileMotionMath.accelerationPayload(gX: -0.0, gY: 0.0, gZ: -1.0, timestampNanos: ts)!
+        precondition((acc["x"] as! Double) == 0.0 && (acc["x"] as! Double).sign == .plus)
+        precondition(abs((acc["z"] as! Double) - 9.80665) < 1e-9 && (acc["timestampNanos"] as! Int64) == ts)
+        precondition(MobileMotionMath.accelerationPayload(gX: .nan, gY: 0, gZ: 0, timestampNanos: ts) == nil)
+        precondition(MobileMotionMath.accelerationPayload(gX: 0, gY: 0, gZ: -1, timestampNanos: 0) == nil)
+
+        let gyro = MobileMotionMath.angularVelocityPayload(x: 0.5, y: -0.0, z: -1.25, timestampNanos: ts)!
+        precondition((gyro["x"] as! Double) == 0.5 && (gyro["y"] as! Double) == 0.0 && (gyro["y"] as! Double).sign == .plus && (gyro["z"] as! Double) == -1.25)
+        precondition(MobileMotionMath.angularVelocityPayload(x: .infinity, y: 0, z: 0, timestampNanos: ts) == nil)
+
+        precondition(MobileMotionMath.headingPayload(degrees: -1.0, timestampNanos: ts) == nil)
+        precondition(MobileMotionMath.headingPayload(degrees: .nan, timestampNanos: ts) == nil)
+        precondition((MobileMotionMath.headingPayload(degrees: 360.0, timestampNanos: ts)?["degrees"] as? Double) == 0.0)
+        precondition((MobileMotionMath.headingPayload(degrees: 720.5, timestampNanos: ts)?["degrees"] as? Double) == 0.5)
+
+        let pressure = MobileMotionMath.pressurePayload(kilopascals: 101.325, timestampNanos: ts)!
+        precondition(abs((pressure["hectopascals"] as! Double) - 1013.25) < 1e-9)
+        precondition(MobileMotionMath.pressurePayload(kilopascals: 0.0, timestampNanos: ts) == nil)
+        precondition(MobileMotionMath.pressurePayload(kilopascals: -10.0, timestampNanos: ts) == nil)
+        precondition(MobileMotionMath.pressurePayload(kilopascals: .nan, timestampNanos: ts) == nil)
+
+        // 4. 50 ms sampling floor and monotonic step accumulator with reset & clamp handling.
+        var gate = MobileMotionSampleGate()
+        precondition(!gate.accept(timestampNanos: 0))
+        precondition(gate.accept(timestampNanos: 100_000_000))
+        precondition(!gate.accept(timestampNanos: 100_000_000))
+        precondition(!gate.accept(timestampNanos: 149_999_999))
+        precondition(gate.accept(timestampNanos: 150_000_000))
+
+        var accum = MobileMotionStepAccumulator()
+        precondition(accum.record(rawSteps: -1, timestampNanos: 100_000_000) == nil)
+        precondition((accum.record(rawSteps: 3, timestampNanos: 100_000_000)?["steps"] as? Int64) == 3)
+        precondition(accum.record(rawSteps: 5, timestampNanos: 120_000_000) == nil) // < 50 ms
+        precondition((accum.record(rawSteps: 7, timestampNanos: 160_000_000)?["steps"] as? Int64) == 7)
+        precondition((accum.record(rawSteps: 1, timestampNanos: 220_000_000)?["steps"] as? Int64) == 7) // counter reset
+        precondition((accum.record(rawSteps: 4, timestampNanos: 280_000_000)?["steps"] as? Int64) == 10)
+        precondition((accum.record(rawSteps: MobileMotionConstants.maxSteps + 500, timestampNanos: 340_000_000)?["steps"] as? Int64) == MobileMotionConstants.maxSteps)
+
+        // 5. MobileMotionEventRelay lifecycle, independent leases, coalescing, permission preservation, carried steps, and deinit cleanup.
+        func waitUntil(_ condition: () -> Bool) {
+            let deadline = Date().addingTimeInterval(5)
+            while !condition() {
+                precondition(Date() < deadline, "timed out waiting for motion relay state")
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+        }
+
+        let provider = FakeMotionProvider()
+        let interestLock = NSLock()
+        var interestResponses: [MobileMotionWatch?] = [
+            MobileMotionWatch(generation: 1, accelerometer: 0, gyroscope: 0, compass: 0, barometer: 0, steps: 0),
+            MobileMotionWatch(generation: 2, accelerometer: 2, gyroscope: 0, compass: 0, barometer: 0, steps: 2),
+            MobileMotionWatch(generation: 3, accelerometer: 0, gyroscope: 0, compass: 0, barometer: 0, steps: 2),
+        ]
+        let releaseBlockedInterest = DispatchSemaphore(value: 0)
+        let enteredBlockedInterest = DispatchSemaphore(value: 0)
+
+        let sampleLock = NSLock()
+        var deliveredSamples: [[String: Any]] = []
+        let sampleSem = DispatchSemaphore(value: 0)
+        let firstControlEntered = DispatchSemaphore(value: 0)
+        let blockControl = DispatchSemaphore(value: 0)
+        var holdFirstControl = false
+
+        let callbackQueue = DispatchQueue(label: "test.motion.callback")
+        let waitQueue = DispatchQueue(label: "test.motion.wait")
+        let controlQueue = DispatchQueue(label: "test.motion.control")
+
+        let relay = MobileMotionEventRelay(
+            connection: "conn-1",
+            enabledOperations: ["accelerometer", "steps"],
+            provider: provider,
+            sendInterest: { _ in
+                interestLock.lock()
+                let hasNext = !interestResponses.isEmpty
+                let next = hasNext ? interestResponses.removeFirst() : nil
+                interestLock.unlock()
+                if hasNext { return next }
+                enteredBlockedInterest.signal()
+                _ = releaseBlockedInterest.wait(timeout: .now() + 5)
+                interestLock.lock()
+                let after = !interestResponses.isEmpty ? interestResponses.removeFirst() : nil
+                interestLock.unlock()
+                return after
+            },
+            sendSample: { payload in
+                sampleLock.lock()
+                let shouldHold = holdFirstControl
+                holdFirstControl = false
+                sampleLock.unlock()
+                if shouldHold {
+                    firstControlEntered.signal()
+                    _ = blockControl.wait(timeout: .now() + 5)
+                }
+                sampleLock.lock()
+                deliveredSamples.append(payload)
+                sampleLock.unlock()
+                sampleSem.signal()
+            },
+            callbackQueue: callbackQueue,
+            waitQueue: waitQueue,
+            controlQueue: controlQueue
+        )
+
+        // Discovery alone starts zero sensors.
+        precondition(provider.startCounts.isEmpty && provider.activeOps.isEmpty)
+
+        relay.foreground()
+        precondition(enteredBlockedInterest.wait(timeout: .now() + 5) == .success)
+        waitUntil { !provider.isActive("accelerometer") && provider.isActive("steps") }
+
+        // After gen 3, accelerometer was started and stopped while steps remained active once.
+        precondition(provider.startCounts["accelerometer"] == 1 && provider.stopCounts["accelerometer"] == 1)
+        precondition(provider.startCounts["steps"] == 1 && (provider.stopCounts["steps"] ?? 0) == 0)
+
+        // Emit steps=5 on lease 2, wait until it is in-flight on controlQueue, then burst 7 and 9 so only 9 coalesces.
+        sampleLock.lock()
+        holdFirstControl = true
+        sampleLock.unlock()
+        provider.emit("steps", ["steps": Int64(5), "timestampNanos": Int64(500_000_000)])
+        precondition(firstControlEntered.wait(timeout: .now() + 5) == .success)
+        provider.emit("steps", ["steps": Int64(7), "timestampNanos": Int64(600_000_000)])
+        provider.emit("steps", ["steps": Int64(9), "timestampNanos": Int64(700_000_000)])
+        blockControl.signal()
+        precondition(sampleSem.wait(timeout: .now() + 5) == .success)
+        precondition(sampleSem.wait(timeout: .now() + 5) == .success)
+        controlQueue.sync {}
+
+        sampleLock.lock()
+        precondition(deliveredSamples.count == 2)
+        let firstSteps = (deliveredSamples[0]["stepCount"] as? [String: Any])?["steps"] as? Int64
+        let lastSteps = (deliveredSamples[1]["stepCount"] as? [String: Any])?["steps"] as? Int64
+        precondition(firstSteps == 5 && lastSteps == 9)
+        sampleLock.unlock()
+
+        // Transient suspend with preservePermissionPrompt=true preserves awaiting permission sensor,
+        // while preservePermissionPrompt=false stops everything.
+        provider.awaitingPermissionOps = ["steps"]
+        relay.suspend(preservePermissionPrompt: true)
+        precondition(provider.isActive("steps"))
+        relay.suspend(preservePermissionPrompt: false)
+        precondition(!provider.isActive("steps") && provider.stopCounts["steps"] == 1)
+
+        // Resuming the SAME steps lease (2) after the blocked prior wait returns carries carriedSteps=9 forward monotonically.
+        provider.awaitingPermissionOps = []
+        interestLock.lock()
+        interestResponses = [
+            nil, // stale response for previous epoch (ignored; triggers fresh poll)
+            MobileMotionWatch(generation: 4, accelerometer: 0, gyroscope: 0, compass: 0, barometer: 0, steps: 2),
+        ]
+        interestLock.unlock()
+        relay.foreground()
+        releaseBlockedInterest.signal()
+        precondition(enteredBlockedInterest.wait(timeout: .now() + 5) == .success)
+        waitUntil { provider.isActive("steps") }
+        provider.emit("steps", ["steps": Int64(3), "timestampNanos": Int64(800_000_000)])
+        precondition(sampleSem.wait(timeout: .now() + 5) == .success)
+        controlQueue.sync {}
+        sampleLock.lock()
+        let carried = (deliveredSamples.last?["stepCount"] as? [String: Any])?["steps"] as? Int64
+        precondition(carried == 12, "expected 9 + 3 = 12 carried steps, got \(String(describing: carried))")
+        sampleLock.unlock()
+
+        // A fresh lease (5 != 2) resets carried steps back to 0.
+        interestLock.lock()
+        interestResponses = [
+            MobileMotionWatch(generation: 5, accelerometer: 0, gyroscope: 0, compass: 0, barometer: 0, steps: 5),
+        ]
+        interestLock.unlock()
+        releaseBlockedInterest.signal()
+        precondition(enteredBlockedInterest.wait(timeout: .now() + 5) == .success)
+        waitUntil { provider.startCounts["steps"] == 3 && provider.isActive("steps") }
+        provider.emit("steps", ["steps": Int64(2), "timestampNanos": Int64(900_000_000)])
+        precondition(sampleSem.wait(timeout: .now() + 5) == .success)
+        controlQueue.sync {}
+        sampleLock.lock()
+        let resetSteps = (deliveredSamples.last?["stepCount"] as? [String: Any])?["steps"] as? Int64
+        precondition(resetSteps == 2, "expected fresh lease to reset steps to 2, got \(String(describing: resetSteps))")
+        sampleLock.unlock()
+
+        // Close stops all sensors and prevents restart.
+        relay.close()
+        releaseBlockedInterest.signal()
+        precondition(!provider.isActive("steps") && provider.activeOps.isEmpty)
+        relay.foreground()
+        callbackQueue.sync {}
+        precondition(provider.activeOps.isEmpty)
+
+        // Deallocating a live relay stops active sensors.
+        let scopedProvider = FakeMotionProvider()
+        let scopedBlocked = DispatchSemaphore(value: 0)
+        let scopedRelease = DispatchSemaphore(value: 0)
+        let scopedWaitQueue = DispatchQueue(label: "test.motion.scoped.wait")
+        let scopedCallbackQueue = DispatchQueue(label: "test.motion.scoped.cb")
+        do {
+            var sentOnce = false
+            let scoped = MobileMotionEventRelay(
+                connection: "conn-deinit",
+                enabledOperations: ["accelerometer"],
+                provider: scopedProvider,
+                sendInterest: { _ in
+                    if !sentOnce {
+                        sentOnce = true
+                        return MobileMotionWatch(generation: 1, accelerometer: 1, gyroscope: 0, compass: 0, barometer: 0, steps: 0)
+                    }
+                    scopedBlocked.signal()
+                    _ = scopedRelease.wait(timeout: .now() + 5)
+                    return MobileMotionWatch(generation: 1, accelerometer: 1, gyroscope: 0, compass: 0, barometer: 0, steps: 0)
+                },
+                sendSample: { _ in },
+                callbackQueue: scopedCallbackQueue,
+                waitQueue: scopedWaitQueue,
+                controlQueue: DispatchQueue(label: "test.motion.scoped.ctrl")
+            )
+            scoped.foreground()
+            precondition(scopedBlocked.wait(timeout: .now() + 5) == .success)
+            waitUntil { scopedProvider.isActive("accelerometer") }
+        }
+        scopedRelease.signal()
+        scopedWaitQueue.sync {}
+        scopedCallbackQueue.sync {}
+        precondition(!scopedProvider.isActive("accelerometer") && scopedProvider.stopCounts["accelerometer"] == 1)
+
+        // 6. MobileHelloNegotiation selective downgrade for motion/v1.
+        var stripSteps = MobileHelloNegotiation(
+            capabilities: ["navigation/v1": "available", "motion/v1": "available"],
+            operations: ["motion/v1": ["accelerometer", "gyroscope", "compass", "barometer", "steps"]]
+        )
+        precondition(stripSteps.downgradeForErrorMessage(#"nativeui: invalid operation "steps" for capability "motion/v1""#))
+        precondition(stripSteps.capabilities["motion/v1"] == "available")
+        precondition(stripSteps.operations["motion/v1"] == ["accelerometer", "gyroscope", "compass", "barometer"])
+
+        var stripGeneric = MobileHelloNegotiation(
+            capabilities: ["motion/v1": "available"],
+            operations: ["motion/v1": ["accelerometer", "steps"]]
+        )
+        precondition(stripGeneric.downgradeForErrorMessage(#"nativeui: invalid operation for capability "motion/v1""#))
+        precondition(stripGeneric.capabilities["motion/v1"] == "available" && stripGeneric.operations["motion/v1"] == ["accelerometer"])
+
+        var stripSole = MobileHelloNegotiation(
+            capabilities: ["motion/v1": "available"],
+            operations: ["motion/v1": ["steps"]]
+        )
+        precondition(stripSole.downgradeForErrorMessage(#"nativeui: invalid operation "steps" for capability "motion/v1""#))
+        precondition(stripSole.capabilities["motion/v1"] == nil && stripSole.operations["motion/v1"] == nil)
+
+        var stripCap = MobileHelloNegotiation(
+            capabilities: ["navigation/v1": "available", "motion/v1": "available"],
+            operations: ["motion/v1": ["accelerometer", "compass"]]
+        )
+        precondition(stripCap.downgradeForErrorMessage(#"nativeui: invalid capability "motion/v1""#))
+        precondition(stripCap.capabilities["motion/v1"] == nil && stripCap.operations["motion/v1"] == nil)
+
+        var legacy = MobileHelloNegotiation(
+            capabilities: ["navigation/v1": "available", "motion/v1": "available"],
+            operations: ["motion/v1": ["accelerometer", "gyroscope", "compass"]]
+        )
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["motion/v1"] == nil && legacy.operations.isEmpty)
+    }
+}
+`
