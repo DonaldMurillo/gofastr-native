@@ -1742,4 +1742,30 @@ func TestMacSharePolicyAndStaging(t *testing.T) {
 		mustErr(t, readErr)
 		mustErrIf(t, len(entries) != 0, "shutdown share leaked staged dir entries: %v", entries)
 	}
+
+	teardownRoot := filepath.Join(t.TempDir(), "teardown-stage")
+	var tdWorkers sync.WaitGroup
+	var tdClosed atomic.Int32
+	tdPresented := make(chan macShareRequest, 1)
+	tdSvc := (macServiceHost{
+		workers:          &tdWorkers,
+		isForeground:     func() bool { return true },
+		shareStagingRoot: teardownRoot,
+		presentShare: func(req macShareRequest, _ func(nativeui.EffectStatus)) func() {
+			tdPresented <- req
+			return func() { tdClosed.Add(1) }
+		},
+	}).services()
+	tdStatus := make(chan nativeui.EffectStatus, 1)
+	tdSvc.ShareFiles(sharing.Request{Files: []files.Document{{Name: "live.txt", MediaType: "text/plain", Data: []byte("live")}}}, func(s nativeui.EffectStatus) {
+		tdStatus <- s
+	})
+	tdReq := awaitPortalChan(t, tdPresented, 2*time.Second, "teardown share did not present")
+	mustErrIf(t, len(tdReq.filePaths) != 1, "expected 1 staged path, got %v", tdReq.filePaths)
+	tdSvc.CancelPending()
+	mustErrIf(t, tdClosed.Load() != 1, "CancelPending did not close picker synchronously")
+	_, statErr := os.Stat(tdReq.filePaths[0])
+	mustErrIf(t, !os.IsNotExist(statErr), "CancelPending returned before removing staged share file")
+	mustErrIf(t, awaitPortalChan(t, tdStatus, 2*time.Second, "CancelPending did not settle share") != nativeui.EffectCancelled, "CancelPending did not settle cancelled")
+	tdWorkers.Wait()
 }

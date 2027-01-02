@@ -54,6 +54,7 @@ func (h macServiceHost) services() nativeframe.DesktopServices {
 		ReadClipboardAsync:  h.readClipboard,
 		WriteClipboardAsync: h.writeClipboard,
 		OpenURLAsync:        h.openURL,
+		CancelPending:       h.cancelActiveShare,
 		ShareText:           h.shareText,
 		ShareFiles:          h.shareFiles,
 	}

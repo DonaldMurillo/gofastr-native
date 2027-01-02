@@ -30,6 +30,8 @@ type macSharePresentFunc func(req macShareRequest, settle func(nativeui.EffectSt
 type macShareController struct {
 	mu     sync.Mutex
 	active bool
+	cancel func()
+	done   chan struct{}
 }
 
 func newMacShareController() *macShareController {
@@ -46,10 +48,48 @@ func (c *macShareController) acquire() bool {
 	return true
 }
 
+func (c *macShareController) setActive(cancel func(), done chan struct{}) {
+	c.mu.Lock()
+	c.cancel = cancel
+	c.done = done
+	c.mu.Unlock()
+}
+
+func (c *macShareController) clearActive(done chan struct{}) {
+	c.mu.Lock()
+	if c.done == done {
+		c.cancel = nil
+		c.done = nil
+	}
+	c.active = false
+	c.mu.Unlock()
+}
+
 func (c *macShareController) release() {
 	c.mu.Lock()
 	c.active = false
+	c.cancel = nil
+	c.done = nil
 	c.mu.Unlock()
+}
+
+func (c *macShareController) cancelActive() {
+	c.mu.Lock()
+	cancel := c.cancel
+	done := c.done
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+func (h macServiceHost) cancelActiveShare() {
+	if h.shareState != nil {
+		h.shareState.cancelActive()
+	}
 }
 
 func (h macServiceHost) shareLimit() time.Duration {
@@ -145,6 +185,7 @@ func (h macServiceHost) presentActiveShare(req macShareRequest, shareDir string,
 	var closePicker func()
 	var timer *time.Timer
 	var stopCtx func() bool
+	done := make(chan struct{})
 
 	finish := func(status nativeui.EffectStatus, closeUI bool) {
 		mu.Lock()
@@ -158,6 +199,7 @@ func (h macServiceHost) presentActiveShare(req macShareRequest, shareDir string,
 		stop := stopCtx
 		mu.Unlock()
 
+		defer close(done)
 		if t != nil {
 			t.Stop()
 		}
@@ -170,9 +212,11 @@ func (h macServiceHost) presentActiveShare(req macShareRequest, shareDir string,
 		if shareDir != "" {
 			_ = os.RemoveAll(shareDir)
 		}
-		h.shareState.release()
+		h.shareState.clearActive(done)
 		h.deliverWithCancel(func() { answer(status) }, func() { answer(status) })
 	}
+
+	h.shareState.setActive(func() { finish(nativeui.EffectCancelled, true) }, done)
 
 	mu.Lock()
 	timer = time.AfterFunc(h.shareLimit(), func() { finish(nativeui.EffectFailed, true) })

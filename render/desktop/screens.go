@@ -113,6 +113,9 @@ func (w *screens) stopServices() error {
 	if cancelFiles != nil {
 		cancelFiles()
 	}
+	if w.services.CancelPending != nil {
+		w.services.CancelPending()
+	}
 	if w.cancelServices != nil {
 		w.cancelServices()
 	}

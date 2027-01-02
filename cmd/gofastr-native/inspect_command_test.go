@@ -983,6 +983,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	macSvc := block(read("render/desktop/services_policy.go"), "func (h macServiceHost) services()", "\n}")
 	for _, m := range regexp.MustCompile(`\b(\w+):`).FindAllStringSubmatch(macSvc, -1) {
+		if m[1] == "CancelPending" {
+			continue
+		}
 		op, ok := desktopServiceOps[m[1]]
 		if !ok {
 			t.Fatalf("unmapped macOS GPU field %q", m[1])

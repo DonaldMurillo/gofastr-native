@@ -107,7 +107,12 @@ func (w *screens) build() View {
 	return View{
 		Title: title, Content: content, Focus: focus, Close: w.close, FullBleed: frameFullBleed(frame), resize: w.resized, viewport: w.viewportChanged, visibility: w.visibilityChanged, fileDrops: w.fileDrops,
 		appMenu: w.screenAppMenu(frame), notificationArea: tray,
-		teardown: w.controller.FinalizeKeepAwake,
+		teardown: func() error {
+			if w.services.CancelPending != nil {
+				w.services.CancelPending()
+			}
+			return w.controller.FinalizeKeepAwake()
+		},
 		shortcut: func(focus, dialog string, letter byte, shift bool) bool {
 			return w.pressScreenShortcut(frame, focus, dialog, letter, shift)
 		},
