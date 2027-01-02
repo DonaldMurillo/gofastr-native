@@ -1807,7 +1807,7 @@ func TestRasterViewGradients(t *testing.T) {
 	if c := viewStopColor(stepStops, 0.8); c.nrgba() != (color.NRGBA{0, 0, 0xff, 0xff}) {
 		t.Fatalf("after duplicate stop: %+v", c)
 	}
-	// Verify pre-baked LUT matches direct viewGradientAt within 1 LSB for smooth linear and radial gradients.
+	// Every gradient, smooth or steep, matches viewGradientAt within one level.
 	smooth := []nativeui.ColorStop{
 		{ColorHex: "#102030", Location: 0},
 		{ColorHex: "#4080C0", Location: 0.4},
@@ -1816,10 +1816,12 @@ func TestRasterViewGradients(t *testing.T) {
 	for _, fill := range []*nativeui.Fill{
 		nativeui.LinearGradientFill(135, smooth...),
 		nativeui.RadialGradientFill(smooth...),
+		nativeui.LinearGradientFill(90, nativeui.ColorStop{ColorHex: "#000000", Location: 0.4}, nativeui.ColorStop{ColorHex: "#FFFFFF", Location: 0.5}),
+		nativeui.RadialGradientFill(nativeui.ColorStop{ColorHex: "#FFFFFF00", Location: 0.2}, nativeui.ColorStop{ColorHex: "#FFFFFF", Location: 0.24}),
 	} {
 		gImg := newViewGradientImage(fill.Gradient, 80, 50, 4, 2)
 		for y := 0; y < 116; y += 7 {
-			for x := 0; x < 176; x += 9 {
+			for x := range 176 {
 				lx, ly := (float64(x)+0.5)/2-4, (float64(y)+0.5)/2-4
 				want := viewGradientAt(fill.Gradient, 80, 50, lx, ly).nrgba()
 				got := gImg.At(x, y).(color.NRGBA)

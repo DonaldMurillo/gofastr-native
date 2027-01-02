@@ -289,10 +289,13 @@ type viewGradientImage struct {
 	lut64                [256]color.RGBA64
 }
 
+// gradientUsesLUT reports whether the nearest of 256 entries, at most 1/510
+// away, is within one level of the color at every location.
 func gradientUsesLUT(stops []viewGradientStop) bool {
-	const minSpan = 2.0 / 255.0
 	for i := 1; i < len(stops); i++ {
-		if stops[i].location-stops[i-1].location < minSpan {
+		a, b := stops[i-1].color, stops[i].color
+		change := max(math.Abs(a.R-b.R), math.Abs(a.G-b.G), math.Abs(a.B-b.B), math.Abs(a.A-b.A))
+		if change > 2*(stops[i].location-stops[i-1].location) {
 			return false
 		}
 	}

@@ -1240,7 +1240,8 @@ final class MobileViewTreeHost: UIView {
         for next in flexViews.dropFirst() {
             nextSig.append(FlexEntry(viewID: ObjectIdentifier(next.0), ratio: next.1 / first.1))
         }
-        if m.flexAxis == axis && m.flexSignature == nextSig {
+        // UIKit drops a constraint when a dragged card leaves the stack, also when a refused drop puts it back.
+        if m.flexAxis == axis && m.flexSignature == nextSig && m.flexConstraints.allSatisfy({ $0.isActive }) {
             return
         }
         if !m.flexConstraints.isEmpty {
