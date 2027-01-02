@@ -153,7 +153,9 @@ asynchronous `Update(ctx, request)` calls via `media-controls-interest` /
   unconditionally remove all registered `MPRemoteCommandCenter` targets,
   disable managed commands, clear `MPNowPlayingInfoCenter.default()`, and
   invalidate active publication handles so stale metadata and handlers are
-  never leaked.
+  never leaked. Scene disconnect clears the active session while keeping the
+  controller and relay reusable if iOS reconnects the scene; termination and
+  renderer stop dispose both permanently.
 
 The application or player owns audio playback and `AVAudioSession` lifecycle.
 Physical-device Lock Screen, Control Center, AirPods/Bluetooth headset media

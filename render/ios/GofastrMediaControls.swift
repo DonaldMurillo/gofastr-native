@@ -261,6 +261,11 @@ final class MobileMediaControlsController {
         isBackgrounded = false
     }
 
+    func handleSceneDidDisconnect() {
+        isBackgrounded = false
+        clearInternal()
+    }
+
     func dispose() {
         disposed = true
         observer = nil
@@ -616,7 +621,7 @@ final class MobileSystemMediaControlsBackend: MobileMediaControlsBackend {
     private var hasPublished = false
 
     func publish(_ snapshot: MobileMediaControlsSnapshot, onCommand: @escaping (String, Int64?) -> Void) {
-        let apply = { [weak self] in
+        let apply: () -> Void = { [weak self] in
             self?.publishOnMain(snapshot, onCommand: onCommand)
         }
         if Thread.isMainThread {
@@ -627,7 +632,7 @@ final class MobileSystemMediaControlsBackend: MobileMediaControlsBackend {
     }
 
     func clear() {
-        let apply = { [weak self] in
+        let apply: () -> Void = { [weak self] in
             self?.clearOnMain()
         }
         if Thread.isMainThread {

@@ -2734,6 +2734,7 @@ func TestMediaControlsWiring(t *testing.T) {
 			"host.stopMediaControls()",
 			"host.mediaControls.handleDidEnterBackground()",
 			"host.mediaControls.handleWillEnterForeground()",
+			"host.mediaControls.handleSceneDidDisconnect()",
 			"var mediaControlsController: MobileMediaControlsController { host.mediaControls }",
 		},
 		"GofastrMediaControls.swift": {
@@ -2950,10 +2951,15 @@ enum MediaControlsChecks {
         precondition(!relayCtrl.hasActiveSession && relayBackend.clearCount == 1)
         relay.close()
 
-        let activeBeforeDispose = relayCtrl.perform(bgReq, canApply: true, supportsBackgroundAudio: true)
-        precondition(activeBeforeDispose.status == "completed" && relayCtrl.hasActiveSession)
-        relayCtrl.dispose()
+        let activeBeforeDisconnect = relayCtrl.perform(bgReq, canApply: true, supportsBackgroundAudio: true)
+        precondition(activeBeforeDisconnect.status == "completed" && relayCtrl.hasActiveSession)
+        relayCtrl.handleDidEnterBackground()
+        relayCtrl.handleSceneDidDisconnect()
         precondition(!relayCtrl.hasActiveSession && relayBackend.clearCount == 2)
+        let afterReconnect = relayCtrl.perform(pubReq.mediaControls!, canApply: true, supportsBackgroundAudio: false)
+        precondition(afterReconnect.status == "completed" && relayCtrl.hasActiveSession)
+        relayCtrl.dispose()
+        precondition(!relayCtrl.hasActiveSession && relayBackend.clearCount == 3)
         precondition(relayCtrl.perform(bgReq, canApply: true, supportsBackgroundAudio: true).status == "cancelled")
 
         var legacy = MobileHelloNegotiation(capabilities: ["media-controls/v1": "available"], operations: ["media-controls/v1": ["publish", "clear", "observe-controls"]])
