@@ -27,7 +27,7 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		}
 	}
 	if screen.View != nil {
-		if err := validateViewTreeWithCount(*screen.View, actions, compIDs, &viewNodeCount); err != nil {
+		if err := validateViewTreeWithCount(screen.View, actions, compIDs, &viewNodeCount); err != nil {
 			return definitionPart("view", err)
 		}
 	}
@@ -241,7 +241,7 @@ func validLocalizationKey(key string) bool {
 func validateComposerHeader(screen Screen, actions map[string]Handle, compIDs map[string]bool, viewNodeCount *int) error {
 	composer := screen.Composer
 	if composer.Header != nil {
-		if err := validateViewTreeWithCount(*composer.Header, actions, compIDs, viewNodeCount); err != nil {
+		if err := validateViewTreeWithCount(composer.Header, actions, compIDs, viewNodeCount); err != nil {
 			return definitionPart("composer", fmt.Errorf("nativeui: invalid composer header: %w", err))
 		}
 		if viewReferencesAction(*composer.Header, composer.Action) {

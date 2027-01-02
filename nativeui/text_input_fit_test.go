@@ -70,7 +70,7 @@ func TestTextInputFitContract(t *testing.T) {
 		}
 		node := TextInputNode("Field", want, "", "", nil)
 		node.Multiline, node.MaxLength = c.Multiline, c.MaxLength
-		if err := validateTextInputNode(node, nil); err != nil {
+		if err := validateTextInputNode(&node, nil); err != nil {
 			t.Errorf("%s: the fitted text fails validation: %v", c.Name, err)
 		}
 	}

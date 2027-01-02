@@ -96,16 +96,27 @@
   // opaque URL shares.
   const ours = (u) => u.protocol === location.protocol && u.host === location.host;
 
+  const isTextContentType = (ct) => {
+    const media = String(ct || '').split(';', 1)[0].trim().toLowerCase();
+    return media === 'application/json' || media.startsWith('text/') || media.endsWith('+json') || media === 'application/x-www-form-urlencoded';
+  };
+
   const toMessage = async (req, navigate) => {
     const msg = { method: req.method, url: req.url, headers: [...req.headers] };
+    if (!navigate) msg.acceptTextBody = true;
     if (!navigate && req.method === 'POST' && req.url === 'https://appassets.androidplatform.net/_mobile/actions' &&
         req.headers.get('X-GoFastr-Mobile-Protocol') === '1' &&
         typeof window.__gofastrAndroidSnapshotDocument === 'string') {
       msg.androidSnapshotDocument = window.__gofastrAndroidSnapshotDocument;
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      const buf = new Uint8Array(await req.arrayBuffer());
-      if (buf.length) msg.body = enc(buf);
+      if (!navigate && isTextContentType(req.headers.get('content-type'))) {
+        const text = await req.text();
+        if (text.length) msg.textBody = text;
+      } else {
+        const buf = new Uint8Array(await req.arrayBuffer());
+        if (buf.length) msg.body = enc(buf);
+      }
     }
     if (navigate) msg.navigate = true;
     return msg;
@@ -113,7 +124,8 @@
 
   const NULL_BODY = new Set([101, 103, 204, 205, 304]);
   const toResponse = (r) => {
-    const resp = new Response(NULL_BODY.has(r.status) ? null : dec(r.body), { status: r.status, headers: r.headers || [] });
+    const body = NULL_BODY.has(r.status) ? null : (typeof r.textBody === 'string' ? r.textBody : dec(r.body));
+    const resp = new Response(body, { status: r.status, headers: r.headers || [] });
     // fetch's own fields the runtime reads: a followed 3xx is another
     // URL's answer, never the request's (core-ui ARCHITECTURE.md,
     // "Server redirects").

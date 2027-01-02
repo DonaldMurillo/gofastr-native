@@ -150,17 +150,62 @@ func truncate(l []glyph, width int, ellipsis bool) []glyph {
 	return out
 }
 
+type textState struct {
+	valid  bool
+	method uni.Method
+	limit  int
+	wrap   bool
+	style  cell.Style
+	spans  []Span
+	lines  [][]glyph
+	size   layout.Size
+}
+
+func (Text) NewState() any { return &textState{} }
+
+func spansEqual(a, b []Span) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (t Text) cachedLines(n *view.Node, m uni.Method, limit int) ([][]glyph, layout.Size) {
+	st, ok := n.State().(*textState)
+	if ok && st.valid && st.method == m && st.limit == limit && st.wrap == t.Wrap && st.style == t.Style && spansEqual(st.spans, t.Spans) {
+		return st.lines, st.size
+	}
+	ls := lines(m, t.Spans, t.Style, limit, t.Wrap)
+	w := 0
+	for _, l := range ls {
+		w = max(w, lineWidth(l))
+	}
+	sz := layout.Size{W: w, H: len(ls)}
+	if ok {
+		st.valid = true
+		st.method = m
+		st.limit = limit
+		st.wrap = t.Wrap
+		st.style = t.Style
+		st.spans = append(st.spans[:0], t.Spans...)
+		st.lines = ls
+		st.size = sz
+	}
+	return ls, sz
+}
+
 func (t Text) Layout(n *view.Node, c layout.Constraints) layout.Size {
 	limit := -1
 	if t.Wrap {
 		limit = c.MaxW
 	}
-	ls := lines(n.Tree().Method, t.Spans, t.Style, limit, t.Wrap)
-	w := 0
-	for _, l := range ls {
-		w = max(w, lineWidth(l))
-	}
-	return layout.Size{W: w, H: len(ls)}
+	_, sz := t.cachedLines(n, n.Tree().Method, limit)
+	return sz
 }
 
 func (t Text) Draw(n *view.Node, c *view.Canvas) {
@@ -172,7 +217,8 @@ func (t Text) Draw(n *view.Node, c *view.Canvas) {
 	if !t.Style.Bg.IsDefault() {
 		c.Fill(layout.Rect{W: size.W, H: size.H}, t.Style)
 	}
-	for y, l := range lines(c.Method(), t.Spans, t.Style, limit, t.Wrap) {
+	ls, _ := t.cachedLines(n, c.Method(), limit)
+	for y, l := range ls {
 		if y >= size.H {
 			break
 		}

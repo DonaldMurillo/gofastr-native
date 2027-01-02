@@ -2,7 +2,6 @@ package cell
 
 import (
 	"image"
-	"image/color"
 	"math"
 	"sync/atomic"
 )
@@ -146,26 +145,115 @@ func (img *Image) Raster(crop image.Rectangle, width, height int) *image.NRGBA {
 	if crop.Empty() {
 		return result
 	}
-	for row := 0; row < height; row++ {
-		top := float64(crop.Min.Y) + float64(row)*float64(crop.Dy())/float64(height)
-		bottom := float64(crop.Min.Y) + float64(row+1)*float64(crop.Dy())/float64(height)
-		for col := 0; col < width; col++ {
-			left := float64(crop.Min.X) + float64(col)*float64(crop.Dx())/float64(width)
-			right := float64(crop.Min.X) + float64(col+1)*float64(crop.Dx())/float64(width)
-			var red, green, blue, alpha float64
-			for sourceY := int(math.Floor(top)); sourceY < int(math.Ceil(bottom)); sourceY++ {
-				for sourceX := int(math.Floor(left)); sourceX < int(math.Ceil(right)); sourceX++ {
-					weight := (math.Min(right, float64(sourceX+1)) - math.Max(left, float64(sourceX))) * (math.Min(bottom, float64(sourceY+1)) - math.Max(top, float64(sourceY)))
-					rr, gg, bb, aa := img.Pixels.At(sourceX, sourceY).RGBA()
-					red += float64(rr) * weight
-					green += float64(gg) * weight
-					blue += float64(bb) * weight
-					alpha += float64(aa) * weight
+	srcW, srcH := crop.Dx(), crop.Dy()
+	// Pass 1: horizontal area-average from srcW -> width for every source row.
+	horiz := make([]float64, srcH*width*4)
+	nrgba, isNRGBA := img.Pixels.(*image.NRGBA)
+	rgba, isRGBA := img.Pixels.(*image.RGBA)
+	scaleX := float64(srcW) / float64(width)
+	xStart := make([]int, width)
+	xEnd := make([]int, width)
+	xLeft := make([]float64, width)
+	xRight := make([]float64, width)
+	for col := 0; col < width; col++ {
+		l := float64(crop.Min.X) + float64(col)*scaleX
+		r := float64(crop.Min.X) + float64(col+1)*scaleX
+		xLeft[col], xRight[col] = l, r
+		xStart[col] = int(math.Floor(l))
+		xEnd[col] = int(math.Ceil(r))
+	}
+	for sy := 0; sy < srcH; sy++ {
+		srcY := crop.Min.Y + sy
+		rowBase := sy * width * 4
+		switch {
+		case isNRGBA:
+			pixRow := nrgba.Pix[(srcY-nrgba.Rect.Min.Y)*nrgba.Stride:]
+			minX := nrgba.Rect.Min.X
+			for col := 0; col < width; col++ {
+				l, r := xLeft[col], xRight[col]
+				var rr, gg, bb, aa float64
+				for sx := xStart[col]; sx < xEnd[col]; sx++ {
+					w := min(r, float64(sx+1)) - max(l, float64(sx))
+					off := (sx - minX) * 4
+					a := uint32(pixRow[off+3])
+					if a == 0 {
+						continue
+					}
+					r16 := (uint32(pixRow[off]) * 0x101 * a) / 0xff
+					g16 := (uint32(pixRow[off+1]) * 0x101 * a) / 0xff
+					b16 := (uint32(pixRow[off+2]) * 0x101 * a) / 0xff
+					a16 := a * 0x101
+					rr += float64(r16) * w
+					gg += float64(g16) * w
+					bb += float64(b16) * w
+					aa += float64(a16) * w
 				}
+				d := rowBase + col*4
+				horiz[d], horiz[d+1], horiz[d+2], horiz[d+3] = rr, gg, bb, aa
+			}
+		case isRGBA:
+			pixRow := rgba.Pix[(srcY-rgba.Rect.Min.Y)*rgba.Stride:]
+			minX := rgba.Rect.Min.X
+			for col := 0; col < width; col++ {
+				l, r := xLeft[col], xRight[col]
+				var rr, gg, bb, aa float64
+				for sx := xStart[col]; sx < xEnd[col]; sx++ {
+					w := min(r, float64(sx+1)) - max(l, float64(sx))
+					off := (sx - minX) * 4
+					a := uint32(pixRow[off+3])
+					if a == 0 {
+						continue
+					}
+					rr += float64(uint32(pixRow[off])*0x101) * w
+					gg += float64(uint32(pixRow[off+1])*0x101) * w
+					bb += float64(uint32(pixRow[off+2])*0x101) * w
+					aa += float64(a*0x101) * w
+				}
+				d := rowBase + col*4
+				horiz[d], horiz[d+1], horiz[d+2], horiz[d+3] = rr, gg, bb, aa
+			}
+		default:
+			for col := 0; col < width; col++ {
+				l, r := xLeft[col], xRight[col]
+				var rr, gg, bb, aa float64
+				for sx := xStart[col]; sx < xEnd[col]; sx++ {
+					w := min(r, float64(sx+1)) - max(l, float64(sx))
+					pr, pg, pb, pa := img.Pixels.At(sx, srcY).RGBA()
+					rr += float64(pr) * w
+					gg += float64(pg) * w
+					bb += float64(pb) * w
+					aa += float64(pa) * w
+				}
+				d := rowBase + col*4
+				horiz[d], horiz[d+1], horiz[d+2], horiz[d+3] = rr, gg, bb, aa
+			}
+		}
+	}
+	// Pass 2: vertical area-average from srcH -> height directly into result.Pix.
+	scaleY := float64(srcH) / float64(height)
+	for row := 0; row < height; row++ {
+		top := float64(row) * scaleY
+		bottom := float64(row+1) * scaleY
+		yStart, yEnd := int(math.Floor(top)), int(math.Ceil(bottom))
+		dy := bottom - top
+		dstRow := row * result.Stride
+		for col := 0; col < width; col++ {
+			var red, green, blue, alpha float64
+			for sy := yStart; sy < yEnd; sy++ {
+				wy := min(bottom, float64(sy+1)) - max(top, float64(sy))
+				h := (sy*width + col) * 4
+				red += horiz[h] * wy
+				green += horiz[h+1] * wy
+				blue += horiz[h+2] * wy
+				alpha += horiz[h+3] * wy
 			}
 			if alpha > 0 {
-				area := (right - left) * (bottom - top)
-				result.SetNRGBA(col, row, color.NRGBA{R: uint8(math.Round(red / alpha * 255)), G: uint8(math.Round(green / alpha * 255)), B: uint8(math.Round(blue / alpha * 255)), A: uint8(math.Round(alpha / area / 257))})
+				area := (xRight[col] - xLeft[col]) * dy
+				off := dstRow + col*4
+				result.Pix[off] = uint8(math.Round(red / alpha * 255))
+				result.Pix[off+1] = uint8(math.Round(green / alpha * 255))
+				result.Pix[off+2] = uint8(math.Round(blue / alpha * 255))
+				result.Pix[off+3] = uint8(math.Round(alpha / area / 257))
 			}
 		}
 	}

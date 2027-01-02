@@ -23,6 +23,48 @@ func graphemeLen(s string) int {
 	return n
 }
 
+// graphemeUnit segments the first extended grapheme cluster of s and computes
+// its mode-2027 display width in a single UTF-8 and property-lookup pass.
+func graphemeUnit(s string) (string, int) {
+	first, n := utf8.DecodeRuneInString(s)
+	fp := lookup(first)
+	width := fp.width()
+	if n == len(s) {
+		return s, width
+	}
+	regional := fp.gcb() == gcbRegional
+	emoji := fp.isEmoji()
+	decided := false
+	prev := fp
+	var st clusterState
+	st.accept(fp)
+	for n < len(s) {
+		r, size := utf8.DecodeRuneInString(s[n:])
+		cur := lookup(r)
+		if st.breaks(prev, cur) {
+			break
+		}
+		st.accept(cur)
+		prev = cur
+		n += size
+		if !decided {
+			switch {
+			case emoji && r == vs16:
+				width, decided = 2, true
+			case emoji && r == vs15:
+				width, decided = 1, true
+			case regional && cur.gcb() == gcbRegional:
+				width, decided = 2, true
+			default:
+				if w := cur.width(); w > width {
+					width = w
+				}
+			}
+		}
+	}
+	return s[:n], width
+}
+
 // clusterState carries the context that rules GB9c, GB11 and GB12/13 need
 // beyond the pair of code points being compared.
 type clusterState struct {

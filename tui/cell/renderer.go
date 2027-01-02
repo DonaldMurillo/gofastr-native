@@ -27,6 +27,21 @@ type Cursor struct {
 	Visible bool
 }
 
+var decByte [256]string
+
+func init() {
+	for i := range decByte {
+		decByte[i] = strconv.Itoa(i)
+	}
+}
+
+func appendDec(out []byte, n int) []byte {
+	if uint(n) < uint(len(decByte)) {
+		return append(out, decByte[n]...)
+	}
+	return strconv.AppendInt(out, int64(n), 10)
+}
+
 // Renderer turns successive frames into terminal output. It keeps a front
 // buffer of what the terminal shows and writes only the differences.
 //
@@ -40,15 +55,21 @@ type Renderer struct {
 	imageProtocol ImageProtocol
 	placements    []ImagePlacement
 	rasterChanged bool
+	sixelQuant    []int16
 	options       Options
 	front         *Buffer
 	out           []byte
 	scratch       []byte
 	alternate     []byte
 
+	lastBack    *Buffer
+	lastBackGen uint64
+
 	full        bool
 	pen         Style
 	penValid    bool
+	rawPen      Style
+	rawPenValid bool
 	x, y        int
 	cursorValid bool
 	// last is the cell text written just before the cursor, while no
@@ -70,16 +91,21 @@ func (r *Renderer) Options() Options { return r.options }
 // SetOptions changes the terminal profile and repaints on the next frame.
 func (r *Renderer) SetOptions(options Options) {
 	r.options = options
+	r.rawPenValid = false
 	r.Invalidate()
 }
 
 // Invalidate forgets what the terminal shows; the next frame repaints all.
-func (r *Renderer) Invalidate() { r.full = true }
+func (r *Renderer) Invalidate() {
+	r.full = true
+	r.lastBack = nil
+}
 
 // Resize changes the screen size and repaints on the next frame.
 func (r *Renderer) Resize(width, height int) {
 	r.front.Resize(width, height)
 	r.full = true
+	r.lastBack = nil
 }
 
 // Reset returns output that leaves the terminal pen in its default state:
@@ -98,6 +124,7 @@ func (r *Renderer) Reset() []byte {
 		out = append(out, "\x1b]8;;\x1b\\"...)
 	}
 	r.pen, r.penValid = Style{}, true
+	r.rawPen, r.rawPenValid = Style{}, false
 	return out
 }
 
@@ -113,16 +140,33 @@ func (r *Renderer) Render(back *Buffer, c Cursor) []byte {
 		r.out = append(r.out, "\x1b[?2026h"...)
 	}
 	start := len(r.out)
+	incremental := !r.full && r.lastBack == back && r.lastBackGen == back.gen
 	if r.full {
 		r.imageFull = true
 		r.repaintStart()
 	}
 	r.prepareImages(back)
-	for y := 0; y < back.height; y++ {
-		r.renderRow(back, y)
+	if r.rasterChanged {
+		incremental = false
+	}
+	if incremental {
+		if back.anyDirty {
+			for y := 0; y < back.height; y++ {
+				if back.dirtyRows[y] {
+					r.renderRowRange(back, y, back.dirtyMinX[y], back.dirtyMaxX[y])
+				}
+			}
+		}
+	} else {
+		for y := 0; y < back.height; y++ {
+			r.renderRowRange(back, y, 0, back.width)
+		}
 	}
 	r.renderImages(back)
 	r.placeCursor(c, back.width, back.height)
+	back.clearDirty()
+	r.lastBack = back
+	r.lastBackGen = back.gen
 	if len(r.out) == start {
 		r.out = r.out[:0]
 		return r.out
@@ -141,6 +185,7 @@ func (r *Renderer) repaintStart() {
 	r.out = append(r.out, "\x1b[H\x1b[2J"...)
 	r.front.Clear()
 	r.pen, r.penValid = Style{}, true
+	r.rawPen, r.rawPenValid = Style{}, false
 	r.x, r.y, r.cursorValid = 0, 0, true
 	r.shownValid = false
 	r.full = false
@@ -149,11 +194,17 @@ func (r *Renderer) repaintStart() {
 // minErase is the shortest blank run worth an erase sequence instead of spaces.
 const minErase = 6
 
-func (r *Renderer) renderRow(back *Buffer, y int) {
+func (r *Renderer) renderRowRange(back *Buffer, y, minX, maxX int) {
 	w := back.width
 	brow := back.cells[y*w : (y+1)*w]
 	frow := r.front.cells[y*w : (y+1)*w]
-	for x := 0; x < w; {
+	if minX < 0 {
+		minX = 0
+	}
+	if maxX > w {
+		maxX = w
+	}
+	for x := minX; x < maxX; {
 		bc := brow[x]
 		if bc.Reserved {
 			frow[x] = bc
@@ -164,23 +215,27 @@ func (r *Renderer) renderRow(back *Buffer, y int) {
 			x++
 			continue
 		}
-		if run := blankRun(brow, x); run >= minErase && r.effective(bc.Style).erasable() {
-			r.moveTo(x, y, brow, frow)
-			r.setPen(bc.Style)
-			if x+run == w {
-				r.out = append(r.out, "\x1b[K"...)
-			} else {
-				r.out = append(r.out, "\x1b["...)
-				r.out = strconv.AppendInt(r.out, int64(run), 10)
-				r.out = append(r.out, 'X')
+		if bc.Text == " " {
+			if run := blankRun(brow, x); run >= minErase && r.effective(bc.Style).erasable() {
+				r.moveTo(x, y, brow, frow)
+				r.setPen(bc.Style)
+				if x+run == w {
+					r.out = append(r.out, "\x1b[K"...)
+				} else {
+					r.out = append(r.out, "\x1b["...)
+					r.out = appendDec(r.out, run)
+					r.out = append(r.out, 'X')
+				}
+				copy(frow[x:x+run], brow[x:x+run])
+				x += run
+				continue
 			}
-			copy(frow[x:x+run], brow[x:x+run])
-			x += run
-			continue
 		}
 		// Separate cells must not merge into one grapheme, as two lone
 		// regional indicators would. A cursor move ends the cluster.
-		if r.cursorValid && r.x == x && r.y == y && uni.Joins(r.last, bc.Text) {
+		if r.cursorValid && r.x == x && r.y == y &&
+			!(len(bc.Text) == 1 && bc.Text[0] < utf8.RuneSelf && len(r.last) > 0 && r.last[len(r.last)-1] < utf8.RuneSelf) &&
+			uni.Joins(r.last, bc.Text) {
 			r.cursorValid = false
 		}
 		r.moveTo(x, y, brow, frow)
@@ -248,7 +303,10 @@ func (r *Renderer) canRewrite(brow, frow []Cell, from, to int) bool {
 		return false
 	}
 	for i := from; i < to; i++ {
-		if brow[i].Reserved || brow[i] != frow[i] || brow[i].Width != 1 || len(brow[i].Text) != 1 || brow[i].Text[0] >= utf8.RuneSelf || r.effective(brow[i].Style) != r.pen {
+		if brow[i].Reserved || brow[i] != frow[i] || brow[i].Width != 1 || len(brow[i].Text) != 1 || brow[i].Text[0] >= utf8.RuneSelf {
+			return false
+		}
+		if (!r.rawPenValid || brow[i].Style != r.rawPen) && r.effective(brow[i].Style) != r.pen {
 			return false
 		}
 	}
@@ -258,11 +316,11 @@ func (r *Renderer) canRewrite(brow, frow []Cell, from, to int) bool {
 func appendCUP(out []byte, x, y int) []byte {
 	out = append(out, "\x1b["...)
 	if y > 0 || x > 0 {
-		out = strconv.AppendInt(out, int64(y+1), 10)
+		out = appendDec(out, y+1)
 	}
 	if x > 0 {
 		out = append(out, ';')
-		out = strconv.AppendInt(out, int64(x+1), 10)
+		out = appendDec(out, x+1)
 	}
 	return append(out, 'H')
 }
@@ -290,7 +348,7 @@ func (r *Renderer) appendRelative(out []byte, x, y int) []byte {
 func appendCount(out []byte, n int, final byte) []byte {
 	out = append(out, "\x1b["...)
 	if n != 1 {
-		out = strconv.AppendInt(out, int64(n), 10)
+		out = appendDec(out, n)
 	}
 	return append(out, final)
 }
@@ -328,8 +386,12 @@ func (r *Renderer) effective(s Style) Style {
 	return s
 }
 
-func (r *Renderer) setPen(s Style) {
-	s = r.effective(s)
+func (r *Renderer) setPen(raw Style) {
+	if r.rawPenValid && raw == r.rawPen {
+		return
+	}
+	s := r.effective(raw)
+	r.rawPen, r.rawPenValid = raw, true
 	if r.penValid && s == r.pen {
 		return
 	}
@@ -340,15 +402,26 @@ func (r *Renderer) setPen(s Style) {
 			r.out = append(r.out, "\x1b\\"...)
 		}
 	}
-	from := r.pen
+	var codes []byte
 	if !r.penValid {
-		from = Style{}
-	}
-	r.scratch = appendSGR(r.scratch[:0], from, s)
-	r.alternate = appendSGR(append(r.alternate[:0], '0'), Style{}, s)
-	codes := r.scratch
-	if !r.penValid || len(r.alternate) < len(r.scratch) {
+		r.alternate = appendSGR(append(r.alternate[:0], '0'), Style{}, s)
 		codes = r.alternate
+	} else {
+		from := r.pen
+		r.scratch = appendSGR(r.scratch[:0], from, s)
+		codes = r.scratch
+		// A reset prefix ("0;...") can only be shorter than a delta when
+		// clearing attributes, underline, or reverting colors to Default.
+		if from.Attrs&^s.Attrs != 0 ||
+			(from.Underline != UnderlineNone && s.Underline == UnderlineNone) ||
+			(!from.Fg.IsDefault() && s.Fg.IsDefault()) ||
+			(!from.Bg.IsDefault() && s.Bg.IsDefault()) ||
+			(!from.UnderlineColor.IsDefault() && s.UnderlineColor.IsDefault()) {
+			r.alternate = appendSGR(append(r.alternate[:0], '0'), Style{}, s)
+			if len(r.alternate) < len(codes) {
+				codes = r.alternate
+			}
+		}
 	}
 	if len(codes) > 0 {
 		r.out = append(r.out, "\x1b["...)
@@ -400,12 +473,14 @@ func appendSGR(codes []byte, from, to Style) []byte {
 	if to.Attrs&Dim != 0 && from.Attrs&Dim == 0 {
 		add("2")
 	}
-	for _, a := range attrCodes {
-		switch on, was := to.Attrs&a.attr != 0, from.Attrs&a.attr != 0; {
-		case on && !was:
-			add(a.on)
-		case !on && was:
-			add(a.off)
+	if from.Attrs != to.Attrs {
+		for _, a := range attrCodes {
+			switch on, was := to.Attrs&a.attr != 0, from.Attrs&a.attr != 0; {
+			case on && !was:
+				add(a.on)
+			case !on && was:
+				add(a.off)
+			}
 		}
 	}
 	if to.Underline != from.Underline {
@@ -441,20 +516,20 @@ func appendColor(out []byte, c Color, base, bright int, extended, reset string) 
 	if n, ok := c.Index(); ok {
 		switch {
 		case n < 8 && base >= 0:
-			return strconv.AppendInt(out, int64(base+int(n)), 10)
+			return append(out, decByte[base+int(n)]...)
 		case n < 16 && bright >= 0:
-			return strconv.AppendInt(out, int64(bright+int(n)-8), 10)
+			return append(out, decByte[bright+int(n)-8]...)
 		}
 		out = append(out, extended...)
 		out = append(out, ";5;"...)
-		return strconv.AppendInt(out, int64(n), 10)
+		return append(out, decByte[n]...)
 	}
 	red, green, blue, _ := c.RGB()
 	out = append(out, extended...)
 	out = append(out, ";2;"...)
-	out = strconv.AppendInt(out, int64(red), 10)
+	out = append(out, decByte[red]...)
 	out = append(out, ';')
-	out = strconv.AppendInt(out, int64(green), 10)
+	out = append(out, decByte[green]...)
 	out = append(out, ';')
-	return strconv.AppendInt(out, int64(blue), 10)
+	return append(out, decByte[blue]...)
 }

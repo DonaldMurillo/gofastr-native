@@ -289,12 +289,12 @@ func TestWebViewReloadAsksForUnsavedFields(t *testing.T) {
 	composing := `(() => { document.querySelector('button[form="gfw-form"][value="save"]').click(); const f = ` + field("title") + `;
 		f.focus(); f.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); })()`
 	during := func(edit string) string {
-		return `(() => { const port = window.__simPort, receive = port.onmessage; port.onmessage = event => { const body = JSON.parse(event.data).body;
-			if (body && JSON.parse(atob(body)).kind === 'action') ` + edit + `; receive.call(port, event); }; ` + save + ` })()`
+		return `(() => { const port = window.__simPort, receive = port.onmessage; port.onmessage = event => { const msg = JSON.parse(event.data); const raw = typeof msg.textBody === 'string' ? msg.textBody : (msg.body ? atob(msg.body) : '');
+			if (raw && JSON.parse(raw).kind === 'action') ` + edit + `; receive.call(port, event); }; ` + save + ` })()`
 	}
 	const loseReply = `(() => { const port = window.__simPort, receive = port.onmessage, post = port.postMessage, lost = new Set(); window.confirm = () => true;
-		port.onmessage = event => { const message = JSON.parse(event.data);
-			if (message.body && JSON.parse(atob(message.body)).kind === 'complete') lost.add(message.id); receive.call(port, event); };
+		port.onmessage = event => { const message = JSON.parse(event.data); const raw = typeof message.textBody === 'string' ? message.textBody : (message.body ? atob(message.body) : '');
+			if (raw && JSON.parse(raw).kind === 'complete') lost.add(message.id); receive.call(port, event); };
 		port.postMessage = raw => { const id = JSON.parse(raw).id; post.call(port, lost.has(id) ? JSON.stringify({ id, error: 'lost' }) : raw); }; })()`
 	for _, draft := range []bool{false, true} {
 		for _, tc := range []struct {

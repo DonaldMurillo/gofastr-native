@@ -103,8 +103,10 @@ func (f Flex) constraints(mainMin, mainMax, crossMin, crossMax int) layout.Const
 func (f Flex) Layout(n *view.Node, c layout.Constraints) layout.Size {
 	mainMax, crossMax := f.axis(c.Max())
 	_, crossMin := f.axis(layout.Size{W: c.MinW, H: c.MinH})
-	items := make([]layout.Sizing, n.Len())
-	aligns := make([]layout.Align, n.Len())
+	fixedCross := crossMin == crossMax
+	count := n.Len()
+	items := make([]layout.Sizing, count)
+	aligns := make([]layout.Align, count)
 	for i := range items {
 		items[i], aligns[i] = layout.Auto(), f.Align
 		if it, ok := n.Child(i).Widget().(Item); ok {
@@ -114,8 +116,18 @@ func (f Flex) Layout(n *view.Node, c layout.Constraints) layout.Size {
 			}
 		}
 	}
+	pass1Measured := make([]bool, count)
+	pass1Main := make([]int, count)
+	pass1Cross := make([]int, count)
 	sizes := layout.Distribute(mainMax, f.Gap, items, func(i, limit int) int {
-		m, _ := f.axis(n.LayoutChild(i, f.constraints(0, limit, 0, crossMax)))
+		cMin := 0
+		if fixedCross && aligns[i] == layout.Stretch {
+			cMin = crossMax
+		}
+		m, cr := f.axis(n.LayoutChild(i, f.constraints(0, limit, cMin, crossMax)))
+		pass1Measured[i] = true
+		pass1Main[i] = m
+		pass1Cross[i] = cr
 		return m
 	})
 	used := 0
@@ -135,15 +147,24 @@ func (f Flex) Layout(n *view.Node, c layout.Constraints) layout.Size {
 	crossSize := crossMin
 	childCross := make([]int, len(sizes))
 	for i, s := range sizes {
-		_, childCross[i] = f.axis(n.LayoutChild(i, f.constraints(s, s, 0, crossMax)))
+		cMin := 0
+		if fixedCross && aligns[i] == layout.Stretch {
+			cMin = crossMax
+		}
+		if pass1Measured[i] && pass1Main[i] == s {
+			childCross[i] = pass1Cross[i]
+		} else {
+			_, childCross[i] = f.axis(n.LayoutChild(i, f.constraints(s, s, cMin, crossMax)))
+		}
 		crossSize = max(crossSize, childCross[i])
 	}
-	if crossMin == crossMax {
+	if fixedCross {
 		crossSize = crossMax
-	}
-	for i, s := range sizes {
-		if aligns[i] == layout.Stretch && childCross[i] != crossSize {
-			_, childCross[i] = f.axis(n.LayoutChild(i, f.constraints(s, s, crossSize, crossSize)))
+	} else {
+		for i, s := range sizes {
+			if aligns[i] == layout.Stretch && childCross[i] != crossSize {
+				_, childCross[i] = f.axis(n.LayoutChild(i, f.constraints(s, s, crossSize, crossSize)))
+			}
 		}
 	}
 	for i, s := range sizes {
