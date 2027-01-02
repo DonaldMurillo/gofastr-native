@@ -123,6 +123,8 @@ Flags (build, run):
                 and CancelBackgroundRefresh()
   --android-background-jobs  comma-separated job names for native Android
                 the --pkg package must export PrepareBackgroundJob(string, int64) (*jobs.Run, error)
+  --ios-background-jobs  comma-separated job names for native iOS (BGTaskScheduler)
+                the --pkg package must export PrepareBackgroundJob(string, int64) (*jobs.Run, error)
   --push        enable APNs registration (iOS native only)
   --app-group   iOS app-group identifier for share and widget extensions
   --push-config  Firebase google-services.json; enables Android FCM push

@@ -181,6 +181,9 @@ func (a app) iosBindPackages() []string {
 		if a.IOSAppIntents != "" {
 			packages = append(packages, "github.com/DonaldMurillo/gofastr-native/render/ios/iosintentbind")
 		}
+		if len(a.IOSBackgroundJobs) > 0 {
+			packages = append(packages, "github.com/DonaldMurillo/gofastr-native/device/jobs")
+		}
 		for _, d := range a.Extensions {
 			for _, bind := range d.manifest.IOS.Bind {
 				packages = append(packages, d.importPath+"/"+bind)

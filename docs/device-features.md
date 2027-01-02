@@ -34,6 +34,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Remote push | `ServiceRequest.Push` | Firebase Cloud Messaging and a private inbox (`--push-config`, `--push-libraries`) | APNs registration and tap routing (`--push`); no inbox |
 | [Speech and offline limits](speech.md#processing-policy) | `ServiceRequest.Speech` | TextToSpeech and one-utterance SpeechRecognizer; [local voices and language packs](speech.md#android) | AVSpeechSynthesizer and one-utterance SFSpeechRecognizer; [purpose strings and local assets](speech.md#uikit) |
 | Background refresh | `ServiceRequest.Refresh` | Periodic JobScheduler job; see [background refresh](background-refresh.md) | BGAppRefreshTask |
+| Named background jobs | `ServiceRequest.BackgroundJob` | Named one-shot and periodic JobScheduler jobs (`--android-background-jobs`); see [named jobs](background-refresh.md#named-jobs-on-android) | Named one-shot `BGTaskScheduler` jobs (`--ios-background-jobs`, `BGAppRefreshTaskRequest`/`BGProcessingTaskRequest`, UIKit only; `periodic` and `unmetered` report `unsupported`); see [named jobs on iOS](background-refresh.md#named-jobs-on-ios) |
 
 On Windows, the Win32 and GPU renderers support `text-to-speech/v1` (`speak`)
 when a SAPI5 voice is available. See [Windows speech](speech.md#windows-win32-and-gpu).

@@ -125,3 +125,147 @@ private final class MobileRefreshCompletion {
         task?.setTaskCompleted(success: success)
     }
 }
+
+/// Named one-shot background jobs through BGTaskScheduler (`BGAppRefreshTaskRequest`
+/// and `BGProcessingTaskRequest`). Identifiers come from `GofastrBackgroundJobs` in
+/// Info.plist and are validated against `BGTaskSchedulerPermittedIdentifiers` while
+/// excluding `GofastrBackgroundRefresh.identifier` so the two services never conflict.
+public enum GofastrNamedBackgroundJobs {
+    static let infoKey = "GofastrBackgroundJobs"
+    private static var registeredIdentifiers = Set<String>()
+    private static let coordinator = MobileBackgroundJobCoordinator(
+        configuration: { configuration },
+        scheduler: SystemBackgroundJobScheduler(),
+        store: MobileBackgroundJobStore(directory: MobileBackgroundJobStore.defaultDirectory())
+    )
+
+    static var configuration: MobileBackgroundJobConfiguration {
+        MobileBackgroundJobConfiguration.parse(
+            jobsDict: Bundle.main.object(forInfoDictionaryKey: infoKey) as? [String: Any],
+            permittedIdentifiers: Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String],
+            refreshIdentifier: GofastrBackgroundRefresh.identifier,
+            backgroundModes: Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]
+        )
+    }
+
+    static var enabled: Bool {
+        #if targetEnvironment(macCatalyst)
+        return false
+        #else
+        return configuration.isEnabled
+        #endif
+    }
+
+    /// Call from `application(_:didFinishLaunchingWithOptions:)` before launch finishes.
+    /// Registers each permitted named job identifier at most once and skips any identifier
+    /// reserved by `background-refresh/v1`.
+    public static func register(
+        ready: @escaping (@escaping () -> Void) -> Void = { $0() },
+        prepare: @escaping (String, Int64) throws -> GofastrBackgroundJobWork
+    ) {
+        #if targetEnvironment(macCatalyst)
+        return
+        #else
+        guard Thread.isMainThread else { return }
+        let refreshID = GofastrBackgroundRefresh.identifier
+        for entry in configuration.orderedJobs {
+            guard entry.identifier != refreshID, !registeredIdentifiers.contains(entry.identifier) else { continue }
+            let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: entry.identifier, using: nil) { task in
+                coordinator.handleLaunch(
+                    name: entry.name,
+                    ready: ready,
+                    prepare: prepare,
+                    installExpirationHandler: { handler in task.expirationHandler = handler },
+                    completeTask: { success in task.setTaskCompleted(success: success) }
+                )
+            }
+            if registered {
+                registeredIdentifiers.insert(entry.identifier)
+            }
+        }
+        #endif
+    }
+
+    static func perform(_ request: MobileBackgroundJobRequest, completion: @escaping (MobileServiceResult) -> Void) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.perform(request, completion: completion) }
+            return
+        }
+        #if targetEnvironment(macCatalyst)
+        completion(MobileServiceResult(status: "unsupported", message: "Background jobs are unavailable on Mac Catalyst."))
+        return
+        #else
+        let permission: MobileBackgroundJobPermission
+        switch UIApplication.shared.backgroundRefreshStatus {
+        case .denied:
+            permission = .denied
+        case .restricted:
+            permission = .restricted
+        default:
+            permission = .available
+        }
+        coordinator.perform(request, permission: permission, completion: completion)
+        #endif
+    }
+}
+
+private struct SystemBackgroundJobScheduler: MobileBackgroundJobScheduler {
+    var isSupportedPlatform: Bool {
+        #if targetEnvironment(macCatalyst)
+        return false
+        #else
+        return true
+        #endif
+    }
+
+    func submit(_ plan: MobileBackgroundJobPlan) -> MobileBackgroundJobSubmitError? {
+        #if targetEnvironment(macCatalyst)
+        return .unavailable
+        #else
+        let taskRequest: BGTaskRequest
+        switch plan {
+        case .appRefresh(let identifier, let earliestBeginDate):
+            let refresh = BGAppRefreshTaskRequest(identifier: identifier)
+            refresh.earliestBeginDate = earliestBeginDate
+            taskRequest = refresh
+        case .processing(let identifier, let earliestBeginDate, let requiresNetwork, let requiresPower):
+            let processing = BGProcessingTaskRequest(identifier: identifier)
+            processing.earliestBeginDate = earliestBeginDate
+            processing.requiresNetworkConnectivity = requiresNetwork
+            processing.requiresExternalPower = requiresPower
+            taskRequest = processing
+        case .unsupported:
+            return .unavailable
+        }
+        do {
+            try BGTaskScheduler.shared.submit(taskRequest)
+            return nil
+        } catch BGTaskScheduler.Error.unavailable {
+            return .unavailable
+        } catch BGTaskScheduler.Error.notPermitted {
+            return .notPermitted
+        } catch BGTaskScheduler.Error.tooManyPendingTaskRequests {
+            return .tooManyPendingTaskRequests
+        } catch {
+            return .failed
+        }
+        #endif
+    }
+
+    func cancel(identifier: String) {
+        #if !targetEnvironment(macCatalyst)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+        #endif
+    }
+
+    func getPendingIdentifiers(completion: @escaping (Set<String>) -> Void) {
+        #if targetEnvironment(macCatalyst)
+        completion([])
+        #else
+        BGTaskScheduler.shared.getPendingTaskRequests { requests in
+            completion(Set(requests.map(\.identifier)))
+        }
+        #endif
+    }
+}
+

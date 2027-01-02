@@ -108,6 +108,7 @@ struct MobileServiceRequest: Codable {
     let authentication: MobileAuthenticationRequest?
     var passkey: MobilePasskeyRequest? = nil
     let refresh: MobileRefreshRequest?
+    var backgroundJob: MobileBackgroundJobRequest? = nil
     var push: MobilePushRequest? = nil
     var iap: MobileIAPRequest?
     let commit: Bool?
@@ -119,7 +120,7 @@ struct MobileServiceRequest: Codable {
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, appSettings != nil, keepAwake != nil, orientation != nil, statusBar != nil, brightness != nil, handoff != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, quickActions != nil, spotlight != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, appSettings != nil, keepAwake != nil, orientation != nil, statusBar != nil, brightness != nil, handoff != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, quickActions != nil, spotlight != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, backgroundJob != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
@@ -183,6 +184,7 @@ struct MobileServiceRequest: Codable {
         }
         try calendar?.validate()
         try refresh?.validate()
+        try backgroundJob?.validate()
         try push?.validate()
         try iap?.validate()
         try storeReview?.validate()
@@ -605,6 +607,7 @@ struct MobileServiceResult: Codable {
     var authentication: MobileAuthenticationResult?
     var passkey: MobilePasskeyResult? = nil
     var refresh: MobileRefreshState?
+    var backgroundJob: MobileBackgroundJobState? = nil
     var push: MobilePushState?
     var iap: MobileIAPResult?
     var network: MobileNetworkResult?
@@ -621,7 +624,7 @@ struct MobileServiceResult: Codable {
     private enum CodingKeys: String, CodingKey {
         case status, message, permission, identifier, file, durationMillis
         case incomingShare, secureStorage, location, calendar, widget, quickActions, spotlight, contacts
-        case scan, ar, authentication, passkey, refresh, push, iap
+        case scan, ar, authentication, passkey, refresh, backgroundJob, push, iap
         case network, deviceInfo, storeReview, appSettings, audioRoute, transcript, speechCapabilities
         case extensionResult = "extension"
         case clipboard
@@ -655,6 +658,7 @@ struct MobileServiceResult: Codable {
             if let authentication, let data = try? JSONEncoder().encode(authentication), let encoded = try? JSONSerialization.jsonObject(with: data) { value["authentication"] = encoded }
             if let passkey { value["passkey"] = ["responseJSON": passkey.responseJSON] }
             if let refresh { value["refresh"] = ["scheduled": refresh.scheduled] }
+            if let backgroundJob, let data = try? JSONEncoder().encode(backgroundJob), let encoded = try? JSONSerialization.jsonObject(with: data) { value["backgroundJob"] = encoded }
             if let extensionResult { value["extension"] = extensionResult }
             if let iap, let data = try? JSONEncoder().encode(iap), let encoded = try? JSONSerialization.jsonObject(with: data) { value["iap"] = encoded }
             if let clipboard, let encoded = clipboard.wire { value["clipboard"] = encoded }

@@ -1,13 +1,57 @@
 package main
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/DonaldMurillo/gofastr-native/device/jobs"
 	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 	"github.com/DonaldMurillo/gofastr-native/render/ios/shareextension"
 )
+
+type iosBackgroundJobDeclaration struct {
+	Name       string
+	Identifier string
+}
+
+func parseIOSBackgroundJobs(bundleID, value string) ([]iosBackgroundJobDeclaration, error) {
+	if value == "" {
+		return nil, nil
+	}
+	const (
+		maxJobs          = 32
+		maxIdentifierLen = 200
+	)
+	parts := strings.SplitN(value, ",", maxJobs+1)
+	if len(parts) > maxJobs {
+		return nil, fmt.Errorf("--ios-background-jobs accepts up to %d names", maxJobs)
+	}
+	refreshID := bundleID + ".refresh"
+	seen := make(map[jobs.Name]bool, len(parts))
+	declarations := make([]iosBackgroundJobDeclaration, 0, len(parts))
+	for _, part := range parts {
+		name := jobs.Name(strings.TrimSpace(part))
+		if err := name.Validate(); err != nil {
+			return nil, fmt.Errorf("--ios-background-jobs: %w", err)
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("--ios-background-jobs repeats %q", name)
+		}
+		seen[name] = true
+		identifier := bundleID + ".job." + string(name)
+		if len(identifier) > maxIdentifierLen {
+			return nil, fmt.Errorf("--ios-background-jobs: task identifier %q exceeds %d bytes", identifier, maxIdentifierLen)
+		}
+		if identifier == refreshID {
+			return nil, fmt.Errorf("--ios-background-jobs: %q conflicts with background refresh identifier", name)
+		}
+		declarations = append(declarations, iosBackgroundJobDeclaration{Name: string(name), Identifier: identifier})
+	}
+	return declarations, nil
+}
 
 // Feature executables contain only native adapters and shared wire DTOs. They
 // never link the Go app or inherit its private Keychain access group.
@@ -52,8 +96,8 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 func buildOneIOSExtension(r *runner, a app, f iosExtensionFeature, work, appDir, sdk string, t iosTarget, signer iosSigner, controlsFile string, hasControls bool) error {
 	ext := a
 	ext.ID, ext.Exe = a.ID+"."+f.name, f.name
-	ext.AppLinkHosts, ext.IOSPasskeysRPIDs = nil, nil
-	ext.SecureStorage, ext.SignInWithApple, ext.Calendar, ext.Push = false, false, false, false
+	ext.AppLinkHosts, ext.IOSPasskeysRPIDs, ext.IOSBackgroundJobs = nil, nil, nil
+	ext.SecureStorage, ext.SignInWithApple, ext.Calendar, ext.Push, ext.BackgroundRefresh = false, false, false, false, false
 	directory, bundle := filepath.Join(work, "ios-"+f.name), filepath.Join(appDir, "PlugIns", f.name+".appex")
 	if err := prepareIOSExtensionBundle(r, ext, f, directory, bundle, signer == nil); err != nil {
 		return err

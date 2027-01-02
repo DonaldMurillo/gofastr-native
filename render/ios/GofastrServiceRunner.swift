@@ -117,7 +117,8 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             "audio/v1": "available",
             "store-review/v1": "available",
             "passkeys/v1": passkeys.isAvailable ? "available" : "unavailable",
-            "print/v1": GofastrPrint.isPrintingAvailable ? "available" : "unavailable"
+            "print/v1": GofastrPrint.isPrintingAvailable ? "available" : "unavailable",
+            "background-jobs/v1": GofastrNamedBackgroundJobs.enabled ? "available" : "unavailable"
         ]) { _, native in native }
             .merging(speechCapabilities.facts) { _, native in native }
     }
@@ -188,7 +189,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         queue.async {
             let decoded = Result { () throws -> MobileServiceRequest in
                 let request = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(requestJSON.utf8))
-                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil {
+                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil || request.backgroundJob != nil {
                     throw MobileServiceFailure.unsupported
                 }
                 if request.passkey != nil, !allowPasskeys {
@@ -475,6 +476,19 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if let refresh = request.refresh {
             durableServiceActive = true
             GofastrBackgroundRefresh.perform(refresh) { [weak self] result in
+                guard let self, self.settlement.active == token else { return }
+                self.durableServiceActive = false
+                self.finish(token, result)
+            }
+            return
+        }
+        if let backgroundJob = request.backgroundJob {
+            guard nativeServices else {
+                finish(token, MobileServiceResult(status: "unsupported", message: "Named background jobs require the native iOS renderer."))
+                return
+            }
+            durableServiceActive = true
+            GofastrNamedBackgroundJobs.perform(backgroundJob) { [weak self] result in
                 guard let self, self.settlement.active == token else { return }
                 self.durableServiceActive = false
                 self.finish(token, result)

@@ -205,8 +205,8 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 			return fail("invalid_request", "Speech requests require an explicit screen action.")
 		}
 	}
-	if def.BackgroundJob != nil && r != "android" {
-		return fail("unsupported", "Named background jobs require the native Android renderer.")
+	if def.BackgroundJob != nil && !rendererIn(r, "android", "uikit") {
+		return fail("unsupported", "Named background jobs require a native iOS or Android renderer.")
 	}
 	if ble := def.BluetoothLE; ble != nil {
 		if r != "android" || unavail(CapabilityBluetoothLE, ble.Operation) {

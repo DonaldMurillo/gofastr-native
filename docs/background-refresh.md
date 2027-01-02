@@ -260,7 +260,8 @@ The named adapter uses Android's [JobScheduler](https://developer.android.com/re
 and the app's existing `RECEIVE_BOOT_COMPLETED` permission for reboot
 persistence. The opt-in adds `ACCESS_NETWORK_STATE` for network constraints.
 The Go runtime uses the same lease as the activity and original refresh.
-`background-jobs/v1` is available only with the native Android opt-in.
+`background-jobs/v1` is available with the native Android (`--android-background-jobs`)
+or native iOS (`--ios-background-jobs`) opt-in.
 
 ### Checking restart and reboot
 
@@ -288,3 +289,63 @@ For a physical check, use a build with at least three declared names.
 
 Named-job emulator runs, physical-device process restart, reboot, scheduler
 delivery, Doze and TalkBack checks are **NOT RUN**.
+
+## Named jobs on iOS
+
+Native UIKit builds can opt into `background-jobs/v1` by declaring up to 32
+job names with `--ios-background-jobs sync,upload`. The bound Go package
+exports the same `PrepareBackgroundJob(name string, timeoutMillis int64) (*jobs.Run, error)`
+function used on Android, and the opt-in can coexist with `--background-refresh`.
+
+```sh
+go run ./cmd/gofastr-native build --platform ios-sim --renderer native \
+  --pkg ./examples/devicefeatures/featuresnative \
+  --ios-background-jobs sync --out dist/mobile/device-features-ios-jobs
+```
+
+The build writes:
+
+- `GofastrBackgroundJobs` in `Info.plist` mapping each job name to
+  `<bundle id>.job.<name>` (always disjoint from `<bundle id>.refresh`).
+- One merged `BGTaskSchedulerPermittedIdentifiers` array containing the refresh
+  identifier (when `--background-refresh` is also set) plus every declared
+  named job identifier.
+- One merged `UIBackgroundModes` array containing `fetch` and `processing`.
+- `GofastrNamedBackgroundJobs.register(ready:prepare:)` in `AppDelegate` before
+  launch finishes, skipping any identifier already owned by
+  `GofastrBackgroundRefresh`.
+
+### Platform differences from Android
+
+iOS `BackgroundTasks` exposes a narrower scheduling model than Android
+`JobScheduler`, and the UIKit adapter reflects those limits explicitly rather
+than approximating them:
+
+- **One-shot only**: `jobs.OneShot` is supported. Unconstrained one-shots
+  submit a `BGAppRefreshTaskRequest`; requests with `jobs.NetworkConnected`
+  and/or `RequiresCharging: true` submit a `BGProcessingTaskRequest` with
+  `requiresNetworkConnectivity` and `requiresExternalPower`. `DelayMinutes > 0`
+  sets `earliestBeginDate` (a lower bound, not a timer).
+- **Unsupported specs**: `jobs.Periodic` returns `unsupported` (use
+  `background-refresh/v1` for periodic app refresh). `jobs.NetworkUnmetered`
+  returns `unsupported` because `BGTaskRequest` exposes only binary network
+  connectivity, not unmetered/non-expensive network gating.
+- **Permissions and platform gating**: `schedule` returns `denied` (`denied` or
+  `restricted`) when `UIApplication.shared.backgroundRefreshStatus` is off or
+  restricted, while `status` and `cancel` still work. Mac Catalyst, iOS
+  Simulator (`BGTaskScheduler.Error.unavailable`), and unconfigured or
+  unpermitted builds (`BGTaskScheduler.Error.notPermitted`) return
+  `unsupported` cleanly without crashing. The iOS WebView bridge never exposes
+  `background-jobs/v1`.
+- **Local persistence vs reboot persistence**: per-job status records
+  (`phase`, `progress`, `attemptCount`, `lastRunAtMillis`, `lastErrorCode`,
+  cancellation intent) are saved atomically under
+  `Application Support/gofastr-jobs/<name>.json` (excluded from iCloud backup)
+  so `status` and `cancel` reconcile accurately across app launches and
+  interrupted runs. Because `BGTaskScheduler` schedules are not guaranteed to
+  survive device reboots, iOS always reports `Persisted: false`.
+
+Physical-device iOS `BGTaskScheduler` execution, expiration handling under real
+OS power budgets, and process-restart verification are **NOT RUN**
+(`real-device-required`).
+

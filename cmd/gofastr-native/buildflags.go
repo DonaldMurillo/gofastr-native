@@ -49,7 +49,7 @@ type buildFlags struct {
 	androidBackgroundAudio                                                          *bool
 	pictureInPicture                                                                *bool
 	androidScreenShare                                                              *bool
-	androidJobNames                                                                 *string
+	androidJobNames, iosJobNames                                                    *string
 	appLinkHosts                                                                    *string
 	oauthRedirect                                                                   *string
 	passkeysRPID                                                                    *string
@@ -111,6 +111,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		signInWithApple:           fs.Bool("sign-in-with-apple", false, "enable Sign in with Apple (native iOS)"),
 		backgroundRefresh:         fs.Bool("background-refresh", false, "enable periodic background refresh (iOS, Android)"),
 		androidJobNames:           fs.String("android-background-jobs", "", "comma-separated background job names (native Android)"),
+		iosJobNames:               fs.String("ios-background-jobs", "", "comma-separated background job names (native iOS)"),
 		push:                      fs.Bool("push", false, "enable iOS APNs registration"),
 		appGroup:                  fs.String("app-group", "", "iOS app-group identifier"),
 		pushConfig:                fs.String("push-config", "", "Firebase google-services.json enabling Android push notifications"),
@@ -148,7 +149,7 @@ var doctorRejectedBuildRunDevFlags = []string{
 	"ios-app-intents",
 	"android-local-network", "android-target-api", "arcore-aar", "android-document-scan", "android-background-audio", "android-screen-share", "picture-in-picture", "contacts",
 	"android-health-rationale", "app-link-hosts", "android-oauth-redirect-uri", "android-passkeys-rp-id",
-	"ios-passkeys-rp-id", "android-background-jobs", "android-geofences", "android-background-location", "android-steps",
+	"ios-passkeys-rp-id", "android-background-jobs", "ios-background-jobs", "android-geofences", "android-background-location", "android-steps",
 }
 
 // validate runs the checks that need no go tool or file system beyond
@@ -389,6 +390,9 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.ReceiveShares, a.SecureStorage, a.Widgets, a.LiveActivities = *f.receiveShares, *f.secureStorage, *f.widgets, *f.liveActivities
 	a.NetworkStatus, a.SignInWithApple, a.BackgroundRefresh, a.Push = *f.networkStatus, *f.signInWithApple, *f.backgroundRefresh, *f.push
 	if a.AndroidBackgroundJobs, err = androidcfg.ParseAndroidBackgroundJobs(*f.androidJobNames); err != nil {
+		return fail(2, err)
+	}
+	if a.IOSBackgroundJobs, err = parseIOSBackgroundJobs(a.ID, *f.iosJobNames); err != nil {
 		return fail(2, err)
 	}
 	a.BiometricUsage, a.AppGroup = strings.TrimSpace(*f.biometricUsage), *f.appGroup

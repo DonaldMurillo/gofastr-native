@@ -66,7 +66,7 @@ func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
 func TestEveryDemoActionUsesValidSharedServiceContracts(t *testing.T) {
 	app, err := newApp(new(deviceObservations))
 	mustErr(t, err)
-	for _, route := range []string{"/features", "/features/network", "/features/inbox", "/features/secure", "/features/widgets", "/features/location", "/features/sign-in", "/features/calendar", "/features/refresh", "/features/device"} {
+	for _, route := range []string{"/features", "/features/network", "/features/inbox", "/features/secure", "/features/widgets", "/features/location", "/features/sign-in", "/features/calendar", "/features/refresh", "/features/jobs", "/features/device"} {
 		screen, err := app.Render(context.Background(), route, nil)
 		mustErr(t, err)
 		for _, action := range screen.Actions {
@@ -393,6 +393,11 @@ func TestBackgroundRefreshRecordsTheLastRun(t *testing.T) {
 	mustErr(t, BackgroundRefresh(1_000))
 	mustErrIf(t, lastRefresh() == "never", "refresh did not record its run")
 	CancelBackgroundRefresh()
+	mustErrIf(t, lastTimestamp("last-job-sync") != "never", "named job reported before it ran")
+	run, err := PrepareBackgroundJob("sync", 1_000)
+	mustErr(t, err)
+	mustErr(t, run.Execute())
+	mustErrIf(t, lastTimestamp("last-job-sync") == "never", "named job did not record its run")
 }
 
 func TestScannerAdapterIsRegisteredForAndroid(t *testing.T) {
