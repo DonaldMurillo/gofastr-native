@@ -1313,6 +1313,45 @@ test('a direct set-image patch on a tinted image hydrates its own mask', async (
   fixture.depart();
 });
 
+test('a direct patch keeps what other nodes decide about the patched one', async () => {
+  const box = (id, gestures) => ({ kind: 'box', id, style: { width: 20, height: 20 }, ...(gestures ? { gestures } : {}) });
+  const button = { kind: 'button', id: 'go', label: 'Go', action: 'go' };
+  const slide = box('slide', { motion: { axis: 'x', minX: 0, maxX: 100, initialSnapId: 'mid', snapPoints: [{ id: 'mid', x: 50 }],
+    bindings: [{ targetId: 'faded', input: 'progress', property: 'opacity', inputMin: 0, inputMax: 1, outputMin: 0, outputMax: 1 }] } });
+  const card = { kind: 'vstack', id: 'card', gestures: { onTap: { action: 'go' } }, children: [{ kind: 'text', id: 'leaf', text: 'Leaf' }] };
+  const view = { kind: 'vstack', id: 'root', children: [button, slide, { kind: 'text', id: 'faded', text: 'Faded' }, card] };
+  const patches = [{ op: 'replace', path: [], node: view },
+    { op: 'set-style', path: [2], style: { opacity: 0.9 } },
+    { op: 'set-gestures', path: [3, 0], gestures: { onTap: { action: 'go' } } }];
+  let revision = 1;
+  const fixture = await connected(async (cmd, fx) => {
+    if (cmd.kind !== 'refresh-view') return actionResponder([])(cmd, fx);
+    revision++;
+    return { changed: true, viewRevision: revision, viewPatch: { baseRevision: revision - 1, ops: [patches.shift()] } };
+  }, {
+    config: { route: '/form', routes: [{ path: '/form', actions: ['go'] }] },
+    openScreen: { view: { kind: 'vstack', id: 'root', children: [button] } },
+    openReply: { viewRevision: 1 },
+  });
+  const doc = fixture.document;
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  const stack = el(doc, 'div', { 'data-gfw-vkind': 'vstack', 'data-gfw-vid': 'root' });
+  stack.append(el(doc, 'button', { type: 'button', 'data-gfw-vkind': 'button', 'data-gfw-vid': 'go', 'data-gfw-view-action': 'go' }, 'Go'));
+  viewRoot.append(stack);
+  fixture.root.append(viewRoot);
+  const byId = (id) => viewRoot.querySelector(`[data-gfw-vid="${id}"]`);
+  const press = async () => { byId('go').click(); for (let i = 0; i < 4; i++) await flush(); };
+  await press();
+  assert.equal(byId('faded').style.opacity, '0.500');
+  await press();
+  assert.equal(byId('faded').style.opacity, '0.500', 'the motion binding still decides the opacity');
+  assert.equal(byId('card').getAttribute('role'), 'button');
+  await press();
+  assert.equal(byId('leaf').getAttribute('role'), 'button');
+  assert.equal(byId('card').getAttribute('role'), 'group', 'a container with a control inside is a group');
+  fixture.depart();
+});
+
 test('view/v1 secure text inputs build and patch as password fields', async () => {
   const go = { kind: 'button', id: 'go', label: 'Go', action: 'go' };
   const pin = (secure, keyboard) => ({ kind: 'text-input', id: 'pin', label: 'PIN', action: 'save', keyboard, ...(secure ? { secure: true } : {}) });

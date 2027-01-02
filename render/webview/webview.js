@@ -5832,9 +5832,10 @@
     }
   };
 
+  // Not set-gestures: a gesture can change the role of every ancestor.
   const DIRECT_LEAF_PATCH_OPS = new Set([
     'set-text', 'set-label', 'set-checked', 'set-disabled',
-    'set-style', 'set-typography', 'set-vector', 'set-gestures',
+    'set-style', 'set-typography', 'set-vector',
     'set-animation', 'set-accessibility', 'set-image', 'set-value',
     'set-slider', 'set-picker',
   ]);
@@ -5913,28 +5914,23 @@
         if (op.op !== 'set-text') entry.textOnly = false;
       }
     }
-    const a11yHosts = new Set();
+    let restyled = false;
     for (const { el, nextNode, textOnly } of targets.values()) {
-      let mounted = el;
       if (textOnly && nextNode.kind === 'text' && !Array.from(el.children || []).some(isViewA11yBar)) {
         const nextText = nextNode.text || '';
         if ((el.textContent ?? '') !== nextText) el.textContent = nextText;
       } else {
         const nextEl = buildViewElement(document, nextNode, compsById);
-        mounted = reconcileViewElement(el, nextEl);
+        const mounted = reconcileViewElement(el, nextEl);
         hydrateViewStyles(mounted);
-        hydrateViewMotion(mounted);
-        hydrateViewAccessibility(mounted);
         hydrateViewControls(mounted);
-      }
-      for (let up = mounted.parentElement; up && up !== curChild.parentElement; up = up.parentElement) {
-        if (up.hasAttribute?.('data-gfw-a11y-host')) a11yHosts.add(up);
-        if (up === curChild) break;
+        restyled = true;
       }
     }
-    for (const host of a11yHosts) {
-      hydrateViewAccessibility(host);
-    }
+    // A motion node styles the nodes it is bound to, and an actions bar names
+    // the drop targets, wherever they are in the tree.
+    if (restyled) hydrateViewMotion(curChild);
+    hydrateViewAccessibility(curChild);
     return true;
   };
 
