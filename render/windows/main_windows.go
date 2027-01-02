@@ -57,10 +57,22 @@ func Run(app App) error {
 		w.close()
 		// The loop already ended. Consume WM_QUIT from destroying the
 		// primary window so a later Run on this thread can start.
-		var msg message
-		peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, wmQuit, wmQuit, 1) // PM_REMOVE
+		discardQuit()
 	}
 	return errors.Join(err, w.closeErr, w.appWindows.secondaryErr)
+}
+
+// discardQuit removes a WM_QUIT left on this thread. Windows delivers it only
+// after the other queued messages, even to a filter that asks for nothing else.
+func discardQuit() {
+	for {
+		var msg message
+		got, _, _ := peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1) // PM_REMOVE
+		if got == 0 || msg.Message == wmQuit {
+			return
+		}
+		dispatch(&msg)
+	}
 }
 
 func (w *window) bindController(dir string) {

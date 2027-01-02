@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,6 +26,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture/shelldrop"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowFileActions(t *testing.T) {
@@ -449,8 +451,11 @@ func TestWindowStreamFilesRoundTrip(t *testing.T) {
 }
 
 func TestWindowStreamExportInterrupted(t *testing.T) {
-	for _, mode := range []string{"cancel", "read error", "owner destroyed"} {
+	for _, mode := range []string{"cancel", "read error", "owner destroyed", "dialog closed by Windows"} {
 		t.Run(mode, func(t *testing.T) {
+			var logged bytes.Buffer
+			log.SetOutput(io.MultiWriter(os.Stderr, &logged))
+			defer log.SetOutput(os.Stderr)
 			dir := t.TempDir()
 			destination := filepath.Join(dir, "output.bin")
 			prior := []byte("previous output")
@@ -467,11 +472,14 @@ func TestWindowStreamExportInterrupted(t *testing.T) {
 						return errors.New("source failed")
 					}
 					w.post(func() {
-						if mode == "owner destroyed" {
+						switch mode {
+						case "owner destroyed":
 							w.close()
-							return
+						case "dialog closed by Windows":
+							postQuitMessage.Call(0)
+						default:
+							cancelStreamPopup(t, w, id)
 						}
-						cancelStreamPopup(t, w, id)
 					})
 					select {
 					case <-ctx.Done():
@@ -491,7 +499,12 @@ func TestWindowStreamExportInterrupted(t *testing.T) {
 			})
 			want := map[string][]nativeui.EffectStatus{
 				"cancel": {nativeui.EffectCancelled}, "read error": {nativeui.EffectFailed},
+				"dialog closed by Windows": {nativeui.EffectFailed},
 			}[mode]
+			discardQuit()
+			if got := strings.Contains(logged.String(), "progress dialog closed before the file transfer ended: HRESULT 0x"); got != (mode == "dialog closed by Windows") {
+				t.Errorf("%s: dialog result logged %t: %q", mode, got, logged.String())
+			}
 			if !slices.Equal(outcomes, want) || source.closed != 1 || filebridge.Check(id) == nil {
 				t.Fatalf("%s: outcomes %v, closed %d times, transfer live %t", mode, outcomes, source.closed, filebridge.Check(id) == nil)
 			}
@@ -502,6 +515,25 @@ func TestWindowStreamExportInterrupted(t *testing.T) {
 				t.Fatalf("partial export survived: %v, %v", entries, err)
 			}
 		})
+	}
+}
+
+func TestDiscardQuitWithQueuedMessage(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	var msg message
+	next := func() bool {
+		got, _, _ := peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1)
+		return got != 0
+	}
+	for next() {
+	}
+	queued, _, err := user32.NewProc("PostThreadMessageW").Call(uintptr(windows.GetCurrentThreadId()), 0x8001, 0, 0)
+	mustErrIf(t, queued == 0, "queue a thread message: %v", err)
+	postQuitMessage.Call(0)
+	discardQuit()
+	for next() {
+		mustErrLogIf(t, msg.Message == wmQuit, "WM_QUIT survived behind a queued message and would close the next dialog")
 	}
 }
 
@@ -596,8 +628,7 @@ func newStreamWindow(t *testing.T, app App) *window {
 	runtime.LockOSThread()
 	t.Cleanup(runtime.UnlockOSThread)
 	// A fixture that closed on this thread may have left WM_QUIT.
-	var msg message
-	peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0x12, 0x12, 1)
+	discardQuit()
 	w, err := newWindow(app)
 	mustErr(t, err)
 	t.Cleanup(w.close)
