@@ -19,7 +19,7 @@ func platformFileDialogs(ctx context.Context) fileDialogs {
 	return buildPortalFileDialogs(ctx, version, connectDBusPortalRequest)
 }
 
-func platformFileDropsAvailable() bool { return false }
+func platformFileDropsAvailable() bool { return true }
 
 // dialPortalSessionBus connects to an existing local session bus. It never
 // invokes an autolaunch helper or reads an address from the filesystem.
