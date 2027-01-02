@@ -22,6 +22,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/androidcfg"
 	"github.com/DonaldMurillo/gofastr-native/device/iap"
 	"github.com/DonaldMurillo/gofastr-native/device/nfc"
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -754,6 +755,7 @@ func TestAndroidReminderManifest(t *testing.T) {
 }
 
 func TestAndroidReminderProvider(t *testing.T) {
+	t.Parallel()
 	receiver, services := readAndroidSource(t, "ReminderReceiver.java"), readAndroidSource(t, "Services.java")
 	_, receiverBody, found := strings.Cut(receiver, "public final class ReminderReceiver")
 	if !found {
@@ -768,6 +770,7 @@ func TestAndroidReminderProvider(t *testing.T) {
 }
 
 func TestAndroidNotificationActionIntentDelivery(t *testing.T) {
+	t.Parallel()
 	activity, receiver := readAndroidSource(t, "GofastrActivity.java"), readAndroidSource(t, "ReminderReceiver.java")
 	onCreatePending := androidJavaSection(t, activity, "        pendingRoute = launchRoute(state)", "\n        lifecycle.execute")
 	onNewIntent := androidJavaSection(t, activity, "    @Override protected void onNewIntent(Intent intent) {", "    private void captureIncomingShare(")
@@ -1080,7 +1083,7 @@ class NfcHelloAdvertisementChecks {
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	output, err := exec.Command(java, path).CombinedOutput()
+	output, err := exec.Command(java, javacheck.JavaArgs(path)...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("NfcHelloAdvertisementChecks: %v\n%s", err, output)
 	}

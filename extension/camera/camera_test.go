@@ -351,18 +351,15 @@ func TestAndroidCameraAdapter(t *testing.T) {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile camera adapter and platform doubles: %v\n%s", err, output)
 	}
-	for _, scenario := range []string{
+	scenarios := []string{
 		"pending-success", "pending-error", "stale-success", "stale-device-error", "stale-session-error",
 		"stale-controls", "missing-front", "missing-back", "exact-back", "focus-lock", "fixed-focus",
 		"focus-start-failed", "focus-start-aborted", "focus-start-rejected", "stale-focus-mode", "stale-focus-open",
 		"crop-focus", "zoom-ratio-focus",
-	} {
-		t.Run(scenario, func(t *testing.T) {
-			t.Parallel()
-			output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.CameraAdapterTest", scenario)...).CombinedOutput()
-			mustErrIf(t, err != nil, "run camera adapter fixture: %v\n%s", err, output)
-		})
 	}
+	runArgs := append([]string{"-cp", classes, "dev.gofastr.nativeui.CameraAdapterTest"}, scenarios...)
+	output, err := exec.Command(java, javacheck.JavaArgs(runArgs...)...).CombinedOutput()
+	mustErrIf(t, err != nil, "run camera adapter fixture: %v\n%s", err, output)
 }
 
 func TestAndroidCameraCompilesAgainstSDK(t *testing.T) {

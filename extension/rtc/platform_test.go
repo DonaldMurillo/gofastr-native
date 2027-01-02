@@ -7,9 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 )
 
 func TestAndroidAdapterCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -49,6 +52,7 @@ public abstract class Rtcbind {
 }
 
 func TestAndroidCoreOnJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")
@@ -430,7 +434,7 @@ public final class RTCCoreTest {
 		"-d", classes, "RTCCore.java", testFile).CombinedOutput(); err != nil {
 		t.Fatalf("compile RTCCore JVM tests: %v\n%s", err, output)
 	}
-	if output, err := exec.Command(java, "-cp", classes, "dev.gofastr.rtc.RTCCoreTest").CombinedOutput(); err != nil {
+	if output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.rtc.RTCCoreTest")...).CombinedOutput(); err != nil {
 		t.Fatalf("run RTCCoreTest: %v\n%s", err, output)
 	}
 }

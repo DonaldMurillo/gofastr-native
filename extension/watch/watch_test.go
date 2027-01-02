@@ -394,7 +394,7 @@ func TestWatchCompanionPolicyJVM(t *testing.T) {
 	if output, err := compile.CombinedOutput(); err != nil {
 		t.Fatalf("compile WatchCompanionPolicy and JVM tests: %v\n%s", err, output)
 	}
-	run := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.WatchCompanionPolicyTest")
+	run := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.WatchCompanionPolicyTest")...)
 	output, err := run.CombinedOutput()
 	mustErrIf(t, err != nil, "run WatchCompanionPolicyTest: %v\n%s", err, output)
 	t.Log(strings.TrimSpace(string(output)))
@@ -444,13 +444,8 @@ func TestAndroidWatchAdapterJVM(t *testing.T) {
 	if out, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile watch adapter fixture: %v\n%s", err, out)
 	}
-	for _, scenario := range []string{"stale-send", "owner-loss", "non-watch-association"} {
-		t.Run(scenario, func(t *testing.T) {
-			t.Parallel()
-			if out, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.WatchAdapterTest", scenario)...).CombinedOutput(); err != nil {
-				t.Fatalf("run watch adapter fixture: %v\n%s", err, out)
-			}
-		})
+	if out, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.WatchAdapterTest", "stale-send", "owner-loss", "non-watch-association")...).CombinedOutput(); err != nil {
+		t.Fatalf("run watch adapter fixture: %v\n%s", err, out)
 	}
 }
 

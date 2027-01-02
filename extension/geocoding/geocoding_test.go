@@ -308,7 +308,7 @@ func TestAndroidGeocodingPolicy(t *testing.T) {
 	if output, err := exec.Command(javac, "--release", "11", "-encoding", "UTF-8", "-d", classes, "GeocodingPolicy.java", filepath.Join("testdata", "GeocodingPolicyTest.java")).CombinedOutput(); err != nil {
 		t.Fatalf("compile geocoding policy and tests: %v\n%s", err, output)
 	}
-	output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GeocodingPolicyTest").CombinedOutput()
+	output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.GeocodingPolicyTest")...).CombinedOutput()
 	mustErrIf(t, err != nil, "run geocoding policy tests: %v\n%s", err, output)
 	t.Logf("%s", strings.TrimSpace(string(output)))
 }
@@ -337,7 +337,7 @@ func TestAndroidGeocodingSanitizesGoWhitespace(t *testing.T) {
 	if output, err := exec.Command(javac, "--release", "11", "-encoding", "UTF-8", "-d", classes, "GeocodingPolicy.java", filepath.Join("testdata", "GeocodingPolicyTest.java")).CombinedOutput(); err != nil {
 		t.Fatalf("compile geocoding policy and tests: %v\n%s", err, output)
 	}
-	output, err := exec.Command(java, args...).CombinedOutput()
+	output, err := exec.Command(java, javacheck.JavaArgs(args...)...).CombinedOutput()
 	mustErrIf(t, err != nil, "run whitespace checks: %v\n%s", err, output)
 	for _, field := range []string{"\u00a0", "\u2007\u202f"} {
 		place := geocoding.Place{Latitude: 1, Longitude: 2, Label: "Place", City: field}
@@ -524,14 +524,10 @@ public final class Extensions {
 	if output, err := exec.Command(javac, compileArgs...).CombinedOutput(); err != nil {
 		t.Fatalf("compile GofastrGeocoding adapter JVM fixture: %v\n%s", err, output)
 	}
-	for _, scenario := range []string{"api33", "legacyForwardPause", "legacyReverseDestroy", "legacyBoundedForwardTimeout"} {
-		t.Run(scenario, func(t *testing.T) {
-			t.Parallel()
-			output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.GofastrGeocodingAdapterTest", scenario)...).CombinedOutput()
-			mustErrIf(t, err != nil, "run GofastrGeocodingAdapterTest: %v\n%s", err, output)
-			t.Logf("%s", strings.TrimSpace(string(output)))
-		})
-	}
+	output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.GofastrGeocodingAdapterTest",
+		"api33", "legacyForwardPause", "legacyReverseDestroy", "legacyBoundedForwardTimeout")...).CombinedOutput()
+	mustErrIf(t, err != nil, "run GofastrGeocodingAdapterTest: %v\n%s", err, output)
+	t.Logf("%s", strings.TrimSpace(string(output)))
 }
 
 func TestAndroidGeocodingCompilesAgainstSDK(t *testing.T) {

@@ -1278,6 +1278,7 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 }
 
 func TestAndroidViewDrawOverlay(t *testing.T) {
+	t.Parallel()
 	source := readAndroidSource(t, "ViewTree.java")
 	wrap := androidJavaSection(t, source, "        if (hasOnDraw(node) && (!isDirectDrawOverlayHost(mounted.view) || hasMultiTouchOnDraw(node))", "        registerMounted(mounted);")
 	sections := []string{

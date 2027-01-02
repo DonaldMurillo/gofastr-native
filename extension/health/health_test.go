@@ -343,19 +343,11 @@ func TestAndroidHealthConnectPolicyJVM(t *testing.T) {
 	if output, err := compile.CombinedOutput(); err != nil {
 		t.Fatalf("compile HealthConnectPolicy and fixture: %v\n%s", err, output)
 	}
-	run := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.HealthConnectPolicyTest")...)
+	run := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.HealthConnectPolicyTest",
+		"default", "write-pause", "sample-window", "weight-write", "heart-rate-write")...)
 	output, err := run.CombinedOutput()
 	mustErrIf(t, err != nil, "run HealthConnectPolicyTest: %v\n%s", err, output)
 	t.Logf("%s", strings.TrimSpace(string(output)))
-	for _, name := range []string{"write-pause", "sample-window", "weight-write", "heart-rate-write"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			run := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.HealthConnectPolicyTest", name)...)
-			if output, err := run.CombinedOutput(); err != nil {
-				t.Fatalf("run HealthConnectPolicyTest: %v\n%s", err, output)
-			}
-		})
-	}
 }
 
 func TestAndroidHealthConnectRecordMappingsJVM(t *testing.T) {
@@ -384,16 +376,9 @@ func TestAndroidHealthConnectRecordMappingsJVM(t *testing.T) {
 	if output, err := exec.Command(javac, "--release", "11", "-encoding", "UTF-8", "-d", dir, "HealthConnectPolicy.java", path).CombinedOutput(); err != nil {
 		t.Fatalf("compile Health Connect record mappings: %v\n%s", err, output)
 	}
-	if output, err := exec.Command(java, javacheck.JavaArgs("-cp", dir, "dev.gofastr.nativeui.HealthConnectRecordMappingsTest")...).CombinedOutput(); err != nil {
+	if output, err := exec.Command(java, javacheck.JavaArgs("-cp", dir, "dev.gofastr.nativeui.HealthConnectRecordMappingsTest",
+		"default", "later-page", "end-of-results", "page-limit", "continuation-error")...).CombinedOutput(); err != nil {
 		t.Fatalf("run Health Connect record mappings: %v\n%s", err, output)
-	}
-	for _, name := range []string{"later-page", "end-of-results", "page-limit", "continuation-error"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if output, err := exec.Command(java, javacheck.JavaArgs("-cp", dir, "dev.gofastr.nativeui.HealthConnectRecordMappingsTest", name)...).CombinedOutput(); err != nil {
-				t.Fatalf("run Health Connect read dispatch: %v\n%s", err, output)
-			}
-		})
 	}
 }
 

@@ -206,9 +206,19 @@ public final class HealthConnectRecordMappingsTest {
 
     public static void main(String[] args) {
         if (args.length > 0) {
-            readAcrossPages(args[0]);
+            for (String scenario : args) {
+                if ("default".equals(scenario)) {
+                    runDefault();
+                } else {
+                    readAcrossPages(scenario);
+                }
+            }
             return;
         }
+        runDefault();
+    }
+
+    private static void runDefault() {
         Instant start = Instant.parse("2026-04-01T08:00:00Z");
         Instant end = start.plusSeconds(3600);
         HealthConnectPolicy.ReadQuery query = HealthConnectPolicy.validateRead("heart-rate", start.toString(), end.toString(), 2);

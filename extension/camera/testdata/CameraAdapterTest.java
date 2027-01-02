@@ -397,26 +397,31 @@ public final class CameraAdapterTest {
     }
 
     public static void main(String[] args) throws Exception {
-        switch (args[0]) {
-            case "pending-success": pendingOpen(false); break;
-            case "pending-error": pendingOpen(true); break;
-            case "stale-success": staleSuccess(); break;
-            case "stale-device-error": staleFailure(false); break;
-            case "stale-session-error": staleFailure(true); break;
-            case "stale-controls": staleControls(); break;
-            case "missing-front": missingFront(); break;
-            case "missing-back": exactBack(false); break;
-            case "exact-back": exactBack(true); break;
-            case "focus-lock": lock(true); break;
-            case "fixed-focus": lock(false); break;
-            case "focus-start-failed": focusStartFailure(StartFailure.FAILED); break;
-            case "focus-start-aborted": focusStartFailure(StartFailure.ABORTED); break;
-            case "focus-start-rejected": focusStartFailure(StartFailure.REJECTED); break;
-            case "stale-focus-mode": staleFocusFailure(false); break;
-            case "stale-focus-open": staleFocusFailure(true); break;
-            case "crop-focus": point(false); break;
-            case "zoom-ratio-focus": point(true); break;
-            default: throw new AssertionError(args[0]);
+        int defaultSdk = Build.VERSION.SDK_INT;
+        for (String scenario : args) {
+            HandlerThread.loops.clear();
+            Build.VERSION.SDK_INT = defaultSdk;
+            switch (scenario) {
+                case "pending-success": pendingOpen(false); break;
+                case "pending-error": pendingOpen(true); break;
+                case "stale-success": staleSuccess(); break;
+                case "stale-device-error": staleFailure(false); break;
+                case "stale-session-error": staleFailure(true); break;
+                case "stale-controls": staleControls(); break;
+                case "missing-front": missingFront(); break;
+                case "missing-back": exactBack(false); break;
+                case "exact-back": exactBack(true); break;
+                case "focus-lock": lock(true); break;
+                case "fixed-focus": lock(false); break;
+                case "focus-start-failed": focusStartFailure(StartFailure.FAILED); break;
+                case "focus-start-aborted": focusStartFailure(StartFailure.ABORTED); break;
+                case "focus-start-rejected": focusStartFailure(StartFailure.REJECTED); break;
+                case "stale-focus-mode": staleFocusFailure(false); break;
+                case "stale-focus-open": staleFocusFailure(true); break;
+                case "crop-focus": point(false); break;
+                case "zoom-ratio-focus": point(true); break;
+                default: throw new AssertionError(scenario);
+            }
         }
     }
 }

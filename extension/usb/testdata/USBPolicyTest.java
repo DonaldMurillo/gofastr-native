@@ -18,13 +18,23 @@ import javax.crypto.spec.SecretKeySpec;
 public final class USBPolicyTest {
     public static void main(String[] args) {
         if (args.length > 0) {
-            switch (args[0]) {
-                case "pauseClosesSessions": testPauseClosesSessionsDuringPermission(); return;
-                case "grantWaitsForResume": testGrantWaitsForResume(); return;
-                case "cancelledWorker": testCancelledWorkerSkipsDevice(); return;
-                default: throw new AssertionError(args[0]);
+            for (String scenario : args) {
+                switch (scenario) {
+                    case "policy":
+                        runDefaultPolicy();
+                        break;
+                    case "pauseClosesSessions": testPauseClosesSessionsDuringPermission(); break;
+                    case "grantWaitsForResume": testGrantWaitsForResume(); break;
+                    case "cancelledWorker": testCancelledWorkerSkipsDevice(); break;
+                    default: throw new AssertionError(scenario);
+                }
             }
+            return;
         }
+        runDefaultPolicy();
+    }
+
+    private static void runDefaultPolicy() {
         testUnavailable();
         testDiscoveryFiltersSanitizationAndOpaqueIDs();
         testOpenWriteReadCloseLifecycle();

@@ -827,6 +827,7 @@ func releaseApp(t *testing.T, sdk androidSDK, abis []string) app {
 }
 
 func TestAndroidReleaseSignsAndVerifiesWithOwnerKey(t *testing.T) {
+	t.Parallel()
 	sdk, abis := releaseSDK(t), []string{"arm64-v8a", "x86_64"}
 	a := releaseApp(t, sdk, abis)
 	ks, pw := testKeystore(t, sdk, "GOFASTR_TEST_RELEASE_PASS", "upload", "CN=gofastr test")
@@ -1045,6 +1046,7 @@ func TestAndroidSQLiteOverlayIsLocalAndRejectsSourceDrift(t *testing.T) {
 }
 
 func TestAndroidLegacySyscallsUseEquivalentAtArguments(t *testing.T) {
+	t.Parallel()
 	helper := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(androidLibcSyscall,
 		`runtime.GOOS == "android" && runtime.GOARCH == "amd64"`, `true`), "unix.Errno", "syscall.Errno"), "unix.Syscall6", "record")
 	prog := `package main

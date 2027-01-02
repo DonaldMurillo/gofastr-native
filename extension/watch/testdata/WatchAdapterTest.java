@@ -114,11 +114,16 @@ public final class WatchAdapterTest {
     }
 
     public static void main(String[] args) throws Exception {
-        switch (args[0]) {
-            case "stale-send": staleSend(); break;
-            case "non-watch-association": nonWatchAssociation(); break;
-            case "owner-loss": ownerLoss(); break;
-            default: throw new AssertionError("Unknown scenario");
+        int defaultSdk = Build.VERSION.SDK_INT;
+        for (String scenario : args) {
+            GofastrWatch.installTransport(null);
+            Build.VERSION.SDK_INT = defaultSdk;
+            switch (scenario) {
+                case "stale-send": staleSend(); break;
+                case "non-watch-association": nonWatchAssociation(); break;
+                case "owner-loss": ownerLoss(); break;
+                default: throw new AssertionError("Unknown scenario: " + scenario);
+            }
         }
     }
 }

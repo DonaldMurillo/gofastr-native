@@ -19,6 +19,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/car"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensionlint"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/nativeui/nativeuitest"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
@@ -374,7 +375,7 @@ func TestAndroidCarTemplatePolicy(t *testing.T) {
 	).CombinedOutput(); err != nil {
 		t.Fatalf("compile CarTemplatePolicy and tests: %v\n%s", err, output)
 	}
-	output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.CarTemplatePolicyTest").CombinedOutput()
+	output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.CarTemplatePolicyTest")...).CombinedOutput()
 	mustErrIf(t, err != nil, "run CarTemplatePolicyTest: %v\n%s", err, output)
 	t.Logf("%s", strings.TrimSpace(string(output)))
 }

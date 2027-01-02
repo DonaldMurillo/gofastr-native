@@ -7,9 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 )
 
 func TestAndroidAdapterCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -51,6 +54,7 @@ public abstract class Blockeditorbind {
 }
 
 func TestAndroidCoreOnJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")
@@ -805,7 +809,7 @@ public final class BlockEditorCoreTest {
 		"-d", classes, "BlockEditorCore.java", testFile).CombinedOutput(); err != nil {
 		t.Fatalf("compile BlockEditorCore JVM tests: %v\n%s", err, output)
 	}
-	if output, err := exec.Command(java, "-cp", classes, "dev.gofastr.blockeditor.BlockEditorCoreTest").CombinedOutput(); err != nil {
+	if output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.blockeditor.BlockEditorCoreTest")...).CombinedOutput(); err != nil {
 		t.Fatalf("run BlockEditorCoreTest: %v\n%s", err, output)
 	}
 }

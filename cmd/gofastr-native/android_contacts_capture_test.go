@@ -14,6 +14,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/inspectcmd"
 	"github.com/DonaldMurillo/gofastr-native/device/contacts"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -37,7 +38,7 @@ func TestAndroidContactsPicker(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stderr strings.Builder
-	cmd := exec.Command(java, "-Dfile.encoding=UTF-8", path)
+	cmd := exec.Command(java, javacheck.JavaArgs("-Dfile.encoding=UTF-8", path)...)
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
 	if err != nil {

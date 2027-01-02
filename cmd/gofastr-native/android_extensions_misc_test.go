@@ -74,6 +74,7 @@ func TestARCoreDeduplicatesExtensionCameraPermission(t *testing.T) {
 }
 
 func TestARCoreValidatesAnchorActivityResult(t *testing.T) {
+	t.Parallel()
 	body := androidJavaSection(t, readARCoreSource(t, "ARCore.java"), "                    if (data == null) {", "                });")
 	runAndroidJavaFixture(t, "AnchorResult", `import java.util.*; import java.util.function.Consumer;
 class AnchorResult {
@@ -123,6 +124,7 @@ func TestARCoreIsOptIn(t *testing.T) {
 }
 
 func TestARCoreStartsSessionWhenCameraPermissionIsGranted(t *testing.T) {
+	t.Parallel()
 	handler := androidJavaSection(t, readARCoreSource(t, "ARSessionActivity.java"), "    @Override public void onRequestPermissionsResult(", "    @Override public void onConfigurationChanged(")
 	runAndroidJavaFixture(t, "ARCameraPermission", `class ARCameraPermission extends Activity {
     static final int CAMERA = 1; static class PackageManager { static final int PERMISSION_GRANTED = 0; }
@@ -140,6 +142,7 @@ class Activity { public void onRequestPermissionsResult(int c, String[] p, int[]
 }
 
 func TestARCoreClosesSessionAfterPauseOffMainThread(t *testing.T) {
+	t.Parallel()
 	lifecycle := androidJavaSection(t, readARCoreSource(t, "ARSessionActivity.java"), "    @Override protected void onPause()", "    private void place(")
 	runAndroidJavaFixture(t, "ARSessionLifecycle", `import java.util.concurrent.*;
 class ARSessionLifecycle extends Activity {
@@ -160,6 +163,7 @@ class Activity { protected void onPause() {} protected void onDestroy() {} }`)
 }
 
 func TestARCoreReturnsLatestPoseWithUnchangedInstruction(t *testing.T) {
+	t.Parallel()
 	src := readARCoreSource(t, "ARSessionActivity.java")
 	body := androidJavaSection(t, src, "    void updatePlacement(", "    void fail(") + androidJavaSection(t, src, "    private void settle(", "\n}")
 	runAndroidJavaFixture(t, "ARPlacement", `import java.util.ArrayDeque;
@@ -186,6 +190,7 @@ class ARPlacement {
 }
 
 func TestARCoreCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
+	t.Parallel()
 	aar := os.Getenv("GOFASTR_ARCORE_AAR")
 	if aar == "" {
 		t.Skip("GOFASTR_ARCORE_AAR must point to the opted-in ARCore AAR")
@@ -286,6 +291,7 @@ func TestAndroidBarcodeRequiresAdmittedAction(t *testing.T) {
 }
 
 func TestAndroidLiveBarcodeLifecycle(t *testing.T) {
+	t.Parallel()
 	s := string(mustVal(barcode.Definition().Assets.ReadFile("GofastrLiveBarcode.java"))(t))
 	body := androidJavaSection(t, s, "    void start()", "    private void showPreview()") +
 		androidJavaSection(t, s, "    @Override public void onActivityResumed(", "    @Override public void surfaceCreated(") +
@@ -333,6 +339,7 @@ interface Lifecycle { void onActivityResumed(LiveBarcodeLifecycle.Activity a); v
 }
 
 func TestAndroidServicesPassAdmittedFlagToScanAndAR(t *testing.T) {
+	t.Parallel()
 	dispatch := androidJavaSection(t, readAndroidSource(t, "Services.java"), `            else if(request.has("scan")) {`, `            else finish(outcome("unsupported","This service is unavailable."));`)
 	runAndroidJavaFixture(t, "ScanARDispatch", `import java.util.*; import java.util.function.*;
 class ScanARDispatch {
@@ -368,6 +375,7 @@ class Recorder implements Extensions.ServiceFactory {
 }
 
 func TestARCorePlaceRequiresAdmittedAction(t *testing.T) {
+	t.Parallel()
 	perform := androidJavaSection(t, readARCoreSource(t, "ARCore.java"), "    /** Direct calls without the admission flag", "    private static void check(")
 	runAndroidJavaFixture(t, "ARCoreAdmission", `import java.util.*; import java.util.function.*;
 class ARCoreAdmission implements ServiceFactory {
@@ -841,6 +849,7 @@ func TestDexOutputsIncludesEverySecondaryDex(t *testing.T) {
 }
 
 func TestAndroidHealthManifest(t *testing.T) {
+	t.Parallel()
 	a := nativeApp(t).forAndroid(34)
 	assertNotContainsAny(t, "plain manifest", string(renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", a)), "VIEW_PERMISSION_USAGE")
 	a.Extensions = []compiledExtension{{manifest: health.Definition().Manifest}}
@@ -929,6 +938,7 @@ func TestAndroidHandoffManifest(t *testing.T) {
 }
 
 func TestAndroidHandoffIntentsAndOutcomes(t *testing.T) {
+	t.Parallel()
 	_, body, found := strings.Cut(readAndroidSource(t, "SystemHandoff.java"), "final class SystemHandoff")
 	if !found {
 		t.Fatal("missing SystemHandoff")
@@ -1019,10 +1029,12 @@ func TestAndroidOAuthManifestOptIn(t *testing.T) {
 }
 
 func TestAndroidOAuthCustomTabsAndCallbacks(t *testing.T) {
+	t.Parallel()
 	runAndroidJavaFixture(t, "AndroidOAuthFixture", androidBrowserFixture(t, readTestdata(t, "androidoauth.java"), "Browser.java", "WebLinks.java", "OAuthLogin.java", "OAuthCallbackActivity.java"))
 }
 
 func TestAndroidPrivacyLockDismissesOwnedPresentation(t *testing.T) {
+	t.Parallel()
 	act := readAndroidSource(t, "GofastrActivity.java")
 	assertContainsAll(t, "onPause", androidJavaSection(t, act, "protected void onPause()", "super.onPause();"), "lockProtectedFrames();")
 	fields := androidJavaSection(t, act, "private AlertDialog presentation;", "private Services services;")
@@ -1059,6 +1071,7 @@ class PrivacyLock {
 }
 
 func TestAndroidExtensionActivityResultSlot(t *testing.T) {
+	t.Parallel()
 	src := readAndroidSource(t, "Services.java")
 	launch := androidJavaSection(t, src, "    public void launchForResult(", "    void launchARActivity(")
 	dispatch := androidJavaSection(t, src, "        if(code!=activityCode || result==null)return;", "        if(code==AR_ACTIVITY){")
@@ -1139,6 +1152,7 @@ func TestAndroidBrowserManifest(t *testing.T) {
 }
 
 func TestAndroidBrowserProviderAndLifecycle(t *testing.T) {
+	t.Parallel()
 	runAndroidJavaFixture(t, "AndroidBrowserFixture", androidBrowserFixture(t, "", "Browser.java", "WebLinks.java"))
 }
 

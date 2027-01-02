@@ -442,15 +442,23 @@ public final class HealthConnectPolicyTest {
     }
 
     public static void main(String[] args) {
-        if (args.length == 1) {
-            switch (args[0]) {
-                case "write-pause": testSubmittedWriteSurvivesPause(); return;
-                case "sample-window": testHeartRateSampleWindow(); return;
-                case "weight-write": testWeightWriteMapping(); return;
-                case "heart-rate-write": testHeartRateWriteMapping(); return;
-                default: throw new IllegalArgumentException(args[0]);
+        if (args.length > 0) {
+            for (String scenario : args) {
+                switch (scenario) {
+                    case "default": runDefault(); break;
+                    case "write-pause": testSubmittedWriteSurvivesPause(); break;
+                    case "sample-window": testHeartRateSampleWindow(); break;
+                    case "weight-write": testWeightWriteMapping(); break;
+                    case "heart-rate-write": testHeartRateWriteMapping(); break;
+                    default: throw new IllegalArgumentException(scenario);
+                }
             }
+            return;
         }
+        runDefault();
+    }
+
+    private static void runDefault() {
         testCapabilityDiscoveryAndApiGuard();
         testScopePermissionMappingAndValidation();
         testStatusAndAuthorize();

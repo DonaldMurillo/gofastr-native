@@ -408,7 +408,7 @@ func TestAndroidNearbyPolicyJVM(t *testing.T) {
 	if output, err := exec.Command(javac, "--release", "11", "-encoding", "UTF-8", "-d", classes, "NearbyPolicy.java", filepath.Join("testdata", "NearbyPolicyTest.java")).CombinedOutput(); err != nil {
 		t.Fatalf("compile NearbyPolicy.java and JVM fixture: %v\n%s", err, output)
 	}
-	output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.NearbyPolicyTest").CombinedOutput()
+	output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.NearbyPolicyTest")...).CombinedOutput()
 	mustErrIf(t, err != nil, "run NearbyPolicyTest: %v\n%s", err, output)
 	t.Logf("%s", strings.TrimSpace(string(output)))
 }
@@ -435,14 +435,11 @@ func TestAndroidNearbyAdapterJVM(t *testing.T) {
 	if output, err := exec.Command(javac, append(args, stubs...)...).CombinedOutput(); err != nil {
 		t.Fatalf("compile nearby adapter JVM fixture: %v\n%s", err, output)
 	}
-	for _, name := range []string{"queued-cancel", "stop-confirmation", "async-stop-failure", "discovery-stop-failure", "late-registration",
-		"lost-service", "subscription-retry", "expired-action", "screen-departure", "local-access"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.GofastrNearbyTest", name)...).CombinedOutput(); err != nil {
-				t.Fatalf("run nearby adapter JVM fixture: %v\n%s", err, output)
-			}
-		})
+	runArgs := []string{"-cp", classes, "dev.gofastr.nativeui.GofastrNearbyTest",
+		"queued-cancel", "stop-confirmation", "async-stop-failure", "discovery-stop-failure", "late-registration",
+		"lost-service", "subscription-retry", "expired-action", "screen-departure", "local-access"}
+	if output, err := exec.Command(java, javacheck.JavaArgs(runArgs...)...).CombinedOutput(); err != nil {
+		t.Fatalf("run nearby adapter JVM fixture: %v\n%s", err, output)
 	}
 }
 
