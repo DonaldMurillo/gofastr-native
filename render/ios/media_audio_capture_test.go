@@ -3306,6 +3306,26 @@ enum VideoCatalystChecks {
         videoView.playbackController.handleExternalPlayStateChange(token: tok, playing: true, positionMillis: 200)
         precondition(videoView.playbackController.state == .playing, "user play after modal dismissal must succeed")
 
+        // Fullscreen playback remains playable after viewWillDisappear clears liveVisible, but still pauses on backgrounding.
+        videoView.setFullScreenPresentation(true)
+        controller.viewWillDisappear(false)
+        precondition(videoView.playbackController.visible && videoView.playbackController.state == .playing)
+        videoView.playbackController.pause()
+        precondition(videoView.playbackController.state == .paused)
+        videoView.playbackController.handleExternalPlayStateChange(token: tok, playing: true, positionMillis: 300)
+        precondition(videoView.playbackController.state == .playing, "fullscreen pause -> Play must succeed")
+        host.active = false
+        controller.suspendReads()
+        precondition(!videoView.playbackController.visible && videoView.playbackController.state == .paused)
+        videoView.playbackController.handleExternalPlayStateChange(token: tok, playing: true, positionMillis: 350)
+        precondition(videoView.playbackController.state == .paused, "backgrounded fullscreen must not resume")
+        host.active = true
+        controller.resumeVisibleReads()
+        precondition(videoView.playbackController.visible)
+        videoView.setFullScreenPresentation(false)
+        controller.viewWillAppear(false)
+        controller.viewDidAppear(false)
+
         controller.suspendReads()
         precondition(!videoView.playbackController.visible && videoView.playbackController.state == .paused)
 
@@ -3340,6 +3360,42 @@ enum VideoCatalystChecks {
             vc.closeSession()
             precondition(vc.videoPlayer == nil && mounted.playbackController.disposed && mounted.playerViewController.parent == nil)
         }
+
+        // In-place list -> grid layout refresh on an already-visible screen must activate the replacement video player.
+        let gridRefreshResponse = #"{"version":1,"screen":{"route":"/items","title":"Items","list":{"grid":{"columns":2},"rows":[{"id":"r1","title":"One","destination":"/one"}]},"video":{"localPath":"clips/demo.mp4","title":"Grid clip","muted":true}}}"#
+        let switchBackend = GofastrNativeBackend(
+            start: { _ in },
+            stop: {},
+            root: { "/items" },
+            render: { _, _ in gridRefreshResponse },
+            dispatch: { _, _, _ in #"{"version":1}"# },
+            command: nil
+        )
+        let switchHost = MobileHost(switchBackend, appDataDirectory: appDir)
+        switchHost.active = true
+        let listJSON = #"{"route":"/items","title":"Items","list":{"refreshable":true,"rows":[{"id":"r1","title":"One","destination":"/one"}]},"video":{"localPath":"clips/demo.mp4","title":"List clip","muted":true}}"#
+        let listScreen = try JSONDecoder().decode(MobileScreen.self, from: Data(listJSON.utf8))
+        let listVC = NativeScreenController(listScreen, host: switchHost)
+        let listNav = UINavigationController(rootViewController: listVC)
+        window.rootViewController = listNav
+        window.makeKeyAndVisible()
+        listVC.loadViewIfNeeded()
+        listVC.viewWillAppear(false)
+        listVC.viewDidAppear(false)
+        let firstPlayer = listVC.videoPlayer
+        precondition(firstPlayer != nil && firstPlayer?.playbackController.visible == true)
+        switchHost.mutationRevision += 1
+        listVC.resumeVisibleReads()
+        let switchDeadline = Date().addingTimeInterval(2)
+        while (listVC.videoPlayer === firstPlayer || listVC.videoPlayer == nil) && Date() < switchDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        guard let replacement = listVC.videoPlayer, replacement !== firstPlayer else {
+            preconditionFailure("expected replacement video player after list -> grid layout change")
+        }
+        precondition(firstPlayer?.playbackController.disposed == true)
+        precondition(replacement.playbackController.visible, "replacement video player must be resumed on visible screen")
+        listVC.closeSession()
 
         // Protected screen retirement also clears and disposes video.
         let protectedJSON = #"{"route":"/secret","title":"Secret","protection":{"lockRoute":"/lock"},"video":{"streamUrl":"https://media.example.com/private.mp4","title":"Private clip"}}"#

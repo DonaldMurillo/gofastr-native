@@ -4148,7 +4148,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func resumeVisibleReads() {
-        guard !privacyRevoked, isViewLoaded, liveVisible, view.window != nil, navigationController?.topViewController === self else { return }
+        guard !privacyRevoked, isViewLoaded else { return }
+        if videoPlayerView?.isPresentingFullScreen == true, host.active {
+            videoPlayerView?.resume()
+        }
+        guard liveVisible, view.window != nil, navigationController?.topViewController === self else { return }
         updateBack()
         progressView?.update(screen.progress, animated: false)
         videoPlayerView?.resume()
@@ -5368,11 +5372,18 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         playerView.attach(to: self)
         playerView.setForegroundPlayCheck { [weak self, weak playerView] in
             guard let self, let playerView else { return false }
-            guard self.host.active, self.liveVisible, self.viewIfLoaded?.window != nil else { return false }
-            return self.presentedViewController == nil || playerView.isPresentingFullScreen
+            guard self.host.active else { return false }
+            if playerView.isPresentingFullScreen {
+                return playerView.playerViewController.viewIfLoaded?.window != nil || self.viewIfLoaded?.window != nil
+            }
+            return self.liveVisible && self.viewIfLoaded?.window != nil && self.presentedViewController == nil
         }
         playerView.update(screen.video)
         videoPlayerView = playerView
+        if host.active, liveVisible, viewIfLoaded?.window != nil,
+           navigationController == nil || navigationController?.topViewController === self {
+            playerView.resume()
+        }
         return playerView
     }
 

@@ -1097,11 +1097,15 @@ final class MobileVideoPlayerView: UIStackView, AVPlayerViewControllerDelegate {
         }
     }
 
+    func setFullScreenPresentation(_ active: Bool) {
+        isPresentingFullScreen = active
+    }
+
     func playerViewController(
         _ playerViewController: AVPlayerViewController,
         willBeginFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
     ) {
-        isPresentingFullScreen = true
+        setFullScreenPresentation(true)
     }
 
     func playerViewController(
@@ -1110,7 +1114,7 @@ final class MobileVideoPlayerView: UIStackView, AVPlayerViewControllerDelegate {
     ) {
         coordinator.animate(alongsideTransition: nil) { [weak self] context in
             if !context.isCancelled {
-                self?.isPresentingFullScreen = false
+                self?.setFullScreenPresentation(false)
             }
         }
     }
