@@ -57,10 +57,14 @@ func Run(app App) error {
 		w.close()
 		// The loop already ended. Consume WM_QUIT from destroying the
 		// primary window so a later Run on this thread can start.
-		var msg message
-		peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, wmQuit, wmQuit, 1) // PM_REMOVE
+		discardQuit()
 	}
 	return errors.Join(err, w.closeErr, w.appWindows.secondaryErr)
+}
+
+func discardQuit() {
+	var msg message
+	peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, wmQuit, wmQuit, 1) // PM_REMOVE
 }
 
 func (w *window) bindController(dir string) {

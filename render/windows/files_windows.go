@@ -3,6 +3,8 @@ package windows
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
+	"log"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -137,10 +139,11 @@ func (w *fileWindow) streamFile(owner uintptr, id, path string, request nativeui
 				task.status = copyFile()
 			}()
 		}
-		task.show(owner, w.app.Name, title)
+		if err := task.show(owner, w.app.Name, title); err != nil {
+			log.Printf("windows: %v", err)
+			dialogInterrupted = true
+		}
 		if !task.dismiss {
-			// A dialog that closes after Cancel still reports cancellation.
-			dialogInterrupted = ctx.Err() == nil
 			task.stop()
 		}
 		if task.start == nil {
@@ -304,9 +307,11 @@ func (w *fileWindow) bookmarkFile(owner uintptr, id string, request nativeui.Fil
 					task.result = winhost.ReopenBookmark(ctx, id, dataDir, dataDir, reopen)
 				}()
 			}
-			task.show(owner, w.app.Name, "Opening bookmarked file")
+			if err := task.show(owner, w.app.Name, "Opening bookmarked file"); err != nil {
+				log.Printf("windows: %v", err)
+				dialogInterrupted = true
+			}
 			if !task.dismiss {
-				dialogInterrupted = ctx.Err() == nil
 				task.stop()
 			}
 			if task.start == nil {
@@ -429,7 +434,9 @@ const (
 	tdmStartMarquee  = 0x0400 + 107 // TDM_SET_PROGRESS_BAR_MARQUEE
 )
 
-func (task *streamTask) show(owner uintptr, app, title string) {
+// show returns an error only if the dialog failed or closed by itself. A
+// dialog that closes after Cancel still reports cancellation.
+func (task *streamTask) show(owner uintptr, app, title string) error {
 	appText, titleText := wide(app), wide(title)
 	var pin runtime.Pinner
 	pin.Pin(task)
@@ -458,10 +465,16 @@ func (task *streamTask) show(owner uintptr, app, title string) {
 	config.ptr(uintptr(unsafe.Pointer(task)))
 	config.u32(0) // cxWidth
 	binary.LittleEndian.PutUint32(config.b, uint32(len(config.b)))
-	taskDialogIndirect.Call(uintptr(unsafe.Pointer(&config.b[0])), 0, 0, 0)
+	var pressed int32
+	result, _, _ := taskDialogIndirect.Call(uintptr(unsafe.Pointer(&config.b[0])), uintptr(unsafe.Pointer(&pressed)), 0, 0)
+	opened := task.hwnd != 0
 	task.hwnd = 0
 	runtime.KeepAlive(appText)
 	runtime.KeepAlive(titleText)
+	if task.dismiss || task.ctx.Err() != nil {
+		return nil
+	}
+	return fmt.Errorf("progress dialog closed before the file transfer ended: HRESULT %#08x, button %d, opened %t", uint32(result), pressed, opened)
 }
 
 var streamTaskCallback = windows.NewCallback(func(hwnd, msg, _, _, data uintptr) uintptr {
