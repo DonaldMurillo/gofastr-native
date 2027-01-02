@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- UIKit supports [NFC NDEF tag reading and writing](../../render/ios/docs/services.md#nfc-ndef-tag-reading-and-writing)
+  through `nfc/v1` (`read-ndef`, `write-ndef`) via opt-in `--ios-nfc` and
+  `--ios-nfc-usage` (`GofastrNFC`, `NFCReaderUsageDescription`, weak-linked
+  `CoreNFC`, and `com.apple.developer.nfc.readersession.formats` = `["NDEF"]`
+  requiring an explicit App ID on `ios-device` builds). `GofastrNFC.swift` gates
+  `CoreNFC` under `#if canImport(CoreNFC) && os(iOS) && !targetEnvironment(macCatalyst)`
+  and `NFCNDEFReaderSession.readingAvailable`, returning `unsupported` on Mac
+  Catalyst, Simulator, iPad, iPhones without NFC hardware, iOS WKWebView hosts,
+  or builds missing the opt-in or entitlement; releases active screen overrides
+  before presenting CoreNFC's system scan sheet; matches `device/nfc` bounds and
+  NDEF record codecs (omitting `tagId` because `NFCNDEFTag` exposes no hardware
+  UID, reporting unformatted tags as `unsupported` with `formatted: false`, and
+  never calling `writeLock`); and enforces single settlement across timeout,
+  cancellation, invalidation, backgrounding, screen departure, or stop. Go
+  tests, CLI entitlement/provisioning checks, and macOS Swift contract/compile
+  checks cover the implementation; physical iPhone NFC tag hardware verification
+  is NOT RUN (`real-device-required`).
 - UIKit supports [display brightness](../../render/ios/docs/services.md#display-brightness)
   through `window-brightness/v1` (`set`, `reset`) using
   `UIWindowScene.screen.brightness` with full-screen scene gating (returning

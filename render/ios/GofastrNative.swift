@@ -896,6 +896,9 @@ final class MobileHost {
         if capabilities["window-brightness/v1"] == "available" {
             operations["window-brightness/v1"] = ["set", "reset"].filter { GofastrServiceRunner.windowBrightnessOperations.contains($0) }
         }
+        if capabilities["nfc/v1"] == "available" {
+            operations["nfc/v1"] = ["read-ndef", "write-ndef"].filter { GofastrServiceRunner.nfcOperations.contains($0) }
+        }
         if capabilities["system-handoff/v1"] == "available" { operations["system-handoff/v1"] = GofastrServiceRunner.handoffOperations }
         if viewport == nil { viewport = MobileViewport.current(in: nil) }
         let negotiation = MobileHelloNegotiation(capabilities: capabilities, operations: operations)
@@ -1510,6 +1513,7 @@ public final class GofastrNativeRenderer {
         if !preservePermissionPrompts { host.foreground.suspendFileStreams() }
         if !preservePermissionPrompts { host.foreground.suspendPasskeys() }
         if !preservePermissionPrompts { host.foreground.suspendAudioRoute() }
+        if !preservePermissionPrompts { host.foreground.suspendNFC() }
         retainedScreens.forEach { $0.suspendReads(preservePermissionPrompts: preservePermissionPrompts) }
         checkpoint()
     }
@@ -2261,6 +2265,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             host.foreground.cancelPrint(for: self)
             host.foreground.cancelPasskeys(for: self)
             host.foreground.cancelAudioRoute(for: self)
+            host.foreground.cancelNFC(for: self)
         }
         pendingSearch?.cancel()
         pendingCheckpoint?.cancel()
@@ -3966,6 +3971,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.foreground.cancelPrint(for: self)
         host.foreground.cancelPasskeys(for: self)
         host.foreground.cancelAudioRoute(for: self)
+        host.foreground.cancelNFC(for: self)
         componentViews?.dispose()
         let cancelledClipboard = host.foreground.cancelClipboardImage(from: self)
         guard !hasUncertainEditor, !busy || cancelledClipboard else { return }

@@ -63,6 +63,12 @@ func (s *deviceSigner) sign(r *runner, label, bundleID, bundle string) error {
 	return r.run("sign the "+label+" with the owner identity", "codesign", args...)
 }
 
+func (a app) applyIOSNFCEntitlement(bundleID string, entitlements provision.EntitlementSet) {
+	if bundleID == a.ID && a.IOSNFC {
+		entitlements[provision.EntNFCReaderSessionFormats] = []string{"NDEF"}
+	}
+}
+
 func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, error) {
 	a = a.forIOS()
 	if !r.dryRun && runtime.GOOS != "darwin" {
@@ -97,7 +103,7 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 		rep.IOS.CertificateSHA1 = identity
 	}
 	decode := !r.dryRun || profileDecoderInjected
-	exact := a.AppGroup != "" || a.ReceiveShares || a.Widgets || a.Push
+	exact := a.AppGroup != "" || a.ReceiveShares || a.Widgets || a.Push || a.IOSNFC
 	distributionKind := ""
 	for _, id := range signer.order {
 		b := signer.bundles[id]
@@ -132,6 +138,7 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 		if id == a.ID && a.SignInWithApple {
 			b.entitlements[provision.EntSignInWithApple] = []string{"Default"}
 		}
+		a.applyIOSNFCEntitlement(id, b.entitlements)
 		if associatedDomains {
 			b.entitlements[provision.EntAssociatedDomains] = a.IOSAssociatedDomains()
 		}

@@ -20,6 +20,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private let statusBarController: MobileStatusBarController?
     private let brightnessController: MobileWindowBrightnessController?
     private let audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)?
+    private let nfcProviderFactory: (() -> MobileNFCProvider)?
     private let queue: DispatchQueue
     private let notifications: MobileNotificationCoordinator
     private lazy var clipboardAdapter = MobileClipboardAdapter(
@@ -45,6 +46,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private var extensionActive: MobileServiceExtensionFactory.Type?
     private var authentication: MobileAuthentication?
     private var passkeysController: MobilePasskeysController?
+    private var nfcController: MobileNFCController?
     private var audioRouteCoordinator: MobileAudioRouteCoordinator?
     private var networkSnapshot: GofastrNetworkSnapshot?
     private var printController: MobilePrintController?
@@ -67,6 +69,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
          brightnessController: MobileWindowBrightnessController? = nil,
          composerImagePasteToken: Int? = nil,
          audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)? = nil,
+         nfcProviderFactory: (() -> MobileNFCProvider)? = nil,
          queue: DispatchQueue? = nil,
          clipboardAdapter: MobileClipboardAdapter? = nil,
          notificationCoordinator: MobileNotificationCoordinator = .shared) {
@@ -82,6 +85,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         self.statusBarController = statusBarController
         self.brightnessController = brightnessController
         self.audioRoutePickerPresenterFactory = audioRoutePickerPresenterFactory
+        self.nfcProviderFactory = nfcProviderFactory
         self.queue = queue ?? DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
         self.notifications = notificationCoordinator
         self.isForegroundActive = isForegroundActive
@@ -117,6 +121,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             "audio/v1": "available",
             "store-review/v1": "available",
             "passkeys/v1": passkeys.isAvailable ? "available" : "unavailable",
+            "nfc/v1": nfcOperations.isEmpty ? "unavailable" : "available",
             "print/v1": GofastrPrint.isPrintingAvailable ? "available" : "unavailable"
         ]) { _, native in native }
             .merging(speechCapabilities.facts) { _, native in native }
@@ -136,6 +141,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
 
     static var windowBrightnessOperations: [String] {
         MobileWindowBrightnessEnvironment.advertisedOperations
+    }
+
+    static var nfcOperations: [String] {
+        MobileNFCEnvironment.advertisedOperations
     }
 
     static var handoffOperations: [String] {
@@ -188,7 +197,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         queue.async {
             let decoded = Result { () throws -> MobileServiceRequest in
                 let request = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(requestJSON.utf8))
-                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil {
+                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil || request.appSettings != nil || request.quickActions != nil || request.spotlight != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil || request.nfc != nil {
                     throw MobileServiceFailure.unsupported
                 }
                 if request.passkey != nil, !allowPasskeys {
@@ -229,6 +238,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if locationActive { location.cancel(); return }
         if let authentication { authentication.cancel(); return }
         if let passkeysController { passkeysController.cancel(); return }
+        if let nfcController { nfcController.cancel(); return }
         if let audioRouteCoordinator { audioRouteCoordinator.cancel(); return }
         if durableServiceActive { return }
         if let extensionActive { extensionActive.cancel(); return }
@@ -248,7 +258,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.handoff != nil || request.print != nil || request.storeReview != nil || request.passkey != nil || request.audioRoute != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil {
+        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.handoff != nil || request.print != nil || request.storeReview != nil || request.passkey != nil || request.audioRoute != nil || request.keepAwake != nil || request.orientation != nil || request.statusBar != nil || request.brightness != nil || request.nfc != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
@@ -360,6 +370,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
         if let passkey = request.passkey {
             performPasskeys(passkey, token: token)
+            return
+        }
+        if let nfc = request.nfc {
+            performNFC(nfc, token: token)
             return
         }
         if let audioRoute = request.audioRoute {
@@ -866,6 +880,26 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
     }
 
+    private func performNFC(_ request: MobileNFCRequest, token: UUID) {
+        let provider = nfcProviderFactory?() ?? GofastrCoreNFCProvider()
+        let foregroundVisible = isForegroundActive() && presenter?.viewIfLoaded?.window != nil && presenter?.presentedViewController == nil
+        let controller = MobileNFCController(provider: provider)
+        nfcController = controller
+        controller.perform(
+            request,
+            nativeServices: nativeServices,
+            admittedAction: admittedAction,
+            isForegroundActive: foregroundVisible,
+            onWillPresent: { [weak self] in
+                self?.releasePresentingScreenOverrides()
+            }
+        ) { [weak self] result in
+            guard let self, self.settlement.active == token else { return }
+            self.nfcController = nil
+            self.finish(token, result)
+        }
+    }
+
     private func performPrint(_ request: MobilePrintRequest, token: UUID) {
         if nativeServices && canPresent && GofastrPrint.isPrintingAvailable { releasePresentingScreenOverrides() }
         let anchor = presenter?.viewIfLoaded
@@ -896,6 +930,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         networkSnapshot = nil
         printController = nil
         passkeysController = nil
+        nfcController = nil
         audioRouteCoordinator = nil
         scheduling = false
         scheduleCancellation = nil

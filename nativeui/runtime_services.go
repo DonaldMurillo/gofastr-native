@@ -220,7 +220,7 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 		if implicit {
 			return fail("invalid_request", "NFC requests require an explicit screen action.")
 		}
-		if r != "android" || unavail(CapabilityNFC, def.NFC.Operation) {
+		if !rendererIn(r, "android", "uikit") || unavail(CapabilityNFC, def.NFC.Operation) {
 			return fail("unsupported", "This NFC operation is unavailable in this window.")
 		}
 	}

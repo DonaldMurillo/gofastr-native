@@ -91,6 +91,8 @@
 	<key>NSFaceIDUsageDescription</key><string>{{xml .BiometricUsage}}</string>
 {{end}}{{if .Location}}	<key>GofastrLocation</key><true/>
 	<key>NSLocationWhenInUseUsageDescription</key><string>{{xml .LocationUsage}}</string>
+{{end}}{{if .IOSNFC}}	<key>GofastrNFC</key><true/>
+	<key>NFCReaderUsageDescription</key><string>{{xml .IOSNFCUsage}}</string>
 {{end}}{{if .ReceiveShares}}	<key>GofastrReceiveShares</key><true/>
 {{end}}{{if .Push}}	<key>GofastrPush</key><true/>
 {{end}}{{if .Widgets}}	<key>GofastrWidgets</key><true/>

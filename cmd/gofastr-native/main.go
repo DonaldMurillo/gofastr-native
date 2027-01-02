@@ -105,6 +105,8 @@ Flags (build, run):
   --android-local-network  enable foreground local network permission requests on native Android
   --android-target-api  Android target SDK (default 35, minimum 24)
   --android-nfc     enable foreground NFC NDEF tag reading and writing on native Android
+  --ios-nfc         enable foreground CoreNFC NDEF tag reading and writing on native iOS (requires --ios-nfc-usage)
+  --ios-nfc-usage   NFCReaderUsageDescription purpose text; required with --ios-nfc on native iOS
   --biometric-usage  Face ID purpose text; required for secure storage on iOS
   --location         Enable foreground location services (native iOS and Android)
   --location-usage   When-in-use purpose text; required with --location on iOS, --android-geofences, and --android-background-location

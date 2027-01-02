@@ -445,7 +445,7 @@ func newReleaseReport(a app, platform string) *report.ReleaseReport {
 		{a.AndroidGeofences, "android-geofences"}, {a.AndroidBackgroundLocation, "android-background-location"},
 		{a.Widgets, "widgets"}, {a.LiveActivities, "live-activities"}, {a.AppGroup != "", "app-group"}, {a.SignInWithApple, "sign-in-with-apple"},
 		{a.IOSAppIntents != "", "ios-app-intents"},
-		{a.BluetoothLE, "bluetooth-le"}, {a.AndroidNFC, "android-nfc"}, {a.AndroidSteps, "android-steps"},
+		{a.BluetoothLE, "bluetooth-le"}, {a.AndroidNFC, "android-nfc"}, {a.IOSNFC, "ios-nfc"}, {a.AndroidSteps, "android-steps"},
 	} {
 		if f.on {
 			rep.Features = append(rep.Features, f.name)

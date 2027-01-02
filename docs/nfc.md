@@ -7,17 +7,36 @@ NDEF records on a single NFC tag. It is advertised under
 
 ## Availability and build opt-in
 
-NFC tag reading and writing are disabled by default. On native Android, opt in
-with `--android-nfc`:
+NFC tag reading and writing are disabled by default.
+
+On native Android, opt in with `--android-nfc`:
 
 ```sh
 gofastr-native build --platform android-emu --renderer native --android-nfc --pkg ./path/to/app --out dist/android-nfc
 ```
 
-The opt-in adds `android.permission.NFC` and
+The Android opt-in adds `android.permission.NFC` and
 `<uses-feature android:name="android.hardware.nfc" android:required="false" />`
 to the generated manifest so devices without NFC hardware can still install the
 app.
+
+On native iOS (UIKit), opt in with `--ios-nfc` and a plain, nonempty
+`--ios-nfc-usage` string (at most 512 UTF-8 bytes):
+
+```sh
+gofastr-native build --platform ios-device --renderer native \
+  --ios-nfc --ios-nfc-usage "Read and write NDEF badges when you tap a tag." \
+  --pkg ./path/to/app --out dist/ios-nfc
+```
+
+The iOS opt-in writes `GofastrNFC` (`true`) and `NFCReaderUsageDescription` into
+`Info.plist`, weak-links `CoreNFC`, and adds the Near Field Communication Tag
+Reading entitlement (`com.apple.developer.nfc.readersession.formats` =
+`["NDEF"]`). Physical device builds (`--platform ios-device`) require an
+explicit App ID whose provisioning profile grants `NDEF` under
+`com.apple.developer.nfc.readersession.formats`. Custom hosts embedding the
+UIKit renderer directly must configure the same `Info.plist` keys and
+entitlement.
 
 Check `contract.OperationSupport(nativeui.CapabilityNFC, nfc.ReadNDEF)` before
 offering a tag-reading action, and
@@ -25,10 +44,16 @@ offering a tag-reading action, and
 offering a tag-writing action. Android advertises `nfc/v1` (`available`) with
 `read-ndef` and `write-ndef` only when the build opts in and the device reports
 NFC hardware (`PackageManager.FEATURE_NFC` and
-`NfcAdapter.getDefaultAdapter(activity) != null`). If an older Go runtime
-rejects `write-ndef`, Android strips only `write-ndef` during `hello`
-negotiation and keeps `read-ndef` advertised. Capability discovery never prompts
-the user and does not require NFC to be switched on in system settings.
+`NfcAdapter.getDefaultAdapter(activity) != null`). UIKit advertises `nfc/v1`
+(`available`) with `read-ndef` and `write-ndef` only when the build opts in with
+nonempty `NFCReaderUsageDescription`, any embedded provisioning profile grants
+`NDEF`, and `NFCNDEFReaderSession.readingAvailable` is true; Mac Catalyst, iOS
+Simulator, iPad, iPhones without NFC hardware, iOS WKWebView hosts, and builds
+without the opt-in or entitlement report `nfc/v1` as `unavailable` and refuse
+requests as `unsupported`. If an older Go runtime rejects `write-ndef`, both
+Android and UIKit strip only `write-ndef` during `hello` negotiation and keep
+`read-ndef` advertised. Capability discovery never prompts the user and does not
+require NFC to be switched on in system settings.
 
 ## Requesting a tag read
 
@@ -159,15 +184,33 @@ dismisses the dialog immediately, skips subsequent `connect()`, `getNdefMessage(
 `writeNdefMessage()`, or `format()` calls after retirement, and delivers the
 cancellation result once that callback has closed the tag connection.
 
+iOS (UIKit) releases active screen overrides (keep-awake, orientation,
+status-bar, brightness) and presents CoreNFC's system scan sheet via
+`NFCNDEFReaderSession(delegate:queue:invalidateAfterFirstRead: false)` while
+the owning screen is active in the foreground. Because `NFCNDEFTag` does not
+expose a raw hardware UID, completed UIKit results omit `TagID`. Empty NDEF
+tags (`NFCReaderError.ndefReaderSessionErrorZeroLengthMessage`) complete with an
+empty `Records` slice. For `write-ndef`, CoreNFC does not provide an
+`NdefFormatable`-equivalent API: unformatted or non-NDEF tags report
+`.notSupported` and settle `unsupported`, read-only or undersized tags settle
+`failed` without writing, `Formatted` is always `false`, and `writeLock` is
+never called. Transient `willResignActive` while the CoreNFC sheet is presented
+does not cancel the session; timeout, user cancellation, backgrounding, screen
+departure, or host stop retires the flight fence, invalidates the session, skips
+further tag I/O, and settles once.
+
 Outcomes use the standard `nativeui.EffectStatus` values:
 
 - `completed`: one tag was read or written and validated within every bound.
-- `cancelled`: the operation timed out, the user cancelled (dialog or Back), the
-  owning screen changed, or the Activity left the foreground.
-- `unsupported`: the build did not opt in, the device has no NFC hardware, or
-  (for `write-ndef`) the discovered tag does not support NDEF writing.
+- `cancelled`: the operation timed out, the user cancelled (system NFC sheet,
+  dialog, or Back), the owning screen changed, or the app left the foreground.
+- `unsupported`: the build did not opt in, the device has no NFC hardware (for
+  example Mac Catalyst, Simulator, iPad, or older iPhones), the iOS entitlement
+  or usage description is missing, the renderer is WebView, or (for `write-ndef`)
+  the discovered tag does not support NDEF writing (including unformatted tags on
+  iOS).
 - `failed`: NFC is turned off in system settings, another NFC session is already
   active, the tag is read-only or lacks sufficient capacity, the tag does not
   support NDEF on read, a tag I/O or format error occurred, or the request or
   payload was malformed or exceeded limits.
-- `denied`: Android rejected NFC access with a security error.
+- `denied`: the platform rejected NFC access with a security error.

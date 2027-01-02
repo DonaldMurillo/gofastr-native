@@ -51,7 +51,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [iOS web links](ios-web-links.md)
 - [iOS App Intents and Siri Shortcuts](ios-app-intents.md) open registered Go screens with optional text input.
 - [Network status](network-status.md)
-- [NFC](nfc.md): foreground NDEF reads and bounded writes on Android.
+- [NFC](nfc.md): foreground NDEF reads and bounded writes on Android and iOS (UIKit).
 - [Motion sensors](motion.md): accelerometer, gyroscope, compass, barometer and opt-in Android step counter.
 - [Push notifications](push.md)
 - [Speech](speech.md) covers provider status and preferred or required on-device processing.

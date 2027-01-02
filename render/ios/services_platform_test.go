@@ -26,6 +26,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
+	"github.com/DonaldMurillo/gofastr-native/device/nfc"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/passkeys"
@@ -2715,6 +2716,300 @@ enum WindowBrightnessChecks {
         var oldGo = MobileHelloNegotiation(capabilities: ["window-brightness/v1": "available"], operations: ["window-brightness/v1": ["set", "reset"]])
         precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "window-brightness/v1""#))
         precondition(oldGo.capabilities["window-brightness/v1"] == nil && oldGo.operations["window-brightness/v1"] == nil)
+    }
+}
+`
+
+func TestNFCWiring(t *testing.T) {
+	assertNativeOnlyDispatch(t, "nfc/v1", "if let nfc = request.nfc")
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"nfc/v1": nfcOperations.isEmpty ? "unavailable" : "available"`,
+			"|| request.nfc != nil",
+			"MobileNFCEnvironment.advertisedOperations",
+			"if let nfcController { nfcController.cancel(); return }",
+			"private func performNFC(_ request: MobileNFCRequest, token: UUID)",
+			"self?.releasePresentingScreenOverrides()",
+		},
+		"GofastrNative.swift": {
+			`operations["nfc/v1"] = ["read-ndef", "write-ndef"]`,
+			"if !preservePermissionPrompts { host.foreground.suspendNFC() }",
+			"host.foreground.cancelNFC(for: self)",
+		},
+		"GofastrForeground.swift": {
+			"func suspendNFC()",
+			"func cancelNFC(for source: UIViewController)",
+		},
+		"GofastrServices.swift": {
+			"var nfc: MobileNFCRequest? = nil",
+			"var nfc: MobileNFCResult? = nil",
+			`if let nfc { value["nfc"] = nfc.wire }`,
+		},
+		"GofastrComponents.swift": {
+			`"nfc/v1"`,
+			`removeOperations(["write-ndef"], for: "nfc/v1")`,
+		},
+		"GofastrNFC.swift": {
+			"#if canImport(CoreNFC) && os(iOS) && !targetEnvironment(macCatalyst)",
+			"import CoreNFC",
+			"NFCNDEFReaderSession.readingAvailable",
+			"NFCNDEFReaderSession(delegate: self, queue: nil, invalidateAfterFirstRead: false)",
+			"ndefReaderSessionErrorZeroLengthMessage",
+			"com.apple.developer.nfc.readersession.formats",
+			"NFCReaderUsageDescription",
+			"GofastrNFC",
+		},
+	}, "%s is missing nfc/v1 wiring")
+	forbidTokens(t, readSource(t, Sources, "GofastrNFC.swift"), "GofastrNFC.swift must never lock tags", ".writeLock(")
+}
+
+func TestNFCSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	readReq := nativeui.ServiceRequest{
+		ID: "nfc-read",
+		NFC: &nfc.Request{
+			Operation:      nfc.ReadNDEF,
+			TimeoutMillis:  5000,
+			MaxRecords:     8,
+			MaxRecordBytes: 512,
+		},
+	}
+	writeReq := nativeui.ServiceRequest{
+		ID: "nfc-write",
+		NFC: &nfc.Request{
+			Operation:     nfc.WriteNDEF,
+			TimeoutMillis: 8000,
+			Records: []nfc.Record{
+				{Kind: nfc.RecordText, Language: "en-US", Text: "Badge 42"},
+				{Kind: nfc.RecordURI, URI: "https://www.example.com/badges/42"},
+				{Kind: nfc.RecordMIME, MIMEType: "application/json; charset=utf-8", Payload: []byte(`{"id":42}`)},
+				{Kind: nfc.RecordExternal, External: "example.com:badge", Payload: []byte{0x01, 0x02, 0x03}},
+			},
+		},
+	}
+	readOut := filepath.Join(dir, "read-result.json")
+	emptyReadOut := filepath.Join(dir, "empty-read-result.json")
+	writeOut := filepath.Join(dir, "write-result.json")
+	runFoundationChecks(t, "nfc-checks", "", nfcSwiftChecks, "nfc checks do not compile", "nfc contract regression", nil,
+		writeJSON(t, dir, "read.json", readReq), writeJSON(t, dir, "write.json", writeReq),
+		readOut, emptyReadOut, writeOut)
+
+	for _, tc := range []struct {
+		name string
+		req  nfc.Request
+		path string
+	}{
+		{"read", *readReq.NFC, readOut},
+		{"empty-read", *readReq.NFC, emptyReadOut},
+		{"write", *writeReq.NFC, writeOut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := os.ReadFile(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sr nativeui.ServiceResult
+			if err := json.Unmarshal(raw, &sr); err != nil {
+				t.Fatalf("decode %s ServiceResult: %v\n%s", tc.name, err, raw)
+			}
+			if sr.Status != nativeui.EffectCompleted || sr.NFC == nil {
+				t.Fatalf("unexpected %s ServiceResult: %+v", tc.name, sr)
+			}
+			if err := tc.req.Accept(*sr.NFC); err != nil {
+				t.Fatalf("Go nfc.Request.Accept rejected Swift %s result: %v\n%s", tc.name, err, raw)
+			}
+		})
+	}
+}
+
+const nfcSwiftChecks = `
+private final class MockNFCHandle: MobileNFCSessionHandle {
+    var invalidated = 0
+    var lastErrorMessage: String?
+    func invalidate(errorMessage: String?) {
+        invalidated += 1
+        lastErrorMessage = errorMessage
+    }
+}
+
+private final class MockNFCProvider: MobileNFCProvider {
+    var isAvailable: Bool
+    var lastOperation: MobileNFCPreparedOperation?
+    var lastFlight: MobileNFCFlight?
+    var lastHandle: MockNFCHandle?
+    var lastCompletion: ((MobileServiceResult) -> Void)?
+    var startCount = 0
+
+    init(isAvailable: Bool) { self.isAvailable = isAvailable }
+
+    func startSession(
+        operation: MobileNFCPreparedOperation,
+        flight: MobileNFCFlight,
+        completion: @escaping (MobileServiceResult) -> Void
+    ) -> MobileNFCSessionHandle? {
+        guard isAvailable else { return nil }
+        startCount += 1
+        lastOperation = operation
+        lastFlight = flight
+        lastCompletion = completion
+        let handle = MockNFCHandle()
+        lastHandle = handle
+        return handle
+    }
+}
+
+@main
+enum NFCChecks {
+    static func main() throws {
+        let readReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let writeReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        try readReq.validate()
+        try writeReq.validate()
+        precondition(readReq.nfc?.effectiveTimeoutMillis == 5000 && readReq.nfc?.effectiveMaxRecords == 8 && readReq.nfc?.effectiveMaxRecordBytes == 512)
+        let defaultRead = MobileNFCRequest(operation: "read-ndef")
+        try defaultRead.validate()
+        precondition(defaultRead.effectiveTimeoutMillis == 10_000 && defaultRead.effectiveMaxRecords == 16 && defaultRead.effectiveMaxRecordBytes == 4096)
+
+        for bad in [
+            #"{"id":"n","commit":true,"nfc":{"operation":"read-ndef"}}"#,
+            #"{"id":"n","nfc":{"operation":"lock-ndef"}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","timeoutMillis":-1}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","timeoutMillis":30001}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","maxRecords":17}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","maxRecordBytes":4097}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","records":[{"kind":"text","text":"x"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","extra":true}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef"}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","maxRecords":1,"records":[{"kind":"text","text":"x"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"unknown","payload":"AQ=="}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"text","language":"en--US","text":"hi"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"text","text":"a\u0000b"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"uri","uri":"https://example.com/has space"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"mime","mimeType":"not a mime"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"external","external":"no-colon"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"mime","mimeType":"application/octet-stream","payload":"not-base64!"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"text","text":"x","extra":1}]}}"#
+        ] {
+            precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: Data(bad.utf8)).validate()) == nil, "expected rejection for \(bad)")
+        }
+
+        let prepared = try MobileNFCCodec.encodeWriteMessage(writeReq.nfc!.records!)
+        precondition(prepared.recordCount == 4 && prepared.encodedBytes > 0 && prepared.encodedBytes <= MobileNFCConstants.maxEncodedMessageBytes)
+        precondition(prepared.records[1].payload.first == 0x02)
+        let roundTripped = try MobileNFCCodec.decodeReadMessage(prepared.records, maxRecords: 8, maxRecordBytes: 512)
+        precondition(roundTripped == writeReq.nfc!.records!)
+
+        var utf16Payload = Data([0x82, 0x65, 0x6E, 0xFF, 0xFE, 0x48, 0x00, 0x69, 0x00])
+        let padded = Data([0xAA, 0xBB]) + utf16Payload
+        let sliced = padded.subdata(in: 2..<padded.count)
+        let mixedRaw: [MobileRawNDEFRecord] = [
+            MobileRawNDEFRecord(tnf: .empty, type: Data(), identifier: Data(), payload: Data()),
+            MobileRawNDEFRecord(tnf: .wellKnown, type: Data("T".utf8), identifier: Data(), payload: sliced),
+            MobileRawNDEFRecord(tnf: .absoluteURI, type: Data("https://example.org/abs".utf8), identifier: Data(), payload: Data()),
+            MobileRawNDEFRecord(tnf: .unknown, type: Data(), identifier: Data(), payload: Data([0xDE, 0xAD]))
+        ]
+        let decodedMixed = try MobileNFCCodec.decodeReadMessage(mixedRaw, maxRecords: 8, maxRecordBytes: 512)
+        precondition(decodedMixed.count == 3 && decodedMixed[0].kind == "text" && decodedMixed[0].language == "en" && decodedMixed[0].text == "Hi")
+        precondition(decodedMixed[1].kind == "uri" && decodedMixed[1].uri == "https://example.org/abs")
+        precondition(decodedMixed[2].kind == "unknown" && decodedMixed[2].payload == Data([0xDE, 0xAD]).base64EncodedString())
+        utf16Payload[0] = 0x40
+        precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .wellKnown, type: Data("T".utf8), identifier: Data(), payload: utf16Payload)], maxRecords: 4, maxRecordBytes: 128)) == nil)
+        precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .wellKnown, type: Data("U".utf8), identifier: Data(), payload: Data([0x99]))], maxRecords: 4, maxRecordBytes: 128)) == nil)
+        precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .unchanged, type: Data(), identifier: Data(), payload: Data())], maxRecords: 4, maxRecordBytes: 128)) == nil)
+        precondition((try? MobileNFCCodec.decodeReadMessage(prepared.records, maxRecords: 2, maxRecordBytes: 512)) == nil)
+
+        precondition(MobileNFCOpaqueTagID.derive(from: Data()) == nil)
+        let id1 = MobileNFCOpaqueTagID.derive(from: Data([0x04, 0xA1, 0xB2, 0xC3]))!
+        let id2 = MobileNFCOpaqueTagID.derive(from: Data([0x04, 0xA1, 0xB2, 0xC3]))!
+        precondition(id1 == id2 && id1.hasPrefix("nfc-") && id1.count == 36 && !id1.contains("04a1b2c3"))
+
+        let profileWithNDEF = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>com.apple.developer.nfc.readersession.formats</key><array><string>NDEF</string></array></dict></dict></plist>"#.utf8)
+        let profileTagOnly = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>com.apple.developer.nfc.readersession.formats</key><array><string>TAG</string></array></dict></dict></plist>"#.utf8)
+        precondition(MobileNFCEnvironment.isEntitlementAllowed(profileData: nil))
+        precondition(MobileNFCEnvironment.isEntitlementAllowed(profileData: profileWithNDEF))
+        precondition(!MobileNFCEnvironment.isEntitlementAllowed(profileData: profileTagOnly))
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "Scan", hardwareAvailable: true, entitlementAllowed: true) == ["read-ndef", "write-ndef"])
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: false, usageDescription: "Scan", hardwareAvailable: true, entitlementAllowed: true).isEmpty)
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "   ", hardwareAvailable: true, entitlementAllowed: true).isEmpty)
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "Scan", hardwareAvailable: false, entitlementAllowed: true).isEmpty)
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "Scan", hardwareAvailable: true, entitlementAllowed: false).isEmpty)
+
+        var pendingTimeout: (() -> Void)?
+        var timeoutCancelled = 0
+        let provider = MockNFCProvider(isAvailable: true)
+        let controller = MobileNFCController(provider: provider, scheduleTimeout: { _, action in
+            pendingTimeout = action
+            return { timeoutCancelled += 1 }
+        })
+
+        var presentedCount = 0
+        var results: [MobileServiceResult] = []
+        controller.perform(readReq.nfc!, nativeServices: false, admittedAction: true, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(results.last?.status == "unsupported" && presentedCount == 0 && provider.startCount == 0)
+
+        let unavailController = MobileNFCController(provider: MockNFCProvider(isAvailable: false))
+        unavailController.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(results.last?.status == "unsupported" && presentedCount == 0)
+
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: false, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(results.last?.status == "cancelled" && presentedCount == 0 && provider.startCount == 0)
+
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: false, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(results.last?.status == "cancelled" && presentedCount == 0 && provider.startCount == 0)
+
+        results.removeAll()
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(presentedCount == 1 && provider.startCount == 1 && controller.isActive)
+        var concurrent: MobileServiceResult?
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true) { concurrent = $0 }
+        precondition(concurrent?.status == "failed")
+        let readCompleted = MobileServiceResult(status: "completed", nfc: MobileNFCResult(tagId: nil, records: decodedMixed))
+        provider.lastCompletion?(readCompleted)
+        provider.lastCompletion?(MobileServiceResult(status: "failed", message: "late"))
+        precondition(results.count == 1 && results[0].status == "completed" && !controller.isActive)
+        try Data(results[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[3]))
+
+        results.removeAll()
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true) { results.append($0) }
+        provider.lastCompletion?(MobileServiceResult(status: "completed", nfc: MobileNFCResult(tagId: nil, records: [])))
+        precondition(results.count == 1 && results[0].status == "completed")
+        try Data(results[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[4]))
+
+        results.removeAll()
+        controller.perform(writeReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(presentedCount == 2 && provider.lastOperation == .write(prepared))
+        provider.lastCompletion?(MobileServiceResult(status: "completed", nfc: MobileNFCResult(tagId: nil, recordCount: prepared.recordCount, bytesWritten: prepared.encodedBytes, formatted: false)))
+        precondition(results.count == 1 && results[0].status == "completed")
+        try Data(results[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[5]))
+
+        results.removeAll()
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true) { results.append($0) }
+        let timedOutHandle = provider.lastHandle!
+        let timedOutFlight = provider.lastFlight!
+        pendingTimeout?()
+        provider.lastCompletion?(MobileServiceResult(status: "completed", nfc: MobileNFCResult(records: [])))
+        precondition(results.count == 1 && results[0].status == "cancelled" && timedOutHandle.invalidated == 1 && timedOutFlight.isRetired)
+
+        results.removeAll()
+        controller.perform(writeReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true) { results.append($0) }
+        let cancelledHandle = provider.lastHandle!
+        let cancelledFlight = provider.lastFlight!
+        controller.cancel()
+        controller.cancel()
+        provider.lastCompletion?(MobileServiceResult(status: "failed"))
+        precondition(results.count == 1 && results[0].status == "cancelled" && cancelledHandle.invalidated == 1 && cancelledFlight.isRetired && timeoutCancelled >= 5)
+
+        var downgradeWrite = MobileHelloNegotiation(capabilities: ["nfc/v1": "available"], operations: ["nfc/v1": ["read-ndef", "write-ndef"]])
+        precondition(downgradeWrite.downgradeForErrorMessage(#"nativeui: invalid operation "write-ndef" for capability "nfc/v1""#))
+        precondition(downgradeWrite.capabilities["nfc/v1"] == "available" && downgradeWrite.operations["nfc/v1"] == ["read-ndef"])
+        var downgradeCap = MobileHelloNegotiation(capabilities: ["nfc/v1": "available"], operations: ["nfc/v1": ["read-ndef", "write-ndef"]])
+        precondition(downgradeCap.downgradeForErrorMessage(#"nativeui: invalid capability "nfc/v1""#))
+        precondition(downgradeCap.capabilities["nfc/v1"] == nil && downgradeCap.operations["nfc/v1"] == nil)
+        var legacy = MobileHelloNegotiation(capabilities: ["nfc/v1": "available"], operations: ["nfc/v1": ["read-ndef", "write-ndef"]])
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["nfc/v1"] == nil && legacy.operations.isEmpty)
     }
 }
 `

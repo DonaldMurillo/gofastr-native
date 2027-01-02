@@ -66,7 +66,7 @@ var capabilityMatrix = map[Capability]CapabilitySpec{
 	CapabilityMotion:                 {Capability: CapabilityMotion, Renderers: []string{"android"}, Verification: VerifyRealDevice, RealDeviceReason: "accelerometer, gyroscope, compass, barometer, and step-counter sensors require physical hardware"},
 	CapabilityNavigation:             {Capability: CapabilityNavigation, Renderers: allRenderers, Verification: VerifyEmulator},
 	CapabilityNetwork:                {Capability: CapabilityNetwork, Renderers: []string{"android", "gpu", "uikit", "webview", "win32"}, Verification: VerifyRealDevice, RealDeviceReason: "Wi-Fi to cellular handoff and iOS local-network privacy prompts require a physical device"},
-	CapabilityNFC:                    {Capability: CapabilityNFC, Renderers: []string{"android"}, Verification: VerifyRealDevice, RealDeviceReason: "NFC tag reading and writing require physical NFC antenna hardware"},
+	CapabilityNFC:                    {Capability: CapabilityNFC, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "NFC tag reading and writing require physical NFC antenna hardware"},
 	CapabilityNotificationActions:    {Capability: CapabilityNotificationActions, Renderers: mobileRenderers, Verification: VerifyRealDevice, RealDeviceReason: "lock-screen notification action buttons and inline replies require a physical device"},
 	CapabilityNotifications:          {Capability: CapabilityNotifications, Renderers: mobileWebRenderers, Verification: VerifyRealDevice, RealDeviceReason: "OS notification permission prompts, background delivery, and tap routing require a physical device"},
 	CapabilityNumberField:            {Capability: CapabilityNumberField, Renderers: allRenderers, Verification: VerifyEmulator},

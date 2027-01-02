@@ -493,11 +493,11 @@ func TestIOSAppIntentsCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 }
 
 type fakeProfile struct {
-	name, appID, team                                         string
-	devices, keychain, groups, appleSignIn, associatedDomains []string
-	allDevices, getTaskAllow, betaReportsActive               bool
-	expiry                                                    time.Time
-	cert                                                      []byte
+	name, appID, team                                                     string
+	devices, keychain, groups, appleSignIn, associatedDomains, nfcFormats []string
+	allDevices, getTaskAllow, betaReportsActive                           bool
+	expiry                                                                time.Time
+	cert                                                                  []byte
 }
 
 func newFakeProfile(appID string) fakeProfile {
@@ -537,7 +537,7 @@ func (f fakeProfile) xml() []byte {
 	if f.betaReportsActive {
 		b.WriteString("<key>beta-reports-active</key><true/>")
 	}
-	for k, vals := range map[string][]string{"keychain-access-groups": f.keychain, "com.apple.security.application-groups": f.groups, "com.apple.developer.applesignin": f.appleSignIn, provision.EntAssociatedDomains: f.associatedDomains} {
+	for k, vals := range map[string][]string{"keychain-access-groups": f.keychain, "com.apple.security.application-groups": f.groups, "com.apple.developer.applesignin": f.appleSignIn, provision.EntAssociatedDomains: f.associatedDomains, provision.EntNFCReaderSessionFormats: f.nfcFormats} {
 		if vals != nil {
 			fmt.Fprintf(&b, "<key>%s</key>%s", k, arr(vals))
 		}
@@ -1160,5 +1160,77 @@ func TestIOSPhotoLibraryPurposeInGeneratedHost(t *testing.T) {
 func TestIOSPhotoLibraryPurposeValidation(t *testing.T) {
 	for _, p := range []string{strings.Repeat("x", 513), "bad\npurpose", string([]byte{0xff})} {
 		assertCLI(t, 2, "--photo-library-usage", "build", "--platform", "ios-device", "--pkg", nativePkg, "--photo-library-usage", p, "--dry-run")
+	}
+}
+
+func TestIOSNFCFlagsEntitlementsAndProvisioning(t *testing.T) {
+	for _, args := range [][]string{
+		{"doctor", "--platform", "ios-sim", "--ios-nfc"},
+		{"doctor", "--platform", "ios-sim", "--ios-nfc-usage", "Scan NFC tags."},
+		{"build", "--platform", "android-emu", "--renderer", "native", "--pkg", nativePkg, "--ios-nfc", "--ios-nfc-usage", "Scan NFC tags.", "--dry-run"},
+		{"build", "--platform", "ios-sim", "--renderer", "webview", "--pkg", nativePkg, "--ios-nfc", "--ios-nfc-usage", "Scan NFC tags.", "--dry-run"},
+		{"build", "--platform", "macos", "--renderer", "native", "--pkg", nativePkg, "--ios-nfc", "--ios-nfc-usage", "Scan NFC tags.", "--dry-run"},
+		{"build", "--platform", "ios-sim", "--renderer", "native", "--pkg", nativePkg, "--ios-nfc", "--dry-run"},
+		{"build", "--platform", "ios-sim", "--renderer", "native", "--pkg", nativePkg, "--ios-nfc", "--ios-nfc-usage", "   ", "--dry-run"},
+		{"build", "--platform", "ios-sim", "--renderer", "native", "--pkg", nativePkg, "--ios-nfc-usage", "Scan NFC tags.", "--dry-run"},
+		{"build", "--platform", "ios-sim", "--renderer", "native", "--pkg", nativePkg, "--ios-nfc", "--ios-nfc-usage", "Scan\ntags", "--dry-run"},
+		{"build", "--platform", "ios-sim", "--renderer", "native", "--pkg", nativePkg, "--ios-nfc", "--ios-nfc-usage", strings.Repeat("x", 513), "--dry-run"},
+	} {
+		assertCLI(t, 2, "--ios-nfc", args...)
+	}
+
+	stdout, _ := assertCLI(t, 0, "", "build", "--platform", "ios-sim", "--renderer", "native", "--pkg", nativePkg, "--ios-nfc", "--ios-nfc-usage", "Scan NFC badges & passes.", "--out", t.TempDir(), "--dry-run")
+	assertContainsAll(t, "dry-run plan", stdout, "-Xlinker -weak_framework -Xlinker CoreNFC", "SimulatorLinked.entitlements")
+
+	plain := nativeApp(t).forIOS()
+	assertNotContainsAny(t, "plain plist", renderIOSPlist(t, plain), "GofastrNFC", "NFCReaderUsageDescription")
+	plainEnt := mustVal(provision.ParseEntitlements(renderAndroidTemplate(t, "templates/ios/DeviceFeatures.entitlements.tmpl", plain)))(t)
+	if _, ok := plainEnt[provision.EntNFCReaderSessionFormats]; ok {
+		t.Fatal("default entitlements included NFC formats")
+	}
+
+	enabled := plain
+	enabled.IOSNFC, enabled.IOSNFCUsage = true, "Scan <badges> & tags."
+	enabled.Extensions = []compiledExtension{plistExtension(t, "example.nfc/v1", nil, map[string]string{"NFCReaderUsageDescription": "Extension text."})}
+	merged, _ := mergeIOSExtensionPlist(enabled)
+	plist := renderIOSPlist(t, merged)
+	assertContainsAll(t, "nfc plist", plist, "<key>GofastrNFC</key><true/>", "<key>NFCReaderUsageDescription</key><string>Scan &lt;badges&gt; &amp; tags.</string>")
+	if strings.Count(plist, "<key>NFCReaderUsageDescription</key>") != 1 {
+		t.Fatalf("duplicate NFCReaderUsageDescription in plist:\n%s", plist)
+	}
+	ent := mustVal(provision.ParseEntitlements(renderAndroidTemplate(t, "templates/ios/DeviceFeatures.entitlements.tmpl", enabled)))(t)
+	if got, _ := ent[provision.EntNFCReaderSessionFormats].([]string); !slices.Equal(got, []string{"NDEF"}) {
+		t.Fatalf("nfc entitlement = %v, want [NDEF]", got)
+	}
+	if !slices.Contains(newReleaseReport(enabled, "ios-sim").Features, "ios-nfc") {
+		t.Fatal("release report omitted ios-nfc feature")
+	}
+
+	const id = "dev.gofastr.notes.nfc"
+	prof, path := newFakeProfile(id), filepath.Join(t.TempDir(), "nfc.mobileprovision")
+	mustWrite(t, path, "cms")
+	injectProfileDecoder(t, func(_ *runner, _ string) ([]byte, error) { return prof.xml(), nil })
+	deviceArgs := []string{"build", "--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run", "--id", id, "--out", t.TempDir(), "--team-id", testTeam, "--sign-identity", prof.sha1(), "--provisioning-profile", path, "--ios-nfc", "--ios-nfc-usage", "Scan NFC tags."}
+	for _, tc := range []struct {
+		name     string
+		grants   []string
+		wantOK   bool
+		wantText string
+	}{
+		{"missing", nil, false, provision.EntNFCReaderSessionFormats + " NDEF not granted"},
+		{"tag only", []string{"TAG"}, false, provision.EntNFCReaderSessionFormats + " NDEF not granted"},
+		{"ndef", []string{"NDEF"}, true, ""},
+		{"ndef and tag", []string{"NDEF", "TAG"}, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prof.nfcFormats = tc.grants
+			if code, _, stderr := runCLI(t, deviceArgs...); (code == 0) != tc.wantOK || (!tc.wantOK && !strings.Contains(stderr, tc.wantText)) {
+				t.Fatalf("exit %d %s", code, stderr)
+			}
+		})
+	}
+	prof.nfcFormats, prof.appID = []string{"NDEF"}, testTeam+".*"
+	if code, _, stderr := runCLI(t, deviceArgs...); code == 0 || !strings.Contains(stderr, "use an explicit App ID") {
+		t.Fatalf("wildcard profile accepted for ios-nfc: %d %s", code, stderr)
 	}
 }
