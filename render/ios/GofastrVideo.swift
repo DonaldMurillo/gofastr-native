@@ -322,6 +322,11 @@ enum MobileVideoValidation {
 
     private static func isValidHost(_ host: String) -> Bool {
         guard !host.isEmpty else { return false }
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            let inner = String(host.dropFirst().dropLast())
+            var v6 = in6_addr()
+            return !inner.isEmpty && inner.withCString({ inet_pton(AF_INET6, $0, &v6) }) == 1
+        }
         if isValidIPAddress(host) { return true }
         let trimmed = host.hasSuffix(".") ? String(host.dropLast()) : host
         guard !trimmed.isEmpty, trimmed.utf8.count <= 253 else { return false }
@@ -401,11 +406,13 @@ final class MobileVideoPlaybackController {
     private var autoPlayStarted = false
     private var prepared = false
     private var playRequested = false
+    private var pausedExternallyFromPlaying = false
     private var pendingPositionMillis: Int64 = 0
 
     var onStateChange: ((MobileVideoPlaybackEvent, String) -> Void)?
     var onMetadataChange: ((String, String) -> Void)?
     var canPlayInForeground: (() -> Bool)?
+    var shouldBeVisibleOnAttach: (() -> Bool)?
 
     private var isForegroundPlayable: Bool {
         visible && (canPlayInForeground?() ?? true)
@@ -487,6 +494,7 @@ final class MobileVideoPlaybackController {
             state = .loading
             autoPlayStarted = false
             playRequested = false
+            pausedExternallyFromPlaying = false
             let token = generation
             emitState()
             backend.load(url: config.url, isStream: config.isStream, muted: config.muted, token: token)
@@ -502,6 +510,12 @@ final class MobileVideoPlaybackController {
         }
     }
 
+    func restoreVisibilityIfEligible() {
+        guard !disposed, !visible else { return }
+        guard shouldBeVisibleOnAttach?() == true else { return }
+        visible = true
+    }
+
     func suspend() {
         guard !disposed else { return }
         visible = false
@@ -514,6 +528,7 @@ final class MobileVideoPlaybackController {
         visible = false
         playRequested = false
         autoPlayStarted = false
+        pausedExternallyFromPlaying = false
         generation += 1
         prepared = false
         backend.teardown()
@@ -535,6 +550,7 @@ final class MobileVideoPlaybackController {
             return
         }
         playRequested = false
+        pausedExternallyFromPlaying = false
         if state == .ended {
             backend.seek(toMillis: 0)
             positionMillis = 0
@@ -547,6 +563,7 @@ final class MobileVideoPlaybackController {
 
     func pause() {
         playRequested = false
+        pausedExternallyFromPlaying = false
         deactivateAudioSessionIfNeeded()
         guard !disposed else { return }
         if prepared {
@@ -569,6 +586,7 @@ final class MobileVideoPlaybackController {
         guard !disposed, state != .error, state != .idle else {
             return positionMillis
         }
+        pausedExternallyFromPlaying = false
         let clamped = MobileVideoValidation.clampPosition(targetMillis, durationMillis: durationMillis)
         positionMillis = clamped
         guard prepared else {
@@ -615,7 +633,9 @@ final class MobileVideoPlaybackController {
     }
 
     func handlePlaybackEnded(token: Int) {
-        guard !disposed, token == generation, isForegroundPlayable, state == .playing else { return }
+        guard !disposed, token == generation, isForegroundPlayable else { return }
+        guard state == .playing || (state == .paused && pausedExternallyFromPlaying) else { return }
+        pausedExternallyFromPlaying = false
         state = .ended
         if loop {
             play()
@@ -643,6 +663,7 @@ final class MobileVideoPlaybackController {
                 deactivateAudioSessionIfNeeded()
                 return
             }
+            pausedExternallyFromPlaying = false
             if state != .playing {
                 guard activateAudioSessionIfNeeded() else {
                     backend.pause()
@@ -655,6 +676,7 @@ final class MobileVideoPlaybackController {
         } else if state == .playing {
             deactivateAudioSessionIfNeeded()
             state = .paused
+            pausedExternallyFromPlaying = true
             emitState()
         }
     }
@@ -1066,6 +1088,10 @@ final class MobileVideoPlayerView: UIStackView, AVPlayerViewControllerDelegate {
         playbackController.canPlayInForeground = check
     }
 
+    func setVisibilityCheck(_ check: @escaping () -> Bool) {
+        playbackController.shouldBeVisibleOnAttach = check
+    }
+
     func update(_ model: MobileVideoPlayer?) {
         isHidden = model == nil
         playbackController.update(model)
@@ -1094,6 +1120,13 @@ final class MobileVideoPlayerView: UIStackView, AVPlayerViewControllerDelegate {
         super.willMove(toWindow: newWindow)
         if newWindow == nil && !isPresentingFullScreen {
             playbackController.suspend()
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil && !isPresentingFullScreen {
+            playbackController.restoreVisibilityIfEligible()
         }
     }
 

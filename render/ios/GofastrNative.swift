@@ -5378,6 +5378,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             return self.liveVisible && self.viewIfLoaded?.window != nil && self.presentedViewController == nil
         }
+        playerView.setVisibilityCheck { [weak self] in
+            guard let self else { return false }
+            return self.host.active && self.liveVisible && self.viewIfLoaded?.window != nil &&
+                (self.navigationController == nil || self.navigationController?.topViewController === self)
+        }
         playerView.update(screen.video)
         videoPlayerView = playerView
         if host.active, liveVisible, viewIfLoaded?.window != nil,

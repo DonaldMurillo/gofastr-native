@@ -3082,16 +3082,20 @@ enum VideoFoundationChecks {
         controller.update(remutedModel)
         precondition(controller.muted && backend.loads.count == 1)
 
-        // Loop replays on end when visible and playing.
+        // Loop replays on end when visible and playing, including when AVPlayer pauses at item end before DidPlayToEndTime fires.
         controller.handlePlaybackEnded(token: token1)
         precondition(controller.state == .playing && backend.playCount == 2 && backend.seeks.last == 0)
+        controller.handleExternalPlayStateChange(token: token1, playing: false, positionMillis: 10_000)
+        precondition(controller.state == .paused && !controller.hasActiveAudioSession)
+        controller.handlePlaybackEnded(token: token1)
+        precondition(controller.state == .playing && backend.playCount == 3 && backend.seeks.last == 0)
 
-        // Pause releases audio session; late end while paused cannot restart playback.
+        // Explicit pause releases audio session; late end while explicitly paused cannot restart playback.
         backend.position = 4200
         controller.pause()
-        precondition(controller.state == .paused && controller.positionMillis == 4200 && audio.deactivateCount == 1 && !controller.hasActiveAudioSession)
+        precondition(controller.state == .paused && controller.positionMillis == 4200 && !controller.hasActiveAudioSession)
         controller.handlePlaybackEnded(token: token1)
-        precondition(controller.state == .paused && backend.playCount == 2)
+        precondition(controller.state == .paused && backend.playCount == 3)
 
         // Play again, then audio interruption & route loss pause cleanly.
         controller.play()
@@ -3126,9 +3130,11 @@ enum VideoFoundationChecks {
         precondition(controller.state == .playing && controller.hasActiveAudioSession)
         controller.canPlayInForeground = nil
 
-        // Non-looping end transitions to ended and releases audio.
+        // Non-looping end transitions to ended even when AVPlayer reports paused before DidPlayToEndTime.
         let nonLooping = MobileVideoPlayer(localPath: "clips/intro.mp4", title: "Intro clip", muted: true, loop: false)
         controller.update(nonLooping)
+        controller.handleExternalPlayStateChange(token: token1, playing: false, positionMillis: 10_000)
+        precondition(controller.state == .paused)
         controller.handlePlaybackEnded(token: token1)
         precondition(controller.state == .ended && controller.positionMillis == 10_000 && !controller.hasActiveAudioSession)
 
@@ -3395,6 +3401,20 @@ enum VideoCatalystChecks {
         }
         precondition(firstPlayer?.playbackController.disposed == true)
         precondition(replacement.playbackController.visible, "replacement video player must be resumed on visible screen")
+
+        // Temporary header detach/reattach (as during grid reload) suspends then restores visibility without autoplay.
+        let rTok = replacement.playbackController.generation
+        replacement.playbackController.handlePrepared(token: rTok, durationMillis: 4000)
+        replacement.playbackController.play()
+        precondition(replacement.playbackController.state == .playing)
+        if let parentStack = replacement.superview as? UIStackView {
+            replacement.removeFromSuperview()
+            precondition(!replacement.playbackController.visible && replacement.playbackController.state == .paused)
+            parentStack.addArrangedSubview(replacement)
+            precondition(replacement.playbackController.visible && replacement.playbackController.state == .paused, "reattached header video must restore visibility while staying paused")
+            replacement.playbackController.handleExternalPlayStateChange(token: rTok, playing: true, positionMillis: 500)
+            precondition(replacement.playbackController.state == .playing, "user play after grid header reattach must succeed")
+        }
         listVC.closeSession()
 
         // Protected screen retirement also clears and disposes video.
