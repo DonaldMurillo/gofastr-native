@@ -695,7 +695,7 @@ enum MobileNFCCodec {
     }
 
     private static func hasControlChar(_ text: String) -> Bool {
-        text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        text.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
 
     private static func isPrintableASCII(_ s: String) -> Bool {
