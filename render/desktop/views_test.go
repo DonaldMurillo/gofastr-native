@@ -1835,6 +1835,15 @@ func TestRasterViewGradients(t *testing.T) {
 			}
 		}
 	}
+	narrow := nativeui.LinearGradientFill(90,
+		nativeui.ColorStop{ColorHex: "#000000", Location: 0.499},
+		nativeui.ColorStop{ColorHex: "#FFFFFF", Location: 0.500},
+		nativeui.ColorStop{ColorHex: "#000000", Location: 0.501},
+	)
+	img, _ = rasterViewBox(viewBoxSpec{w: 1000, h: 4, fill: viewPaintOfFill(narrow)}, 1)
+	if left, right := rgbaAt(img, 499, 2), rgbaAt(img, 500, 2); left.R < 120 || right.R < 120 {
+		t.Fatalf("narrow gradient lost center peak: left %+v, right %+v", left, right)
+	}
 }
 
 func BenchmarkRasterViewGradients(b *testing.B) {

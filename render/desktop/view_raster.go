@@ -252,8 +252,7 @@ func drawViewPaint(dst *image.RGBA, z *vector.Rasterizer, p viewPaint, w, h, mar
 			if alpha == 0 {
 				continue
 			}
-			idx := grad.lutIndex(x, y)
-			c := grad.lut[idx]
+			c, c64 := grad.sample(x, y)
 			off := x * 4
 			if alpha == 255 && c.A == 255 {
 				dRow[off+0] = c.R
@@ -262,7 +261,6 @@ func drawViewPaint(dst *image.RGBA, z *vector.Rasterizer, p viewPaint, w, h, mar
 				dRow[off+3] = 255
 				continue
 			}
-			c64 := grad.lut64[idx]
 			ma := uint32(alpha) * 0x101
 			a := (m - (uint32(c64.A)*ma)/m) * 0x101
 			dRow[off+0] = uint8((uint32(dRow[off+0])*a + uint32(c64.R)*ma) / m >> 8)
@@ -283,20 +281,38 @@ func viewPaintImage(p viewPaint, w, h, margin, scale float64) image.Image {
 
 type viewGradientImage struct {
 	radial               bool
+	useLUT               bool
 	cx, cy, invR         float64
 	stepX, stepY, offset float64
+	stops                []viewGradientStop
 	lut                  [256]color.NRGBA
 	lut64                [256]color.RGBA64
 }
 
+func gradientUsesLUT(stops []viewGradientStop) bool {
+	const minSpan = 2.0 / 255.0
+	for i := 1; i < len(stops); i++ {
+		if stops[i].location-stops[i-1].location < minSpan {
+			return false
+		}
+	}
+	return true
+}
+
 func newViewGradientImage(g *nativeui.Gradient, w, h, margin, scale float64) *viewGradientImage {
-	img := &viewGradientImage{radial: g.Kind == "radial"}
 	stops := prepareViewStops(g.Stops)
-	for i := range img.lut {
-		c := samplePreparedStops(stops, float64(i)/255).nrgba()
-		img.lut[i] = c
-		r, gr, b, a := c.RGBA()
-		img.lut64[i] = color.RGBA64{R: uint16(r), G: uint16(gr), B: uint16(b), A: uint16(a)}
+	img := &viewGradientImage{
+		radial: g.Kind == "radial",
+		useLUT: gradientUsesLUT(stops),
+		stops:  stops,
+	}
+	if img.useLUT {
+		for i := range img.lut {
+			c := samplePreparedStops(stops, float64(i)/255).nrgba()
+			img.lut[i] = c
+			r, gr, b, a := c.RGBA()
+			img.lut64[i] = color.RGBA64{R: uint16(r), G: uint16(gr), B: uint16(b), A: uint16(a)}
+		}
 	}
 	if scale <= 0 {
 		return img
@@ -321,16 +337,18 @@ func newViewGradientImage(g *nativeui.Gradient, w, h, margin, scale float64) *vi
 	return img
 }
 
-func (g *viewGradientImage) lutIndex(x, y int) int {
-	var t float64
+func (g *viewGradientImage) param(x, y int) float64 {
 	if g.radial {
-		if g.invR > 0 {
-			dx, dy := float64(x)-g.cx, float64(y)-g.cy
-			t = math.Sqrt(dx*dx+dy*dy) * g.invR
+		if g.invR <= 0 {
+			return 0
 		}
-	} else {
-		t = float64(x)*g.stepX + float64(y)*g.stepY + g.offset
+		dx, dy := float64(x)-g.cx, float64(y)-g.cy
+		return math.Sqrt(dx*dx+dy*dy) * g.invR
 	}
+	return float64(x)*g.stepX + float64(y)*g.stepY + g.offset
+}
+
+func (g *viewGradientImage) lutIndex(t float64) int {
 	if t <= 0 {
 		return 0
 	}
@@ -340,15 +358,28 @@ func (g *viewGradientImage) lutIndex(x, y int) int {
 	return int(t*255 + 0.5)
 }
 
+func (g *viewGradientImage) sample(x, y int) (color.NRGBA, color.RGBA64) {
+	t := g.param(x, y)
+	if g.useLUT {
+		idx := g.lutIndex(t)
+		return g.lut[idx], g.lut64[idx]
+	}
+	c := samplePreparedStops(g.stops, t).nrgba()
+	r, gr, b, a := c.RGBA()
+	return c, color.RGBA64{R: uint16(r), G: uint16(gr), B: uint16(b), A: uint16(a)}
+}
+
 func (g *viewGradientImage) ColorModel() color.Model { return color.NRGBAModel }
 func (g *viewGradientImage) Bounds() image.Rectangle {
 	return image.Rect(-1e6, -1e6, 1e6, 1e6)
 }
 func (g *viewGradientImage) At(x, y int) color.Color {
-	return g.lut[g.lutIndex(x, y)]
+	c, _ := g.sample(x, y)
+	return c
 }
 func (g *viewGradientImage) RGBA64At(x, y int) color.RGBA64 {
-	return g.lut64[g.lutIndex(x, y)]
+	_, c64 := g.sample(x, y)
+	return c64
 }
 
 // viewRoundRect is a rounded rectangle as a clockwise polygon.

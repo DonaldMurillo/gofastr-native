@@ -154,6 +154,25 @@ func TestGS1128ChecksumIsNotData(t *testing.T) {
 	}
 }
 
+func TestRotatedOneDDecode(t *testing.T) {
+	src := render(t, oned.NewCode128Writer(), "ROT-90", gozxing.BarcodeFormat_CODE_128, 400, 128, nil)
+	sw, sh := src.Rect.Dx(), src.Rect.Dy()
+	rot := image.NewGray(image.Rect(0, 0, sh, sw))
+	for y := 0; y < sh; y++ {
+		for x := 0; x < sw; x++ {
+			rot.SetGray(sh-1-y, x, src.GrayAt(x, y))
+		}
+	}
+	want := scanner.Result{Value: "ROT-90", Symbology: scanner.Code128}
+	req := scanner.Request{Title: "Scan", Symbologies: []scanner.Symbology{scanner.Code128}}
+	if got, err := Luminance(req, rot.Pix, rot.Rect.Dx(), rot.Rect.Dy()); err != nil || got != want {
+		t.Fatalf("Luminance rotated: got %+v, %v; want %+v", got, err, want)
+	}
+	if got, err := Image(req, rot); err != nil || got != want {
+		t.Fatalf("Image rotated: got %+v, %v; want %+v", got, err, want)
+	}
+}
+
 func BenchmarkLuminanceDecode(b *testing.B) {
 	code, err := qrcode.NewQRCodeWriter().Encode("https://example.org/scan", gozxing.BarcodeFormat_QR_CODE, 400, 400, nil)
 	if err != nil {
