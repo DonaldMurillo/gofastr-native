@@ -51,9 +51,14 @@ vulncheck:
 quality: dupl gocognit scannererr
 
 scannererr:
-	@set -eu; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
-	go build -o "$$dir/vettool" github.com/DonaldMurillo/gofastr/cmd/vettool; \
-	go vet -vettool="$$dir/vettool" -scannererr ./...
+	@set -eu; \
+	if [ -n "$${VETTOOL:-}" ] && [ -x "$${VETTOOL}" ]; then \
+		go vet -vettool="$${VETTOOL}" -scannererr ./...; \
+	else \
+		dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+		go build -o "$$dir/vettool" github.com/DonaldMurillo/gofastr/cmd/vettool; \
+		go vet -vettool="$$dir/vettool" -scannererr ./...; \
+	fi
 
 dupl gocognit:
 	python3 scripts/quality.py $@
