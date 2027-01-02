@@ -1791,6 +1791,71 @@ func TestRasterViewGradients(t *testing.T) {
 	if c := viewStopColor([]nativeui.ColorStop{{ColorHex: "#FFFFFF", Location: 1}, {ColorHex: "#000000"}}, 0.5); !viewNear(c.R, 0.5) {
 		t.Fatalf("unsorted stops: %+v", c)
 	}
+	if c := viewStopColor(nil, 0.5); c != (viewColor{}) {
+		t.Fatalf("empty stops: %+v", c)
+	}
+	if c := viewStopColor([]nativeui.ColorStop{{ColorHex: "#112233", Location: 0.4}}, 0.9); c.nrgba() != (color.NRGBA{0x11, 0x22, 0x33, 0xff}) {
+		t.Fatalf("single stop: %+v", c)
+	}
+	stepStops := []nativeui.ColorStop{
+		{ColorHex: "#FF0000", Location: 0.5},
+		{ColorHex: "#0000FF", Location: 0.5},
+	}
+	if c := viewStopColor(stepStops, 0.2); c.nrgba() != (color.NRGBA{0xff, 0, 0, 0xff}) {
+		t.Fatalf("before duplicate stop: %+v", c)
+	}
+	if c := viewStopColor(stepStops, 0.8); c.nrgba() != (color.NRGBA{0, 0, 0xff, 0xff}) {
+		t.Fatalf("after duplicate stop: %+v", c)
+	}
+	// Verify pre-baked LUT matches direct viewGradientAt within 1 LSB for smooth linear and radial gradients.
+	smooth := []nativeui.ColorStop{
+		{ColorHex: "#102030", Location: 0},
+		{ColorHex: "#4080C0", Location: 0.4},
+		{ColorHex: "#F0E0D080", Location: 1},
+	}
+	for _, fill := range []*nativeui.Fill{
+		nativeui.LinearGradientFill(135, smooth...),
+		nativeui.RadialGradientFill(smooth...),
+	} {
+		gImg := newViewGradientImage(fill.Gradient, 80, 50, 4, 2)
+		for y := 0; y < 116; y += 7 {
+			for x := 0; x < 176; x += 9 {
+				lx, ly := (float64(x)+0.5)/2-4, (float64(y)+0.5)/2-4
+				want := viewGradientAt(fill.Gradient, 80, 50, lx, ly).nrgba()
+				got := gImg.At(x, y).(color.NRGBA)
+				diff := func(a, b uint8) int {
+					if a > b {
+						return int(a - b)
+					}
+					return int(b - a)
+				}
+				if diff(got.R, want.R) > 1 || diff(got.G, want.G) > 1 || diff(got.B, want.B) > 1 || diff(got.A, want.A) > 1 {
+					t.Fatalf("%s at (%d,%d): got %+v, want %+v", fill.Gradient.Kind, x, y, got, want)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkRasterViewGradients(b *testing.B) {
+	stops := []nativeui.ColorStop{
+		{ColorHex: "#0F172A", Location: 0},
+		{ColorHex: "#2563EB", Location: 0.45},
+		{ColorHex: "#38BDF8", Location: 0.8},
+		{ColorHex: "#F8FAFC", Location: 1},
+	}
+	linear := viewBoxSpec{w: 200, h: 120, radius: 12, fill: viewPaintOfFill(nativeui.LinearGradientFill(135, stops...))}
+	radial := viewBoxSpec{w: 200, h: 120, radius: 12, fill: viewPaintOfFill(nativeui.RadialGradientFill(stops...))}
+	b.Run("linear_400x240", func(b *testing.B) {
+		for b.Loop() {
+			rasterViewBox(linear, 2)
+		}
+	})
+	b.Run("radial_400x240", func(b *testing.B) {
+		for b.Loop() {
+			rasterViewBox(radial, 2)
+		}
+	})
 }
 
 func TestRasterViewShadowReachesOutsideTheBox(t *testing.T) {

@@ -64,6 +64,7 @@ public final class OfflineMapsPolicyTest {
         testSafeMessageAndPathSanitization(new File(base, "sanitize"));
         testDependencyExceptionUsesFixedMessage(new File(base, "dependency-failure"));
         testInvalidPackIdTraversalRefused(new File(base, "traversal"));
+        testConcurrentTileDownloadPool(new File(base, "concurrent"));
         System.out.println("OfflineMapsPolicyTest PASS");
     }
 
@@ -127,10 +128,11 @@ public final class OfflineMapsPolicyTest {
     private static void testDownloadRestartStatusListDelete(File root) {
         AtomicInteger counter = new AtomicInteger(0);
         AtomicLong clock = new AtomicLong(1_700_000_000_000L);
-        List<String> requestedUrls = new ArrayList<>();
+        List<String> requestedUrls = java.util.Collections.synchronizedList(new ArrayList<>());
+        AtomicInteger tileSeq = new AtomicInteger(0);
         OfflineMapsPolicy.TileFetcher fetcher = (url, maxBytes, cancelled) -> {
             requestedUrls.add(url);
-            int idx = requestedUrls.size() % 3;
+            int idx = tileSeq.incrementAndGet() % 3;
             return idx == 1 ? PNG_TILE : (idx == 2 ? JPEG_TILE : WEBP_TILE);
         };
         OfflineMapsPolicy.NetworkPolicy unmetered = fixedNetwork(true, false);
@@ -472,14 +474,14 @@ public final class OfflineMapsPolicyTest {
                 "mid-stream cancel throws CancelledException");
         assertTrue(cancelConn.disconnected, "connection disconnected on cancel");
 
-        // 7. Valid 200 response returns exact bytes and disconnects.
+        // 7. Valid 200 response returns exact bytes and keeps connection alive for HTTP/TLS reuse.
         FakeHttpsConnection okConn = new FakeHttpsConnection("https://tiles.example.com/0/0/0.png", 200, PNG_TILE.length,
                 new ByteArrayInputStream(PNG_TILE));
         byte[] fetched = OfflineMapsPolicy.fetchHttpsTile("https://tiles.example.com/0/0/0.png",
                 OfflineMapsPolicy.MAX_TILE_BYTES, () -> false, url -> okConn);
         assertTrue(Arrays.equals(PNG_TILE, fetched), "fetched tile bytes match");
         assertTrue(okConn.followRedirectsExplicitlyDisabled, "redirects disabled on 200");
-        assertTrue(okConn.disconnected, "connection disconnected on 200");
+        assertTrue(!okConn.disconnected, "healthy drained 200 keeps connection alive for reuse");
     }
 
     private static void testBusyGuard(File root) throws Exception {
@@ -717,6 +719,37 @@ public final class OfflineMapsPolicyTest {
         assertEq("failed", del.status, "traversal delete refused");
         assertEq("Invalid packId.", del.message, "traversal delete message");
         assertTrue(sibling.isDirectory(), "traversal delete must not remove sibling directory");
+    }
+
+    private static void testConcurrentTileDownloadPool(File root) {
+        AtomicInteger inFlight = new AtomicInteger(0);
+        AtomicInteger peak = new AtomicInteger(0);
+        CountDownLatch parallelReached = new CountDownLatch(2);
+        OfflineMapsPolicy.TileFetcher fetcher = (url, max, cancelled) -> {
+            int cur = inFlight.incrementAndGet();
+            peak.accumulateAndGet(cur, Math::max);
+            parallelReached.countDown();
+            try {
+                parallelReached.await(500, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            } finally {
+                inFlight.decrementAndGet();
+            }
+            return PNG_TILE;
+        };
+        OfflineMapsPolicy policy = newPolicy(
+                root, fetcher, fixedNetwork(true, false), () -> 1_700_000_000_000L, () -> sequentialId(77));
+        OfflineMapsPolicy.Bounds world = new OfflineMapsPolicy.Bounds(-85.0511, -180.0, 85.0511, 180.0);
+        OfflineMapsPolicy.DownloadRequest req = new OfflineMapsPolicy.DownloadRequest(
+                "Concurrent Pack", VALID_URL, "© Example", world, 0, 2, 1 << 20, false);
+
+        OfflineMapsPolicy.Outcome out = runSingle(sink -> policy.performDownload(req, "o", DIRECT, sink));
+        assertEq("completed", out.status, "concurrent download completed");
+        assertEq(21, out.pack.tileCount, "21 tiles downloaded");
+        assertEq(21L * PNG_TILE.length, out.pack.bytesStored, "exact byte total under concurrency");
+        assertTrue(peak.get() >= 2 && peak.get() <= OfflineMapsPolicy.DOWNLOAD_CONCURRENCY,
+                "expected bounded concurrency in [2.." + OfflineMapsPolicy.DOWNLOAD_CONCURRENCY + "], got " + peak.get());
     }
 
     private static void writeSyntheticPack(File root, String id, String name, String attribution,

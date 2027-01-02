@@ -153,3 +153,30 @@ func TestGS1128ChecksumIsNotData(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkLuminanceDecode(b *testing.B) {
+	code, err := qrcode.NewQRCodeWriter().Encode("https://example.org/scan", gozxing.BarcodeFormat_QR_CODE, 400, 400, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	const w, h = 1280, 720
+	pixels := make([]byte, w*h)
+	for i := range pixels {
+		pixels[i] = 255
+	}
+	ox, oy := (w-code.GetWidth())/2, (h-code.GetHeight())/2
+	for y := 0; y < code.GetHeight(); y++ {
+		for x := 0; x < code.GetWidth(); x++ {
+			if code.Get(x, y) {
+				pixels[(oy+y)*w+(ox+x)] = 0
+			}
+		}
+	}
+	qrOnly := scanner.Request{Title: "Scan", Symbologies: []scanner.Symbology{scanner.QR}}
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := Luminance(qrOnly, pixels, w, h); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

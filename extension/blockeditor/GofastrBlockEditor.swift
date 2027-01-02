@@ -4859,8 +4859,13 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private var emit: (String) -> Void
     private var disposed = false
 
-    private var blocks: [GofastrEditorBlock] = []
+    private var blocks: [GofastrEditorBlock] = [] {
+        didSet { cachedMarkdown = nil }
+    }
+    private var cachedMarkdown: String?
     private var rowViews: [UUID: GofastrBlockRowView] = [:]
+    private var textViewBlockIDs: [ObjectIdentifier: UUID] = [:]
+    private var blockIndexByID: [UUID: Int] = [:]
     private var activeBlockID: UUID?
     private var currentTitle: String
     private var base: GofastrBlockEditorTextBase
@@ -4914,8 +4919,10 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         self.emit = emit
         self.currentTitle = document.title ?? ""
         let blocks = GofastrBlockMarkdown.parse(document.markdown ?? "", ensureNonEmpty: !document.isReadOnly)
+        let initialMarkdown = GofastrBlockMarkdown.render(blocks)
         self.blocks = blocks
-        self.base = GofastrBlockEditorTextBase(title: document.title ?? "", markdown: GofastrBlockMarkdown.render(blocks), revision: document.revision ?? "")
+        self.cachedMarkdown = initialMarkdown
+        self.base = GofastrBlockEditorTextBase(title: document.title ?? "", markdown: initialMarkdown, revision: document.revision ?? "")
         super.init()
         saveCoordinator.memory = memory
         showDraft()
@@ -5021,20 +5028,22 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         owesSave = false
         saveCoordinator.leave(
             session: session, revision: base.revision, title: currentTitle,
-            markdown: GofastrBlockMarkdown.render(blocks), bridge: GofastrBlockEditorComponent.bridge)
+            markdown: currentMarkdown(), bridge: GofastrBlockEditorComponent.bridge)
         base.stopSaving()
     }
 
     private func scheduleAutoSave() {
         guard !disposed, !saveCoordinator.isSaving else { return }
-        if !isDirty() { owesSave = false }
-        guard savesItself, isDirty() else {
+        let markdown = currentMarkdown()
+        let dirty = base.isDirty(title: currentTitle, markdown: markdown)
+        if !dirty { owesSave = false }
+        guard savesItself, dirty else {
             autoSaveTimer?.cancel()
             autoSaveTimer = nil
             autoSave.reset()
             return
         }
-        if autoSave.changed(title: currentTitle, markdown: GofastrBlockMarkdown.render(blocks), newerWaiting: base.waiting) {
+        if autoSave.changed(title: currentTitle, markdown: markdown, newerWaiting: base.waiting) {
             startAutoSaveTimer()
         }
     }
@@ -5175,7 +5184,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             base = GofastrBlockEditorTextBase(title: nextTitle, markdown: nextMarkdown, revision: next.revision ?? "")
         } else if !base.offer(
             title: nextTitle, markdown: nextMarkdown, revision: next.revision ?? "",
-            currentTitle: currentTitle, currentMarkdown: GofastrBlockMarkdown.render(blocks), held: keepsText()) {
+            currentTitle: currentTitle, currentMarkdown: currentMarkdown(), held: keepsText()) {
             refreshOpenTriggerPresentation()
             updateDirtyStatus()
             return
@@ -5243,14 +5252,17 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         // Stale rows leave the window last, so the keyboard stays up while the
         // focus moves.
         let stale = old.filter { !kept.contains($0.id) }.compactMap { rowViews.removeValue(forKey: $0.id) }
-        stale.forEach { blocksStack.removeArrangedSubview($0) }
+        stale.forEach {
+            unregisterRowView($0)
+            blocksStack.removeArrangedSubview($0)
+        }
         for (idx, block) in next.enumerated() where rowViews[block.id] == nil {
             let row = makeRowView(
                 for: block,
                 numberIndex: numberIndex(for: idx),
                 showPlaceholder: next.count == 1 || block.id == focus?.id || block.kind != .paragraph
             )
-            rowViews[block.id] = row
+            registerRowView(row, for: block.id)
             blocksStack.insertArrangedSubview(row, at: idx)
         }
         refreshNumbers()
@@ -5379,8 +5391,15 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             || tableViews.values.contains { $0.isEditingCell }
     }
 
+    private func currentMarkdown() -> String {
+        if let cached = cachedMarkdown { return cached }
+        let rendered = GofastrBlockMarkdown.render(blocks)
+        cachedMarkdown = rendered
+        return rendered
+    }
+
     private func isDirty() -> Bool {
-        base.isDirty(title: currentTitle, markdown: GofastrBlockMarkdown.render(blocks))
+        base.isDirty(title: currentTitle, markdown: currentMarkdown())
     }
 
     // MARK: - Layout & Chrome
@@ -5663,7 +5682,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private func triggerSave(announced: Bool = true) {
         guard !disposed, canSaveNow(), !saveCoordinator.isSaving else { return }
         if announced { autoSave.pressed() }
-        let rendered = GofastrBlockMarkdown.render(blocks)
+        let rendered = currentMarkdown()
         let titleSnapshot = currentTitle
         let started = saveCoordinator.startSave(
             readOnly: document.isReadOnly,
@@ -6333,6 +6352,19 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         if scroll { scrollCaretIntoView(tv) }
     }
 
+    private func registerRowView(_ row: GofastrBlockRowView, for id: UUID) {
+        rowViews[id] = row
+        if let tv = row.textView {
+            textViewBlockIDs[ObjectIdentifier(tv)] = id
+        }
+    }
+
+    private func unregisterRowView(_ row: GofastrBlockRowView) {
+        if let tv = row.textView {
+            textViewBlockIDs.removeValue(forKey: ObjectIdentifier(tv))
+        }
+    }
+
     private func insertRowInPlace(block: GofastrEditorBlock, at idx: Int, focus: Bool, cursorLocation: Int = 0) {
         let clampedIndex = min(max(0, idx), blocks.count)
         triggerTray.hide()
@@ -6342,7 +6374,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             numberIndex: numberIndex(for: clampedIndex),
             showPlaceholder: focus || block.kind != .paragraph || blocks.count == 1
         )
-        rowViews[block.id] = row
+        registerRowView(row, for: block.id)
         blocksStack.insertArrangedSubview(row, at: clampedIndex)
         refreshNumbers()
         if focus {
@@ -6357,6 +6389,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             rebuildBlockViews(focusID: focus ? block.id : nil, cursorLocation: cursorLocation)
             return
         }
+        unregisterRowView(row)
         let showPlaceholder = (idx == 0 && blocks.count == 1) || focus || (block.id == activeBlockID) || block.kind != .paragraph
         row.reconfigure(
             block: block,
@@ -6368,6 +6401,9 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             delegate: self,
             preserveSelection: cursorLocation == nil
         )
+        if let tv = row.textView {
+            textViewBlockIDs[ObjectIdentifier(tv)] = block.id
+        }
         refreshNumbers()
         if focus, let tv = row.textView {
             activeBlockID = block.id
@@ -6389,6 +6425,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         guard blocks.indices.contains(idx) else { return }
         let removed = blocks.remove(at: idx)
         if let row = rowViews.removeValue(forKey: removed.id) {
+            unregisterRowView(row)
             blocksStack.removeArrangedSubview(row)
             row.removeFromSuperview()
         }
@@ -6401,13 +6438,14 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             v.removeFromSuperview()
         }
         rowViews.removeAll()
+        textViewBlockIDs.removeAll()
 
         var numCounter = 0
         for (idx, block) in blocks.enumerated() {
             if block.kind == .numbered { numCounter += 1 } else { numCounter = 0 }
             let showPlaceholder = (idx == 0 && blocks.count == 1) || (block.id == focusID) || block.kind != .paragraph
             let row = makeRowView(for: block, numberIndex: numCounter, showPlaceholder: showPlaceholder)
-            rowViews[block.id] = row
+            registerRowView(row, for: block.id)
             blocksStack.addArrangedSubview(row)
         }
 
@@ -6430,18 +6468,25 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         }
     }
 
-    private func index(for textView: UITextView) -> Int? {
-        for (idx, block) in blocks.enumerated() {
-            if rowViews[block.id]?.textView === textView {
-                return idx
-            }
+    private func index(for blockID: UUID) -> Int? {
+        if let idx = blockIndexByID[blockID], idx < blocks.count, blocks[idx].id == blockID {
+            return idx
         }
-        return nil
+        blockIndexByID.removeAll(keepingCapacity: true)
+        for (idx, block) in blocks.enumerated() {
+            blockIndexByID[block.id] = idx
+        }
+        return blockIndexByID[blockID]
+    }
+
+    private func index(for textView: UITextView) -> Int? {
+        guard let id = textViewBlockIDs[ObjectIdentifier(textView)] else { return nil }
+        return index(for: id)
     }
 
     private func activeBlockIndex() -> Int? {
         guard let activeBlockID else { return nil }
-        return blocks.firstIndex(where: { $0.id == activeBlockID })
+        return index(for: activeBlockID)
     }
 
     // MARK: - UITextViewDelegate

@@ -72,10 +72,17 @@ func Supported(request scanner.Request) []scanner.Symbology {
 
 // Luminance decodes one row-major luminance byte per pixel.
 func Luminance(request scanner.Request, pixels []byte, width, height int) (scanner.Result, error) {
+	if err := request.Validate(); err != nil {
+		return scanner.Result{}, err
+	}
 	if !validDimensions(width, height) || len(pixels) != width*height {
 		return scanner.Result{}, errors.New("barcode: invalid luminance dimensions")
 	}
-	return Image(request, &image.Gray{Pix: pixels, Stride: width, Rect: image.Rect(0, 0, width, height)})
+	source, err := gozxing.NewPlanarYUVLuminanceSource(pixels, width, height, 0, 0, width, height, false)
+	if err != nil {
+		return scanner.Result{}, err
+	}
+	return decodeSource(request, source)
 }
 
 // Image searches a bounded image for one code the request accepts. It does
@@ -87,11 +94,24 @@ func Image(request scanner.Request, img image.Image) (scanner.Result, error) {
 	if img == nil || !validDimensions(img.Bounds().Dx(), img.Bounds().Dy()) {
 		return scanner.Result{}, errors.New("barcode: invalid image dimensions")
 	}
+	var source gozxing.LuminanceSource
+	if gray, ok := img.(*image.Gray); ok && gray.Stride == gray.Rect.Dx() && len(gray.Pix) == gray.Rect.Dx()*gray.Rect.Dy() {
+		var err error
+		source, err = gozxing.NewPlanarYUVLuminanceSource(gray.Pix, gray.Rect.Dx(), gray.Rect.Dy(), 0, 0, gray.Rect.Dx(), gray.Rect.Dy(), false)
+		if err != nil {
+			return scanner.Result{}, err
+		}
+	} else {
+		source = gozxing.NewLuminanceSourceFromImage(img)
+	}
+	return decodeSource(request, source)
+}
+
+func decodeSource(request scanner.Request, source gozxing.LuminanceSource) (scanner.Result, error) {
 	wanted := Supported(request)
 	if len(wanted) == 0 {
 		return scanner.Result{}, ErrNotFound
 	}
-	source := gozxing.NewLuminanceSourceFromImage(img)
 	bitmap, err := gozxing.NewBinaryBitmap(gozxing.NewHybridBinarizer(source))
 	if err != nil {
 		return scanner.Result{}, err

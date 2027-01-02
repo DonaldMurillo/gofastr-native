@@ -16,7 +16,6 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import barcodebind.Barcodebind;
 import java.io.IOException;
-import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
 import org.json.JSONObject;
@@ -40,6 +39,7 @@ final class GofastrLiveBarcode implements Application.ActivityLifecycleCallbacks
     private Camera camera;
     private Camera.CameraInfo cameraInfo;
     private int width, height, orientation = -1;
+    private byte[] lumaScratch;
 
     GofastrLiveBarcode(ExtensionHost host, String title, String scan, Consumer<JSONObject> result) {
         this.host = host;
@@ -233,11 +233,17 @@ final class GofastrLiveBarcode implements Application.ActivityLifecycleCallbacks
             failCamera();
             return;
         }
-        // NV21 starts with a full-resolution luma plane. Rearm only after decoding returns.
+        // NV21 starts with a full-resolution luma plane. Rearm only after decoding returns,
+        // so at most one worker uses lumaScratch at a time.
+        if (lumaScratch == null || lumaScratch.length != pixels) {
+            lumaScratch = new byte[pixels];
+        }
+        final byte[] luma = lumaScratch;
         host.execute(() -> {
             JSONObject outcome = null;
             try {
-                String decoded = Barcodebind.decode(scan, Arrays.copyOf(frame, pixels), frameWidth, frameHeight);
+                System.arraycopy(frame, 0, luma, 0, pixels);
+                String decoded = Barcodebind.decode(scan, luma, frameWidth, frameHeight);
                 if (!decoded.isEmpty()) outcome = JSON.object("status", "completed", "scan", new JSONObject(decoded));
             } catch (Exception e) {
                 outcome = Services.outcome("failed", "The camera frame could not be scanned.");

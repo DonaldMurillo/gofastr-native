@@ -80,9 +80,14 @@ func viewGradientAt(g *nativeui.Gradient, w, h, x, y float64) viewColor {
 	return viewStopColor(g.Stops, t)
 }
 
-func viewStopColor(stops []nativeui.ColorStop, t float64) viewColor {
+type viewGradientStop struct {
+	location float64
+	color    viewColor
+}
+
+func prepareViewStops(stops []nativeui.ColorStop) []viewGradientStop {
 	if len(stops) == 0 {
-		return viewColor{}
+		return nil
 	}
 	sorted := slices.Clone(stops)
 	slices.SortStableFunc(sorted, func(a, b nativeui.ColorStop) int {
@@ -94,21 +99,36 @@ func viewStopColor(stops []nativeui.ColorStop, t float64) viewColor {
 		}
 		return 0
 	})
-	colorAt := func(i int) viewColor { c, _ := parseViewColor(sorted[i].ColorHex); return c }
-	t = max(0, min(1, t))
-	if t <= sorted[0].Location {
-		return colorAt(0)
+	out := make([]viewGradientStop, len(sorted))
+	for i, s := range sorted {
+		c, _ := parseViewColor(s.ColorHex)
+		out[i] = viewGradientStop{location: s.Location, color: c}
 	}
-	for i := 1; i < len(sorted); i++ {
-		if t <= sorted[i].Location {
-			span := sorted[i].Location - sorted[i-1].Location
+	return out
+}
+
+func samplePreparedStops(stops []viewGradientStop, t float64) viewColor {
+	if len(stops) == 0 {
+		return viewColor{}
+	}
+	t = max(0, min(1, t))
+	if t <= stops[0].location {
+		return stops[0].color
+	}
+	for i := 1; i < len(stops); i++ {
+		if t <= stops[i].location {
+			span := stops[i].location - stops[i-1].location
 			if span <= 0 {
-				return colorAt(i)
+				return stops[i].color
 			}
-			return lerpViewColor(colorAt(i-1), colorAt(i), (t-sorted[i-1].Location)/span)
+			return lerpViewColor(stops[i-1].color, stops[i].color, (t-stops[i-1].location)/span)
 		}
 	}
-	return colorAt(len(sorted) - 1)
+	return stops[len(stops)-1].color
+}
+
+func viewStopColor(stops []nativeui.ColorStop, t float64) viewColor {
+	return samplePreparedStops(prepareViewStops(stops), t)
 }
 
 // viewPaint is how a shape is colored: a solid color or a gradient over
@@ -204,15 +224,53 @@ func rasterViewBox(spec viewBoxSpec, scale float64) (*image.RGBA, float64) {
 	if spec.fill.visible() {
 		z := vector.NewRasterizer(pw, ph)
 		viewPolygon(z, viewRoundRect(margin, margin, spec.w, spec.h, radius), scale, false)
-		z.Draw(dst, dst.Bounds(), viewPaintImage(spec.fill, spec.w, spec.h, margin, scale), image.Point{})
+		drawViewPaint(dst, z, spec.fill, spec.w, spec.h, margin, scale)
 	}
 	if bw := min(spec.borderWidth, spec.w/2, spec.h/2); bw > 0 && spec.border.visible() {
 		z := vector.NewRasterizer(pw, ph)
 		viewPolygon(z, viewRoundRect(margin, margin, spec.w, spec.h, radius), scale, false)
 		viewPolygon(z, viewRoundRect(margin+bw, margin+bw, spec.w-2*bw, spec.h-2*bw, max(0, radius-bw)), scale, true)
-		z.Draw(dst, dst.Bounds(), viewPaintImage(spec.border, spec.w, spec.h, margin, scale), image.Point{})
+		drawViewPaint(dst, z, spec.border, spec.w, spec.h, margin, scale)
 	}
 	return dst, margin
+}
+
+func drawViewPaint(dst *image.RGBA, z *vector.Rasterizer, p viewPaint, w, h, margin, scale float64) {
+	if p.gradient == nil {
+		z.Draw(dst, dst.Bounds(), image.NewUniform(p.solid.nrgba()), image.Point{})
+		return
+	}
+	grad := newViewGradientImage(p.gradient, w, h, margin, scale)
+	mask := image.NewAlpha(dst.Bounds())
+	z.Draw(mask, mask.Bounds(), image.Opaque, image.Point{})
+	const m = 0xffff
+	pw, ph := dst.Rect.Dx(), dst.Rect.Dy()
+	for y := 0; y < ph; y++ {
+		mRow := mask.Pix[y*mask.Stride : y*mask.Stride+pw]
+		dRow := dst.Pix[y*dst.Stride : y*dst.Stride+pw*4]
+		for x, alpha := range mRow {
+			if alpha == 0 {
+				continue
+			}
+			idx := grad.lutIndex(x, y)
+			c := grad.lut[idx]
+			off := x * 4
+			if alpha == 255 && c.A == 255 {
+				dRow[off+0] = c.R
+				dRow[off+1] = c.G
+				dRow[off+2] = c.B
+				dRow[off+3] = 255
+				continue
+			}
+			c64 := grad.lut64[idx]
+			ma := uint32(alpha) * 0x101
+			a := (m - (uint32(c64.A)*ma)/m) * 0x101
+			dRow[off+0] = uint8((uint32(dRow[off+0])*a + uint32(c64.R)*ma) / m >> 8)
+			dRow[off+1] = uint8((uint32(dRow[off+1])*a + uint32(c64.G)*ma) / m >> 8)
+			dRow[off+2] = uint8((uint32(dRow[off+2])*a + uint32(c64.B)*ma) / m >> 8)
+			dRow[off+3] = uint8((uint32(dRow[off+3])*a + uint32(c64.A)*ma) / m >> 8)
+		}
+	}
 }
 
 // viewPaintImage is p as an image over the bitmap of a w by h box.
@@ -220,21 +278,77 @@ func viewPaintImage(p viewPaint, w, h, margin, scale float64) image.Image {
 	if p.gradient == nil {
 		return image.NewUniform(p.solid.nrgba())
 	}
-	return viewGradientImage{gradient: p.gradient, w: w, h: h, margin: margin, scale: scale}
+	return newViewGradientImage(p.gradient, w, h, margin, scale)
 }
 
 type viewGradientImage struct {
-	gradient            *nativeui.Gradient
-	w, h, margin, scale float64
+	radial               bool
+	cx, cy, invR         float64
+	stepX, stepY, offset float64
+	lut                  [256]color.NRGBA
+	lut64                [256]color.RGBA64
 }
 
-func (g viewGradientImage) ColorModel() color.Model { return color.NRGBAModel }
-func (g viewGradientImage) Bounds() image.Rectangle {
+func newViewGradientImage(g *nativeui.Gradient, w, h, margin, scale float64) *viewGradientImage {
+	img := &viewGradientImage{radial: g.Kind == "radial"}
+	stops := prepareViewStops(g.Stops)
+	for i := range img.lut {
+		c := samplePreparedStops(stops, float64(i)/255).nrgba()
+		img.lut[i] = c
+		r, gr, b, a := c.RGBA()
+		img.lut64[i] = color.RGBA64{R: uint16(r), G: uint16(gr), B: uint16(b), A: uint16(a)}
+	}
+	if scale <= 0 {
+		return img
+	}
+	if img.radial {
+		cx, cy := w/2, h/2
+		if r := math.Hypot(cx, cy); r > 0 {
+			img.cx = (margin+cx)*scale - 0.5
+			img.cy = (margin+cy)*scale - 0.5
+			img.invR = 1 / (r * scale)
+		}
+		return img
+	}
+	s, c := math.Sincos(g.AngleDeg * math.Pi / 180)
+	dx, dy := s, -c
+	if length := math.Abs(w*dx) + math.Abs(h*dy); length > 0 {
+		inv := 1 / (scale * length)
+		img.stepX = dx * inv
+		img.stepY = dy * inv
+		img.offset = ((0.5/scale-margin-w/2)*dx+(0.5/scale-margin-h/2)*dy)/length + 0.5
+	}
+	return img
+}
+
+func (g *viewGradientImage) lutIndex(x, y int) int {
+	var t float64
+	if g.radial {
+		if g.invR > 0 {
+			dx, dy := float64(x)-g.cx, float64(y)-g.cy
+			t = math.Sqrt(dx*dx+dy*dy) * g.invR
+		}
+	} else {
+		t = float64(x)*g.stepX + float64(y)*g.stepY + g.offset
+	}
+	if t <= 0 {
+		return 0
+	}
+	if t >= 1 {
+		return 255
+	}
+	return int(t*255 + 0.5)
+}
+
+func (g *viewGradientImage) ColorModel() color.Model { return color.NRGBAModel }
+func (g *viewGradientImage) Bounds() image.Rectangle {
 	return image.Rect(-1e6, -1e6, 1e6, 1e6)
 }
-func (g viewGradientImage) At(x, y int) color.Color {
-	lx, ly := (float64(x)+0.5)/g.scale-g.margin, (float64(y)+0.5)/g.scale-g.margin
-	return viewGradientAt(g.gradient, g.w, g.h, lx, ly).nrgba()
+func (g *viewGradientImage) At(x, y int) color.Color {
+	return g.lut[g.lutIndex(x, y)]
+}
+func (g *viewGradientImage) RGBA64At(x, y int) color.RGBA64 {
+	return g.lut64[g.lutIndex(x, y)]
 }
 
 // viewRoundRect is a rounded rectangle as a clockwise polygon.
