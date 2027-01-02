@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,7 +26,7 @@ const (
 	xdgOpenTimeout       = 10 * time.Second
 	shareLaunchTimeout   = 30 * time.Second
 	shareRetentionWindow = 15 * time.Minute
-	shareTempDirName     = "gofastr-native-gtk-share"
+	shareSubdirName      = "share"
 )
 
 var (
@@ -238,8 +239,13 @@ func validShareLeafName(name string) bool {
 	return true
 }
 
-func pruneExpiredShareDirs(root string, now time.Time) {
-	entries, err := os.ReadDir(root)
+func pruneExpiredShareDirs(root *os.Root, now time.Time) {
+	dir, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	entries, err := dir.ReadDir(-1)
+	_ = dir.Close()
 	if err != nil {
 		return
 	}
@@ -248,60 +254,107 @@ func pruneExpiredShareDirs(root string, now time.Time) {
 		if !strings.HasPrefix(name, "share-") {
 			continue
 		}
-		full := filepath.Join(root, name)
-		info, err := os.Lstat(full)
+		info, err := root.Lstat(name)
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
 		if now.Sub(info.ModTime()) >= shareRetentionWindow {
-			_ = os.RemoveAll(full)
+			_ = root.RemoveAll(name)
 		}
 	}
 }
 
-// stageShareFile validates doc and writes it into an operation-private 0700
-// directory with 0600 permissions so GtkFileLauncher can hand it to the desktop
-// app chooser without exposing other app data.
-func stageShareFile(tempRoot string, doc files.Document, now time.Time) (dir, filePath string, err error) {
+func openShareRoot(baseDir string) (*os.Root, string, error) {
+	if baseDir == "" {
+		return nil, "", errors.New("linux: missing private share staging directory")
+	}
+	baseInfo, err := os.Lstat(baseDir)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := verifyPrivateShareDir(baseInfo); err != nil {
+		return nil, "", err
+	}
+	baseRoot, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return nil, "", err
+	}
+	defer baseRoot.Close()
+	if err := baseRoot.Mkdir(shareSubdirName, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, "", err
+	}
+	subInfo, err := baseRoot.Lstat(shareSubdirName)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := verifyPrivateShareDir(subInfo); err != nil {
+		return nil, "", err
+	}
+	shareRoot, err := baseRoot.OpenRoot(shareSubdirName)
+	if err != nil {
+		return nil, "", err
+	}
+	pinnedInfo, err := shareRoot.Stat(".")
+	if err != nil || !os.SameFile(subInfo, pinnedInfo) || verifyPrivateShareDir(pinnedInfo) != nil {
+		_ = shareRoot.Close()
+		return nil, "", errors.New("linux: share staging directory changed during open")
+	}
+	return shareRoot, filepath.Join(baseDir, shareSubdirName), nil
+}
+
+// stageShareFile validates doc and writes it inside a UID/mode-verified,
+// os.OpenRoot-pinned subdirectory of the app's private data directory so
+// GtkFileLauncher can hand it to the desktop app chooser without touching
+// world-writable /tmp.
+func stageShareFile(baseDir string, doc files.Document, now time.Time) (filePath string, cleanup, release func(), err error) {
 	if err := doc.Validate(); err != nil || !validShareLeafName(doc.Name) {
-		return "", "", errors.New("linux: invalid share document")
+		return "", nil, nil, errors.New("linux: invalid share document")
 	}
-	if tempRoot == "" {
-		tempRoot = os.TempDir()
+	shareRoot, rootPath, err := openShareRoot(baseDir)
+	if err != nil {
+		return "", nil, nil, err
 	}
-	root := filepath.Join(tempRoot, shareTempDirName)
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return "", "", err
-	}
-	rootInfo, err := os.Lstat(root)
-	if err != nil || !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
-		return "", "", errors.New("linux: invalid share staging root")
-	}
-	pruneExpiredShareDirs(root, now)
+	pruneExpiredShareDirs(shareRoot, now)
 	var token [16]byte
 	if _, err := rand.Read(token[:]); err != nil {
-		return "", "", err
+		_ = shareRoot.Close()
+		return "", nil, nil, err
 	}
-	dir = filepath.Join(root, "share-"+hex.EncodeToString(token[:]))
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		return "", "", err
+	sub := "share-" + hex.EncodeToString(token[:])
+	if err := shareRoot.Mkdir(sub, 0o700); err != nil {
+		_ = shareRoot.Close()
+		return "", nil, nil, err
 	}
-	filePath = filepath.Join(dir, doc.Name)
-	f, err := os.OpenFile(filePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := shareRoot.OpenFile(path.Join(sub, doc.Name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		_ = os.RemoveAll(dir)
-		return "", "", err
+		_ = shareRoot.RemoveAll(sub)
+		_ = shareRoot.Close()
+		return "", nil, nil, err
 	}
 	if _, err := f.Write(doc.Data); err != nil {
 		_ = f.Close()
-		_ = os.RemoveAll(dir)
-		return "", "", err
+		_ = shareRoot.RemoveAll(sub)
+		_ = shareRoot.Close()
+		return "", nil, nil, err
 	}
 	if err := f.Close(); err != nil {
-		_ = os.RemoveAll(dir)
-		return "", "", err
+		_ = shareRoot.RemoveAll(sub)
+		_ = shareRoot.Close()
+		return "", nil, nil, err
 	}
-	return dir, filePath, nil
+	var once sync.Once
+	cleanup = func() {
+		once.Do(func() {
+			_ = shareRoot.RemoveAll(sub)
+			_ = shareRoot.Close()
+		})
+	}
+	release = func() {
+		once.Do(func() {
+			_ = shareRoot.Close()
+		})
+	}
+	return filepath.Join(rootPath, sub, doc.Name), cleanup, release, nil
 }
 
 type pendingServiceOp struct {
@@ -317,7 +370,7 @@ type pendingServiceOp struct {
 // cancellation on close.
 type serviceManager struct {
 	backend      linuxServiceBackend
-	shareTempDir string
+	shareBaseDir string
 	now          func() time.Time
 
 	mu      sync.Mutex
@@ -506,8 +559,9 @@ func (m *serviceManager) shareFiles(request sharing.Request, answer func(nativeu
 		return
 	}
 	// GtkFileLauncher and XDG Desktop Portal OpenURI.OpenFile hand off one file
-	// at a time; refuse multi-file batches honestly rather than dropping files.
-	if len(request.Files) > 1 {
+	// without an accompanying text payload; refuse multi-file or text-bearing
+	// batches honestly rather than silently dropping content.
+	if len(request.Files) > 1 || request.Text != "" {
 		answer(nativeui.EffectUnsupported)
 		return
 	}
@@ -524,7 +578,7 @@ func (m *serviceManager) shareFiles(request sharing.Request, answer func(nativeu
 	if now == nil {
 		now = time.Now
 	}
-	stagedDir, stagedPath, err := stageShareFile(m.shareTempDir, request.Files[0], now())
+	stagedPath, cleanup, release, err := stageShareFile(m.shareBaseDir, request.Files[0], now())
 	if err != nil {
 		answer(nativeui.EffectFailed)
 		return
@@ -534,7 +588,7 @@ func (m *serviceManager) shareFiles(request sharing.Request, answer func(nativeu
 		answer(res.Status)
 	}, cancelOutcome)
 	if !ok {
-		_ = os.RemoveAll(stagedDir)
+		cleanup()
 		answer(nativeui.EffectUnsupported)
 		return
 	}
@@ -554,21 +608,22 @@ func (m *serviceManager) shareFiles(request sharing.Request, answer func(nativeu
 		}
 		switch {
 		case input.ok:
+			release()
 			m.finish(op.id, nativeui.ServiceResult{Status: nativeui.EffectCompleted})
 		case input.cancelled:
-			_ = os.RemoveAll(stagedDir)
+			cleanup()
 			m.finish(op.id, nativeui.ServiceResult{Status: nativeui.EffectCancelled})
 		case input.unsupported:
-			_ = os.RemoveAll(stagedDir)
+			cleanup()
 			m.finish(op.id, nativeui.ServiceResult{Status: nativeui.EffectUnsupported})
 		default:
-			_ = os.RemoveAll(stagedDir)
+			cleanup()
 			m.finish(op.id, nativeui.ServiceResult{Status: nativeui.EffectFailed})
 		}
 	})
 	if err != nil {
 		if claim() {
-			_ = os.RemoveAll(stagedDir)
+			cleanup()
 		}
 		m.finish(op.id, nativeui.ServiceResult{Status: nativeui.EffectFailed})
 		return
@@ -580,7 +635,7 @@ func (m *serviceManager) shareFiles(request sharing.Request, answer func(nativeu
 		if cancel != nil {
 			cancel()
 		}
-		_ = os.RemoveAll(stagedDir)
+		cleanup()
 	})
 }
 

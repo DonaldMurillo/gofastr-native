@@ -605,16 +605,18 @@ asynchronously up to 1 MiB + 1 byte under a 5-second timeout and `GCancellable`,
 settling `G_IO_ERROR_NOT_SUPPORTED` as `EffectUnsupported` and oversized or
 corrupt PNGs as `EffectFailed`.
 
-For `sharing/v1` (`files`), GTK stages one validated document in an
-operation-private `0700`/`0600` directory under `os.TempDir()/gofastr-native-gtk-share/`,
-prunes staged directories older than 15 minutes, and launches `GtkFileLauncher`
-with `always-ask = true` (routing through XDG Desktop Portal
-`OpenURI.OpenFile` where available) under a 30-second deadline. Multi-file
-requests (`len(Files) > 1`) settle cleanly as `EffectUnsupported` without
-staging files, and `text` / `stream-files` remain unadvertised. Cancellation,
-dismissal, provider failure, timeout, or owner loss deletes the staged copy
-immediately; completed handoff confirms desktop chooser handoff only (recipient
-delivery is unconfirmed) and retains the staged copy for 15 minutes.
+For `sharing/v1` (`files`), GTK verifies owner UID and `0700` permissions on
+`<DataDir(app.ID)>/share/`, pins it with `os.OpenRoot`, prunes staged
+directories older than 15 minutes, stages one validated document (`0700`/`0600`),
+and launches `GtkFileLauncher` with `always-ask = true` (routing through XDG
+Desktop Portal `OpenURI.OpenFile` where available) under a 30-second deadline.
+Multi-file requests (`len(Files) > 1`) and requests with a non-empty `Text`
+payload settle cleanly as `EffectUnsupported` without staging files; `Title` is
+not separately forwarded by `GtkFileLauncher`, and `text` / `stream-files`
+remain unadvertised. Cancellation, dismissal, provider failure, timeout, or
+owner loss deletes the staged copy immediately through the pinned root;
+completed handoff confirms desktop chooser handoff only (recipient delivery is
+unconfirmed) and retains the staged copy for 15 minutes.
 
 ### Windows OS media transport controls (`media-controls/v1`)
 

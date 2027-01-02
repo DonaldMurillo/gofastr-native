@@ -98,6 +98,7 @@ func newAppWindow(group *application, id, gapp uintptr, app App, dir, route stri
 		nativeDialogs:  map[uintptr]*gtkNativeDialogPending{},
 	}
 	w.services = newServiceManager(&gtkServiceBackend{w: w})
+	w.services.shareBaseDir = w.dir
 	w.files = newFileManager(w.newGTKFileHost())
 	var surf nativeframe.Surface = w
 	filesAvailable := gtkFileDialogsAvailable()

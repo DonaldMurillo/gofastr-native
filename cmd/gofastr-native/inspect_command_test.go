@@ -730,7 +730,7 @@ func TestInspectFolderImportProfiles(t *testing.T) {
 	}
 	for _, p := range inspectcmd.InspectProfiles() {
 		ops := p.Operations["files/v1"]
-		if has, want := slices.Contains(ops, "folder-import"), slices.Contains([]string{"uikit", "appkit", "android", "win32", "windows-gpu", "linux-gpu-portal"}, p.Name); has != want || (has && !slices.Contains(ops, "stream")) {
+		if has, want := slices.Contains(ops, "folder-import"), slices.Contains([]string{"uikit", "appkit", "android", "gtk", "win32", "windows-gpu", "linux-gpu-portal"}, p.Name); has != want || (has && !slices.Contains(ops, "stream")) {
 			t.Errorf("%s files ops=%v", p.Name, ops)
 		}
 	}

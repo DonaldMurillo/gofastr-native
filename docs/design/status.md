@@ -17,11 +17,13 @@
     present and cancelling on timeout or owner loss).
   - **Single-file desktop sharing (`sharing/v1` `files`)**:
     advertises `files` only when GTK 4.12+ `GtkFileLauncher` symbols resolve,
-    staging one validated bounded document in a private `0700`/`0600` directory
-    and launching `GtkFileLauncher` with `always-ask = true` (routing through
-    XDG Desktop Portal `OpenURI.OpenFile` where available) under a 30 s
-    deadline. Multi-file batches return `unsupported` without staging; `text`
-    and `stream-files` remain unadvertised.
+    staging one validated bounded document inside a UID/mode-verified,
+    `os.OpenRoot`-pinned `0700`/`0600` subdirectory of the app's private data
+    directory and launching `GtkFileLauncher` with `always-ask = true` (routing
+    through XDG Desktop Portal `OpenURI.OpenFile` where available) under a 30 s
+    deadline. Multi-file batches and requests with a non-empty `Text` payload
+    return `unsupported` without staging; `Title` is not separately forwarded,
+    and `text` / `stream-files` remain unadvertised.
   - **Notification-area tray icon (`NotificationAreaIcon` /
     `--notification-area-icon`)**:
     exports a StatusNotifierItem (`/StatusNotifierItem`) and Canonical DBusMenu

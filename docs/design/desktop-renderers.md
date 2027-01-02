@@ -594,16 +594,19 @@ resolve) on both the main window and modal sheets:
   advertises `sharing/v1` with the `files` operation only (`text` and
   `stream-files` remain unadvertised because freedesktop portals do not provide
   a universal text-share chooser or multi-file `OpenURI` call). Requests with
-  more than one file settle cleanly as `unsupported` without staging files. For
-  a single validated document (up to 1 MiB, canonical leaf filename), the host
-  stages a private `0700`/`0600` copy under `os.TempDir()/gofastr-native-gtk-share/`,
-  prunes staged copies older than 15 minutes, and launches `GtkFileLauncher`
-  with `always-ask = true` (which routes through XDG Desktop Portal
-  `OpenURI.OpenFile` where available) under a 30 s deadline. Cancellation,
-  dismissal, failure, timeout, or owner loss deletes the staged copy
-  immediately; completed handoff confirms desktop chooser handoff only
-  (recipient delivery is unconfirmed) and retains the staged copy for 15 minutes
-  so the chosen application can finish reading it.
+  more than one file or a non-empty `Text` payload settle cleanly as
+  `unsupported` without staging files; `Title` is not separately forwarded by
+  `GtkFileLauncher`. For a single validated document (up to 1 MiB, canonical
+  leaf filename), the host verifies owner UID and `0700` permissions on the
+  app's private data directory (`DataDir(app.ID)/share/`), pins it with
+  `os.OpenRoot`, prunes staged copies older than 15 minutes, writes a private
+  `0700`/`0600` copy, and launches `GtkFileLauncher` with `always-ask = true`
+  (which routes through XDG Desktop Portal `OpenURI.OpenFile` where available)
+  under a 30 s deadline. Cancellation, dismissal, failure, timeout, or owner
+  loss deletes the staged copy immediately through the pinned root; completed
+  handoff confirms desktop chooser handoff only (recipient delivery is
+  unconfirmed) and retains the staged copy for 15 minutes so the chosen
+  application can finish reading it.
 
 `build` makes the executable from a generated main package placed
 through `-overlay`, with `GOOS=linux CGO_ENABLED=0`, so it builds on any

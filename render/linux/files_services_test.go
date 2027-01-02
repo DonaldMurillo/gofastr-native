@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1793,7 +1794,9 @@ func TestGTKClipboardImageAndFileSharePolicy(t *testing.T) {
 	pngImg := testGTKClipboardPNG(t)
 	backend := newFakeServiceBackend()
 	mgr := newServiceManager(backend)
-	mgr.shareTempDir = t.TempDir()
+	shareBase := filepath.Join(t.TempDir(), "appdata")
+	mustErr(t, os.Mkdir(shareBase, 0o700))
+	mgr.shareBaseDir = shareBase
 	now := time.Now()
 	mgr.now = func() time.Time { return now }
 
@@ -1832,9 +1835,38 @@ func TestGTKClipboardImageAndFileSharePolicy(t *testing.T) {
 	services.ShareFiles(sharing.Request{Title: "Two", Files: []files.Document{doc1, doc2}}, func(s nativeui.EffectStatus) { shareStatus = s })
 	mustErrIf(t, shareStatus != nativeui.EffectUnsupported || backend.shareStarts != 0, "multi-file share = %q starts=%d", shareStatus, backend.shareStarts)
 
+	services.ShareFiles(sharing.Request{Title: "WithText", Text: "caption", Files: []files.Document{doc1}}, func(s nativeui.EffectStatus) { shareStatus = s })
+	mustErrIf(t, shareStatus != nativeui.EffectUnsupported || backend.shareStarts != 0, "text+file share = %q starts=%d", shareStatus, backend.shareStarts)
+
 	services.ShareFiles(sharing.Request{Files: []files.Document{{Name: "../evil.txt", MediaType: "text/plain", Data: []byte("x")}}}, func(s nativeui.EffectStatus) { shareStatus = s })
 	mustErrIf(t, shareStatus != nativeui.EffectFailed || backend.shareStarts != 0, "invalid share = %q starts=%d", shareStatus, backend.shareStarts)
 
+	mgr.shareBaseDir = ""
+	services.ShareFiles(sharing.Request{Files: []files.Document{doc1}}, func(s nativeui.EffectStatus) { shareStatus = s })
+	mustErrIf(t, shareStatus != nativeui.EffectFailed || backend.shareStarts != 0, "missing base dir share = %q starts=%d", shareStatus, backend.shareStarts)
+
+	symlinkBase := filepath.Join(t.TempDir(), "symbase")
+	targetDir := filepath.Join(t.TempDir(), "elsewhere")
+	mustErr(t, os.Mkdir(symlinkBase, 0o700))
+	mustErr(t, os.Mkdir(targetDir, 0o700))
+	if err := os.Symlink(targetDir, filepath.Join(symlinkBase, shareSubdirName)); err == nil {
+		mgr.shareBaseDir = symlinkBase
+		services.ShareFiles(sharing.Request{Files: []files.Document{doc1}}, func(s nativeui.EffectStatus) { shareStatus = s })
+		mustErrIf(t, shareStatus != nativeui.EffectFailed || backend.shareStarts != 0, "symlink share root = %q starts=%d", shareStatus, backend.shareStarts)
+	}
+
+	if runtime.GOOS != "windows" {
+		wideBase := filepath.Join(t.TempDir(), "widebase")
+		mustErr(t, os.Mkdir(wideBase, 0o700))
+		wideShare := filepath.Join(wideBase, shareSubdirName)
+		mustErr(t, os.Mkdir(wideShare, 0o700))
+		mustErr(t, os.Chmod(wideShare, 0o777))
+		mgr.shareBaseDir = wideBase
+		services.ShareFiles(sharing.Request{Files: []files.Document{doc1}}, func(s nativeui.EffectStatus) { shareStatus = s })
+		mustErrIf(t, shareStatus != nativeui.EffectFailed || backend.shareStarts != 0, "world-writable share root = %q starts=%d", shareStatus, backend.shareStarts)
+	}
+
+	mgr.shareBaseDir = shareBase
 	shareCount := 0
 	services.ShareFiles(sharing.Request{Title: "One", Files: []files.Document{doc1}}, func(s nativeui.EffectStatus) {
 		shareCount++
@@ -1844,10 +1876,12 @@ func TestGTKClipboardImageAndFileSharePolicy(t *testing.T) {
 	stagedDir := filepath.Dir(backend.sharePath)
 	info, err := os.Stat(backend.sharePath)
 	mustErr(t, err)
-	mustErrIf(t, info.Mode().Perm() != 0o600, "staged file mode = %o", info.Mode().Perm())
-	dirInfo, err := os.Stat(stagedDir)
-	mustErr(t, err)
-	mustErrIf(t, dirInfo.Mode().Perm() != 0o700, "staged dir mode = %o", dirInfo.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		mustErrIf(t, info.Mode().Perm() != 0o600, "staged file mode = %o", info.Mode().Perm())
+		dirInfo, err := os.Stat(stagedDir)
+		mustErr(t, err)
+		mustErrIf(t, dirInfo.Mode().Perm() != 0o700, "staged dir mode = %o", dirInfo.Mode().Perm())
+	}
 	backend.shareDone(fileShareInput{ok: true})
 	backend.shareDone(fileShareInput{cancelled: true})
 	mustErrIf(t, shareStatus != nativeui.EffectCompleted || shareCount != 1, "completed share = %q count=%d", shareStatus, shareCount)
