@@ -361,7 +361,10 @@ func TestRepeatingReminderRequiresAdvertisedSupportAndRegisteredRoute(t *testing
 	}{
 		{"one-shot on an older host", "uikit", "/device", "", ""},
 		{"repeat on Android", "android", "/device", SupportAvailable, notifications.RepeatEvery7Days},
+		{"daily repeat on uikit", "uikit", "/device", SupportAvailable, notifications.RepeatEvery24Hours},
+		{"weekly repeat on uikit", "uikit", "/device", SupportAvailable, notifications.RepeatEvery7Days},
 		{"repeat without support", "uikit", "/device", "", notifications.RepeatEvery24Hours},
+		{"repeat on webview even if advertised", "webview", "/device", SupportAvailable, notifications.RepeatEvery24Hours},
 		{"repeat with fallback only", "android", "/device", SupportFallback, notifications.RepeatEvery24Hours},
 		{"repeat to unregistered route", "android", "/missing", SupportAvailable, notifications.RepeatEvery24Hours},
 	} {
@@ -396,7 +399,7 @@ func TestRepeatingReminderRequiresAdvertisedSupportAndRegisteredRoute(t *testing
 			}
 			command.Kind = "complete"
 			reply := serviceCommand(t, ctx, rt, command)
-			if test.repeat != "" && test.support != SupportAvailable {
+			if test.repeat != "" && (test.support != SupportAvailable || (test.renderer != "android" && test.renderer != "uikit")) {
 				assertRefusedCode(t, reply, "unsupported", "unsupported repeat")
 				return
 			}
@@ -445,6 +448,10 @@ func TestNotificationActionsRequireAdvertisedSupportAndRegisteredRoutes(t *testi
 		{name: "repeating with actions when both available", renderer: "android", actions: validActions, repeat: notifications.RepeatEvery24Hours, actionsSupport: SupportAvailable, repeatSupport: SupportAvailable},
 		{name: "repeating with actions missing actions support", renderer: "android", actions: validActions, repeat: notifications.RepeatEvery24Hours, repeatSupport: SupportAvailable, wantCode: "unsupported"},
 		{name: "repeating with actions missing repeat support", renderer: "android", actions: validActions, repeat: notifications.RepeatEvery24Hours, actionsSupport: SupportAvailable, wantCode: "unsupported"},
+		{name: "repeating with actions on uikit when both available", renderer: "uikit", actions: validActions, repeat: notifications.RepeatEvery7Days, actionsSupport: SupportAvailable, repeatSupport: SupportAvailable},
+		{name: "repeating with inline reply and badge on uikit", renderer: "uikit", actions: replyActions, repeat: notifications.RepeatEvery24Hours, badge: new(int), operations: []string{notifications.InlineReply, notifications.BadgeCount}, events: true, actionsSupport: SupportAvailable, repeatSupport: SupportAvailable},
+		{name: "repeating with actions on uikit missing repeat support", renderer: "uikit", actions: validActions, repeat: notifications.RepeatEvery24Hours, actionsSupport: SupportAvailable, wantCode: "unsupported"},
+		{name: "repeating with actions on uikit missing actions support", renderer: "uikit", actions: validActions, repeat: notifications.RepeatEvery24Hours, repeatSupport: SupportAvailable, wantCode: "unsupported"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()

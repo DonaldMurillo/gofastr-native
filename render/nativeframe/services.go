@@ -30,10 +30,12 @@ type DesktopServices struct {
 	WriteClipboard      func(text string) bool
 	WriteClipboardAsync func(ctx context.Context, text string, answer func(nativeui.ServiceResult))
 	ReadClipboardImage  func() nativeui.ServiceResult
-	WriteClipboardImage func(image sharing.ClipboardImage) nativeui.ServiceResult
-	ReadClipboardFiles  func() nativeui.ServiceResult
-	WriteClipboardFiles func(documents []files.Document) nativeui.ServiceResult
-	OpenURL             func(url string) bool
+	// ReadClipboardImageAsync reads a bounded PNG image and answers once on the controller's thread.
+	ReadClipboardImageAsync func(ctx context.Context, answer func(nativeui.ServiceResult))
+	WriteClipboardImage     func(image sharing.ClipboardImage) nativeui.ServiceResult
+	ReadClipboardFiles      func() nativeui.ServiceResult
+	WriteClipboardFiles     func(documents []files.Document) nativeui.ServiceResult
+	OpenURL                 func(url string) bool
 	// OpenURLAsync hands off a validated URL and answers once on the controller's thread.
 	OpenURLAsync func(ctx context.Context, url string, answer func(nativeui.ServiceResult))
 	// CancelPending cancels the active window-owned operation and settles it once.
@@ -67,24 +69,14 @@ type DesktopServices struct {
 	MediaControls MediaControlsService
 }
 
-func (services DesktopServices) advertise(hello *nativeui.Hello) {
-	add := func(capability nativeui.Capability, operation string) {
-		if hello.Operations == nil {
-			hello.Operations = make(map[nativeui.Capability][]string)
-		}
-		if hello.Capabilities == nil {
-			hello.Capabilities = make(map[nativeui.Capability]nativeui.Support)
-		}
-		hello.Capabilities[capability] = nativeui.SupportAvailable
-		hello.Operations[capability] = append(hello.Operations[capability], operation)
-	}
+func (services DesktopServices) advertiseClipboard(add func(nativeui.Capability, string)) {
 	if services.ReadClipboard != nil || services.ReadClipboardAsync != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardRead)
 	}
 	if services.WriteClipboard != nil || services.WriteClipboardAsync != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardWrite)
 	}
-	if services.ReadClipboardImage != nil {
+	if services.ReadClipboardImage != nil || services.ReadClipboardImageAsync != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardReadImage)
 	}
 	if services.WriteClipboardImage != nil {
@@ -96,6 +88,20 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	if services.WriteClipboardFiles != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardWriteFiles)
 	}
+}
+
+func (services DesktopServices) advertise(hello *nativeui.Hello) {
+	add := func(capability nativeui.Capability, operation string) {
+		if hello.Operations == nil {
+			hello.Operations = make(map[nativeui.Capability][]string)
+		}
+		if hello.Capabilities == nil {
+			hello.Capabilities = make(map[nativeui.Capability]nativeui.Support)
+		}
+		hello.Capabilities[capability] = nativeui.SupportAvailable
+		hello.Operations[capability] = append(hello.Operations[capability], operation)
+	}
+	services.advertiseClipboard(add)
 	if services.OpenURL != nil || services.OpenURLAsync != nil {
 		add(nativeui.CapabilityOpenURL, links.OpenOperation)
 	}
@@ -148,6 +154,8 @@ func (services DesktopServices) runsAsync(request nativeui.ServiceRequest) bool 
 		switch request.Clipboard.Operation {
 		case sharing.ClipboardRead:
 			return services.ReadClipboardAsync != nil
+		case sharing.ClipboardReadImage:
+			return services.ReadClipboardImageAsync != nil
 		case "", sharing.ClipboardWrite:
 			return services.WriteClipboardAsync != nil
 		}
@@ -225,6 +233,13 @@ func (services DesktopServices) performClipboard(ctx context.Context, request sh
 		if services.ReadClipboardAsync != nil {
 			services.ReadClipboardAsync(ctx, func(outcome nativeui.ServiceResult) {
 				answer(clipboardReadResult(request, outcome, "The clipboard returned invalid text."))
+			})
+			return
+		}
+	case sharing.ClipboardReadImage:
+		if services.ReadClipboardImageAsync != nil {
+			services.ReadClipboardImageAsync(ctx, func(outcome nativeui.ServiceResult) {
+				answer(clipboardReadResult(request, outcome, "The clipboard returned an invalid PNG image."))
 			})
 			return
 		}

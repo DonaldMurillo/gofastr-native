@@ -38,6 +38,7 @@ func mergeIOSExtensionPlist(a app) (app, []string) {
 		"NSCameraUsageDescription":            a.CameraUsage,
 		"NSMicrophoneUsageDescription":        a.MicrophoneUsage,
 		"NSLocalNetworkUsageDescription":      a.IOSLocalNetworkUsage,
+		"NSMotionUsageDescription":            a.IOSMotionUsage,
 		"NSPhotoLibraryUsageDescription":      a.PhotoLibraryUsage,
 		"NSSpeechRecognitionUsageDescription": a.SpeechUsage,
 	}

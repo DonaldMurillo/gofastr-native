@@ -124,9 +124,8 @@ func applyRendererPolicy(contract *Contract, reply *Reply) {
 					operation == string(location.StartBackground) ||
 					operation == string(location.StopBackground)))
 		})
-		delete(contract.Operations, CapabilityMotion)
-		if contract.Capabilities[CapabilityMotion] == SupportAvailable || contract.Capabilities[CapabilityMotion] == SupportFallback {
-			contract.Capabilities[CapabilityMotion] = SupportUnavailable
+		if !reply.AppEvents || !mobile {
+			stripMotionCapability(contract)
 		}
 	}
 	contract.dropOperations(CapabilityMediaControls, func(operation string) bool {
@@ -149,6 +148,13 @@ func applyRendererPolicy(contract *Contract, reply *Reply) {
 	reply.MediaControlsUpdates = reply.MediaControlEvents &&
 		contract.OperationSupport(CapabilityMediaControls, string(mediacontrols.Publish)) == SupportAvailable &&
 		contract.OperationSupport(CapabilityMediaControls, string(mediacontrols.Clear)) == SupportAvailable
+}
+
+func stripMotionCapability(contract *Contract) {
+	delete(contract.Operations, CapabilityMotion)
+	if contract.Capabilities[CapabilityMotion] == SupportAvailable || contract.Capabilities[CapabilityMotion] == SupportFallback {
+		contract.Capabilities[CapabilityMotion] = SupportUnavailable
+	}
 }
 
 // dropOperations reports whether the last advertised operation was removed.

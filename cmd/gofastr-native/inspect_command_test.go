@@ -689,7 +689,11 @@ func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 }
 
 func TestInspectGTKClipboardAndOpenURLProfile(t *testing.T) {
-	if p := findInspectProfile(t, "gtk"); p.Caps["clipboard/v1"] != "available" || !slices.Equal(p.Operations["clipboard/v1"], []string{"read", "write"}) || p.Caps["open-url/v1"] != "available" || !slices.Equal(p.Operations["open-url/v1"], []string{"open"}) {
+	if p := findInspectProfile(t, "gtk"); p.Caps["clipboard/v1"] != "available" ||
+		!slices.Equal(p.Operations["clipboard/v1"], []string{"read", "write", "read-image", "write-image"}) ||
+		p.Caps["open-url/v1"] != "available" || !slices.Equal(p.Operations["open-url/v1"], []string{"open"}) ||
+		p.Caps["sharing/v1"] != "available" || !slices.Equal(p.Operations["sharing/v1"], []string{"files"}) ||
+		!slices.Equal(p.Operations["files/v1"], []string{"stream", "drop", "multi-import", "folder-import"}) {
 		t.Fatalf("gtk: %+v", p)
 	}
 }
@@ -703,8 +707,12 @@ func TestInspectNotificationAttachmentProfiles(t *testing.T) {
 	findInspectProfile(t, "android")
 	findInspectProfile(t, "uikit")
 	for _, p := range inspectcmd.InspectProfiles() {
-		if slices.Contains(p.Operations["notifications/v1"], "attachment") != (p.Name == "android" || p.Name == "uikit") {
+		mobile := p.Name == "android" || p.Name == "uikit"
+		if slices.Contains(p.Operations["notifications/v1"], "attachment") != mobile {
 			t.Errorf("%s notifications ops=%v", p.Name, p.Operations["notifications/v1"])
+		}
+		if (p.Caps["repeating-notifications/v1"] == "available") != mobile {
+			t.Errorf("%s repeating-notifications=%q", p.Name, p.Caps["repeating-notifications/v1"])
 		}
 	}
 }
@@ -726,14 +734,14 @@ func TestInspectFolderImportProfiles(t *testing.T) {
 	}
 	for _, p := range inspectcmd.InspectProfiles() {
 		ops := p.Operations["files/v1"]
-		if has, want := slices.Contains(ops, "folder-import"), slices.Contains([]string{"uikit", "appkit", "android", "win32", "windows-gpu", "linux-gpu-portal"}, p.Name); has != want || (has && !slices.Contains(ops, "stream")) {
+		if has, want := slices.Contains(ops, "folder-import"), slices.Contains([]string{"uikit", "appkit", "android", "gtk", "win32", "windows-gpu", "macos-gpu", "linux-gpu-portal"}, p.Name); has != want || (has && !slices.Contains(ops, "stream")) {
 			t.Errorf("%s files ops=%v", p.Name, ops)
 		}
 	}
 }
 
 func TestInspectLinuxPortalProfile(t *testing.T) {
-	if p := findInspectProfile(t, "linux-gpu-portal"); p.Renderer != "gpu" || p.Caps["files/v1"] != "available" || !slices.Equal(p.Operations["files/v1"], []string{nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation}) {
+	if p := findInspectProfile(t, "linux-gpu-portal"); p.Renderer != "gpu" || p.Caps["files/v1"] != "available" || !slices.Equal(p.Operations["files/v1"], []string{nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation}) {
 		t.Fatalf("linux-gpu-portal: %+v", p)
 	}
 }
@@ -941,35 +949,70 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		decls["windows-gpu"][consts[m[1]]] = strings.ToLower(m[2])
 	}
 	gtkSvc := block(read("render/linux/services_policy.go"), "func (m *serviceManager) desktopServices()", "\n}")
+	gtkDecl := read("render/linux/linux.go")
 	gtkOps := map[string][]string{string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation}}
-	if regexp.MustCompile(`\bFileDrop:\s*true\b`).MatchString(read("render/linux/linux.go")) {
+	if regexp.MustCompile(`\bFileDrop:\s*true\b`).MatchString(gtkDecl) {
 		gtkOps[string(nativeui.CapabilityFiles)] = append(gtkOps[string(nativeui.CapabilityFiles)], nativeui.FileDropOperation)
+	}
+	if regexp.MustCompile(`\bMultiFilePick:\s*true\b`).MatchString(gtkDecl) {
+		gtkOps[string(nativeui.CapabilityFiles)] = append(gtkOps[string(nativeui.CapabilityFiles)], nativeui.FileMultiImportOperation)
+	}
+	if regexp.MustCompile(`\bFolderPick:\s*true\b`).MatchString(gtkDecl) {
+		gtkOps[string(nativeui.CapabilityFiles)] = append(gtkOps[string(nativeui.CapabilityFiles)], nativeui.FileFolderImportOperation)
 	}
 	desktopServiceOps := map[string][2]string{
 		"ReadClipboard": {"clipboard/v1", "read"}, "ReadClipboardAsync": {"clipboard/v1", "read"}, "WriteClipboard": {"clipboard/v1", "write"}, "WriteClipboardAsync": {"clipboard/v1", "write"},
-		"ReadClipboardImage": {"clipboard/v1", "read-image"}, "WriteClipboardImage": {"clipboard/v1", "write-image"},
+		"ReadClipboardImage": {"clipboard/v1", "read-image"}, "ReadClipboardImageAsync": {"clipboard/v1", "read-image"}, "WriteClipboardImage": {"clipboard/v1", "write-image"},
 		"OpenURL": {"open-url/v1", "open"}, "OpenURLAsync": {"open-url/v1", "open"}, "ShareText": {"sharing/v1", "text"},
 		"ShareFiles": {"sharing/v1", "files"}, "PrintPDF": {"print/v1", "pdf"}, "NetworkStatus": {"network/v1", "status"},
 	}
-	recGTK := func(field string) {
-		if field == "CancelPending" {
-			return
-		}
-		mp, ok := desktopServiceOps[field]
-		if !ok {
-			t.Fatalf("unmapped GTK field %q", field)
-		}
-		gtkOps[mp[0]] = append(gtkOps[mp[0]], mp[1])
-	}
+	gtkHas := map[string]bool{}
 	for _, m := range regexp.MustCompile(`\bservices\.(\w+)\s*=`).FindAllStringSubmatch(gtkSvc, -1) {
-		recGTK(m[1])
+		gtkHas[m[1]] = true
 	}
 	for _, m := range regexp.MustCompile(`\b(\w+):`).FindAllStringSubmatch(block(gtkSvc, "nativeframe.DesktopServices{", "\n\t}"), -1) {
-		recGTK(m[1])
+		gtkHas[m[1]] = true
+	}
+	for field := range gtkHas {
+		if field == "CancelPending" {
+			continue
+		}
+		if _, ok := desktopServiceOps[field]; !ok {
+			t.Fatalf("unmapped GTK field %q", field)
+		}
+	}
+	// Match nativeframe.DesktopServices.advertise() canonical operation order.
+	for _, field := range []string{
+		"ReadClipboard", "ReadClipboardAsync", "WriteClipboard", "WriteClipboardAsync",
+		"ReadClipboardImage", "ReadClipboardImageAsync", "WriteClipboardImage",
+		"OpenURL", "OpenURLAsync", "ShareText", "ShareFiles", "PrintPDF", "NetworkStatus",
+	} {
+		if gtkHas[field] {
+			mp := desktopServiceOps[field]
+			if !slices.Contains(gtkOps[mp[0]], mp[1]) {
+				gtkOps[mp[0]] = append(gtkOps[mp[0]], mp[1])
+			}
+		}
 	}
 	macOps := map[string][]string{}
+	if strings.Contains(read("render/desktop/files_darwin.go"), "newMacFileChooser") {
+		macFileOps := []string{nativeui.FileStreamOperation}
+		if strings.Contains(read("render/desktop/files_darwin.go"), "func platformFileDropsAvailable() bool { return true }") {
+			macFileOps = append(macFileOps, nativeui.FileDropOperation)
+		}
+		if strings.Contains(read("render/desktop/files_darwin_policy.go"), "chooseMultiple:") {
+			macFileOps = append(macFileOps, nativeui.FileMultiImportOperation)
+		}
+		if strings.Contains(read("render/desktop/files_darwin_policy.go"), "transferFolder:") {
+			macFileOps = append(macFileOps, nativeui.FileFolderImportOperation)
+		}
+		macOps[string(nativeui.CapabilityFiles)] = macFileOps
+	}
 	macSvc := block(read("render/desktop/services_policy.go"), "func (h macServiceHost) services()", "\n}")
 	for _, m := range regexp.MustCompile(`\b(\w+):`).FindAllStringSubmatch(macSvc, -1) {
+		if m[1] == "CancelPending" {
+			continue
+		}
 		op, ok := desktopServiceOps[m[1]]
 		if !ok {
 			t.Fatalf("unmapped macOS GPU field %q", m[1])

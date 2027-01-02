@@ -358,6 +358,14 @@ struct MobileNotificationRequest: Codable {
     var badgeCount: Int? = nil
     var attachment: MobileNotificationAttachment? = nil
 
+    func repeatInterval() throws -> MobileNotificationRepeat? {
+        guard let `repeat`, !`repeat`.isEmpty else { return nil }
+        guard let parsed = MobileNotificationRepeat(rawValue: `repeat`) else {
+            throw MobileServiceFailure.unsupported
+        }
+        return parsed
+    }
+
     func validate() throws {
         guard ["schedule", "cancel", "status"].contains(operation),
               MobileNotificationBounds.validToken(identifier, maxBytes: MobileNotificationBounds.maxIdentifierBytes) else { throw MobileServiceFailure.invalid }
@@ -366,9 +374,7 @@ struct MobileNotificationRequest: Codable {
                   !title.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }),
                   (body ?? "").utf8.count <= 65_536, !(body ?? "").contains("\0"),
                   let route, Self.localRoute(route), date != nil, time != nil else { throw MobileServiceFailure.invalid }
-            if let `repeat`, !`repeat`.isEmpty {
-                throw MobileServiceFailure.unsupported
-            }
+            _ = try repeatInterval()
             if let badgeCount {
                 guard (0...MobileNotificationBounds.maxBadgeCount).contains(badgeCount) else { throw MobileServiceFailure.invalid }
             }

@@ -11,6 +11,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/hostfiles"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -32,10 +33,12 @@ type fileDialogKind int
 const (
 	fileDialogOpen fileDialogKind = iota
 	fileDialogSave
+	fileDialogOpenMultiple
+	fileDialogSelectFolder
 )
 
-// fileDialogSpec is the toolkit-neutral configuration for a native Open or
-// Save dialog built from a nativeui.FileRequest.
+// fileDialogSpec is the toolkit-neutral configuration for a native Open,
+// Multi-Open, Folder, or Save dialog built from a nativeui.FileRequest.
 type fileDialogSpec struct {
 	Kind          fileDialogKind
 	Title         string
@@ -68,12 +71,13 @@ type fileProgressHandle interface {
 // fileHost supplies the UI-thread operations fileManager needs from the
 // GTK window (or a test double on any operating system).
 type fileHost struct {
-	dir          string
-	activeOwner  func() (fileOwner, bool)
-	openDialog   func(owner fileOwner, spec fileDialogSpec, done func(path string, status nativeui.EffectStatus)) fileDialogHandle
-	showProgress func(owner fileOwner, title string, onCancel func()) fileProgressHandle
-	post         func(fn func())
-	run          func(fn func())
+	dir             string
+	activeOwner     func() (fileOwner, bool)
+	openDialog      func(owner fileOwner, spec fileDialogSpec, done func(path string, status nativeui.EffectStatus)) fileDialogHandle
+	openMultiDialog func(owner fileOwner, spec fileDialogSpec, done func(paths []string, status nativeui.EffectStatus)) fileDialogHandle
+	showProgress    func(owner fileOwner, title string, onCancel func()) fileProgressHandle
+	post            func(fn func())
+	run             func(fn func())
 }
 
 // fileSurface wraps a nativeframe.Surface with file and stream-file adapters.
@@ -156,9 +160,37 @@ func (m *fileManager) File(request nativeui.FileRequest, answer func(nativeui.Fi
 	m.start("", request, false, nil, answer)
 }
 
-// StreamFile handles streamed Open and Save requests (nativeframe.StreamFileSurface).
+// StreamFile handles streamed Open, Multi-Open, Folder, and Save requests (nativeframe.StreamFileSurface).
 func (m *fileManager) StreamFile(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
 	m.start(id, request, true, nil, answer)
+}
+
+func (m *fileManager) hostSupportsDialog(spec fileDialogSpec, drop *fileDrop) bool {
+	if m.host.activeOwner == nil {
+		return false
+	}
+	if drop != nil {
+		return true
+	}
+	if spec.Kind == fileDialogOpenMultiple {
+		return m.host.openMultiDialog != nil
+	}
+	return m.host.openDialog != nil
+}
+
+func (m *fileManager) openFileChooser(owner fileOwner, spec fileDialogSpec, task *fileTask, request nativeui.FileRequest, progressTitle string) fileDialogHandle {
+	if spec.Kind == fileDialogOpenMultiple {
+		return m.host.openMultiDialog(owner, spec, func(paths []string, dialogStatus nativeui.EffectStatus) {
+			m.onDialogPaths(task, request, progressTitle, paths, dialogStatus)
+		})
+	}
+	return m.host.openDialog(owner, spec, func(path string, dialogStatus nativeui.EffectStatus) {
+		var paths []string
+		if path != "" {
+			paths = []string{path}
+		}
+		m.onDialogPaths(task, request, progressTitle, paths, dialogStatus)
+	})
 }
 
 func (m *fileManager) start(id string, request nativeui.FileRequest, stream bool, drop *fileDrop, answer func(nativeui.FileResult)) {
@@ -183,7 +215,7 @@ func (m *fileManager) start(id string, request nativeui.FileRequest, stream bool
 		fail(nativeui.EffectFailed)
 		return
 	}
-	if (drop == nil && m.host.openDialog == nil) || m.host.activeOwner == nil {
+	if !m.hostSupportsDialog(spec, drop) {
 		fail(nativeui.EffectUnsupported)
 		return
 	}
@@ -202,7 +234,7 @@ func (m *fileManager) start(id string, request nativeui.FileRequest, stream bool
 		id:       id,
 		owner:    owner,
 		isStream: stream,
-		isImport: request.StreamPick != nil || request.Pick != nil,
+		isImport: request.StreamPick != nil || request.Pick != nil || request.MultiPick != nil || request.FolderPick != nil,
 		phase:    filePhaseChoosing,
 		ctx:      ctx,
 		cancel:   cancel,
@@ -210,13 +242,11 @@ func (m *fileManager) start(id string, request nativeui.FileRequest, stream bool
 	}
 	m.active = task
 	if drop != nil {
-		m.onDialogResult(task, request, progressTitle, drop.path, nativeui.EffectCompleted)
+		m.onDialogPaths(task, request, progressTitle, []string{drop.path}, nativeui.EffectCompleted)
 		return
 	}
 
-	handle := m.host.openDialog(owner, spec, func(path string, dialogStatus nativeui.EffectStatus) {
-		m.onDialogResult(task, request, progressTitle, path, dialogStatus)
-	})
+	handle := m.openFileChooser(owner, spec, task, request, progressTitle)
 	if m.active == task && !task.finished {
 		task.dialog = handle
 	} else if handle != nil {
@@ -224,7 +254,42 @@ func (m *fileManager) start(id string, request nativeui.FileRequest, stream bool
 	}
 }
 
-func (m *fileManager) onDialogResult(task *fileTask, request nativeui.FileRequest, progressTitle, path string, status nativeui.EffectStatus) {
+func validDialogPaths(request nativeui.FileRequest, paths []string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	if request.MultiPick != nil {
+		if len(paths) > request.MultiPick.MaxFiles {
+			return false
+		}
+		for _, p := range paths {
+			if p == "" {
+				return false
+			}
+		}
+		return true
+	}
+	return paths[0] != ""
+}
+
+func (m *fileManager) runTransfer(task *fileTask, request nativeui.FileRequest, paths []string) nativeui.FileResult {
+	switch {
+	case task.isStream && request.MultiPick != nil:
+		return nativeui.FileResult{Status: hostfiles.TransferMultiImport(task.id, paths, m.host.dir, *request.MultiPick)}
+	case task.isStream && request.FolderPick != nil:
+		return nativeui.FileResult{Status: winhost.TransferPortalFolderImport(task.id, paths[0], m.host.dir, *request.FolderPick)}
+	case task.isStream:
+		var commit func(func() error) error
+		if request.StreamExport != nil {
+			commit = task.commitRename
+		}
+		return nativeui.FileResult{Status: hostfiles.TransferStream(task.id, paths[0], m.host.dir, request.StreamPick, commit)}
+	default:
+		return hostfiles.TransferDocumentWithCommit(paths[0], request, task.commitRename)
+	}
+}
+
+func (m *fileManager) onDialogPaths(task *fileTask, request nativeui.FileRequest, progressTitle string, paths []string, status nativeui.EffectStatus) {
 	// Discard late or duplicate chooser callbacks once the task has moved on.
 	if task.finished || m.active != task || task.phase != filePhaseChoosing {
 		return
@@ -238,7 +303,7 @@ func (m *fileManager) onDialogResult(task *fileTask, request nativeui.FileReques
 		m.finishTask(task, nativeui.FileResult{Status: status})
 		return
 	}
-	if path == "" {
+	if !validDialogPaths(request, paths) {
 		m.finishTask(task, nativeui.FileResult{Status: nativeui.EffectFailed})
 		return
 	}
@@ -260,18 +325,7 @@ func (m *fileManager) onDialogResult(task *fileTask, request nativeui.FileReques
 	m.workers.Add(1)
 	m.host.run(func() {
 		defer m.workers.Done()
-		var outcome nativeui.FileResult
-		if task.isStream {
-			var commit func(func() error) error
-			if request.StreamExport != nil {
-				commit = task.commitRename
-			}
-			outcome = nativeui.FileResult{
-				Status: hostfiles.TransferStream(task.id, path, m.host.dir, request.StreamPick, commit),
-			}
-		} else {
-			outcome = hostfiles.TransferDocumentWithCommit(path, request, task.commitRename)
-		}
+		outcome := m.runTransfer(task, request, paths)
 		if m.closed.Load() {
 			return
 		}
@@ -429,9 +483,7 @@ func (t *fileTask) commitRename(rename func() error) error {
 	return err
 }
 
-// buildFileDialogSpec validates request and maps it to a toolkit-neutral
-// dialog specification and progress title.
-func buildFileDialogSpec(request nativeui.FileRequest, stream bool) (fileDialogSpec, string, nativeui.EffectStatus) {
+func countFileRequestOps(request nativeui.FileRequest) int {
 	ops := 0
 	for _, set := range []bool{
 		request.Pick != nil,
@@ -439,6 +491,11 @@ func buildFileDialogSpec(request nativeui.FileRequest, stream bool) (fileDialogS
 		request.StreamPick != nil,
 		request.StreamExport != nil,
 		request.MultiPick != nil,
+		request.FolderPick != nil,
+		request.PickBookmark != nil,
+		request.ReopenBookmark != nil,
+		request.ForgetBookmark != nil,
+		request.ListBookmarks != nil,
 		request.DocumentScan != nil,
 		request.Photo != nil,
 		request.Extension != nil,
@@ -447,34 +504,66 @@ func buildFileDialogSpec(request nativeui.FileRequest, stream bool) (fileDialogS
 			ops++
 		}
 	}
-	if ops != 1 {
+	return ops
+}
+
+func isUnsupportedFileRequest(request nativeui.FileRequest) bool {
+	return request.PickBookmark != nil || request.ReopenBookmark != nil ||
+		request.ForgetBookmark != nil || request.ListBookmarks != nil ||
+		request.DocumentScan != nil || request.Photo != nil || request.Extension != nil
+}
+
+func buildStreamFileDialogSpec(request nativeui.FileRequest) (fileDialogSpec, string, nativeui.EffectStatus) {
+	switch {
+	case request.StreamPick != nil:
+		if request.StreamPick.Validate() != nil {
+			return fileDialogSpec{}, "", nativeui.EffectFailed
+		}
+		return fileDialogSpec{
+			Kind:   fileDialogOpen,
+			Title:  request.StreamPick.Title,
+			Filter: buildFileFilter(request.StreamPick.Extensions),
+		}, "Importing file", nativeui.EffectCompleted
+	case request.MultiPick != nil:
+		if request.MultiPick.Validate() != nil {
+			return fileDialogSpec{}, "", nativeui.EffectFailed
+		}
+		return fileDialogSpec{
+			Kind:   fileDialogOpenMultiple,
+			Title:  request.MultiPick.Title,
+			Filter: buildFileFilter(request.MultiPick.Extensions),
+		}, "Importing files", nativeui.EffectCompleted
+	case request.FolderPick != nil:
+		if request.FolderPick.Validate() != nil {
+			return fileDialogSpec{}, "", nativeui.EffectFailed
+		}
+		return fileDialogSpec{
+			Kind:  fileDialogSelectFolder,
+			Title: request.FolderPick.Title,
+		}, "Importing folder", nativeui.EffectCompleted
+	case request.StreamExport != nil:
+		// StreamExport.Open is omitted from the wire JSON; validate the
+		// filename and media type through files.Document.
+		if (files.Document{Name: request.StreamExport.Name, MediaType: request.StreamExport.MediaType}).Validate() != nil {
+			return fileDialogSpec{}, "", nativeui.EffectFailed
+		}
+		return saveDialogSpec(request.StreamExport.Name), "Exporting file", nativeui.EffectCompleted
+	case isUnsupportedFileRequest(request):
+		return fileDialogSpec{}, "", nativeui.EffectUnsupported
+	default:
+		return fileDialogSpec{}, "", nativeui.EffectFailed
+	}
+}
+
+// buildFileDialogSpec validates request and maps it to a toolkit-neutral
+// dialog specification and progress title.
+func buildFileDialogSpec(request nativeui.FileRequest, stream bool) (fileDialogSpec, string, nativeui.EffectStatus) {
+	if countFileRequestOps(request) != 1 {
 		return fileDialogSpec{}, "", nativeui.EffectFailed
 	}
 	if stream {
-		switch {
-		case request.StreamPick != nil:
-			if request.StreamPick.Validate() != nil {
-				return fileDialogSpec{}, "", nativeui.EffectFailed
-			}
-			return fileDialogSpec{
-				Kind:   fileDialogOpen,
-				Title:  request.StreamPick.Title,
-				Filter: buildFileFilter(request.StreamPick.Extensions),
-			}, "Importing file", nativeui.EffectCompleted
-		case request.StreamExport != nil:
-			// StreamExport.Open is omitted from the wire JSON; validate the
-			// filename and media type through files.Document.
-			if (files.Document{Name: request.StreamExport.Name, MediaType: request.StreamExport.MediaType}).Validate() != nil {
-				return fileDialogSpec{}, "", nativeui.EffectFailed
-			}
-			return saveDialogSpec(request.StreamExport.Name), "Exporting file", nativeui.EffectCompleted
-		case request.MultiPick != nil || request.DocumentScan != nil || request.Photo != nil || request.Extension != nil:
-			return fileDialogSpec{}, "", nativeui.EffectUnsupported
-		default:
-			return fileDialogSpec{}, "", nativeui.EffectFailed
-		}
+		return buildStreamFileDialogSpec(request)
 	}
-
 	switch {
 	case request.Pick != nil:
 		if request.Pick.Validate() != nil {
@@ -490,7 +579,7 @@ func buildFileDialogSpec(request nativeui.FileRequest, stream bool) (fileDialogS
 			return fileDialogSpec{}, "", nativeui.EffectFailed
 		}
 		return saveDialogSpec(request.Export.Name), "Exporting file", nativeui.EffectCompleted
-	case request.Photo != nil || request.Extension != nil || request.MultiPick != nil || request.DocumentScan != nil:
+	case request.MultiPick != nil || request.FolderPick != nil || isUnsupportedFileRequest(request):
 		return fileDialogSpec{}, "", nativeui.EffectUnsupported
 	default:
 		return fileDialogSpec{}, "", nativeui.EffectFailed
