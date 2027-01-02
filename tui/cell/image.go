@@ -2,7 +2,6 @@ package cell
 
 import (
 	"image"
-	"image/color"
 	"math"
 	"sync/atomic"
 )
@@ -137,6 +136,140 @@ func (b *Buffer) cutImages(cut image.Rectangle) {
 
 // Raster returns an area-averaged crop scaled to width by height pixels.
 // Alpha is averaged premultiplied, then converted back to straight alpha.
+type rasterXSpan struct {
+	start, end  []int
+	left, right []float64
+}
+
+func computeRasterXSpans(crop image.Rectangle, width int) rasterXSpan {
+	scaleX := float64(crop.Dx()) / float64(width)
+	span := rasterXSpan{
+		start: make([]int, width),
+		end:   make([]int, width),
+		left:  make([]float64, width),
+		right: make([]float64, width),
+	}
+	maxX := float64(crop.Max.X)
+	for col := 0; col < width; col++ {
+		l := float64(crop.Min.X) + float64(col)*scaleX
+		r := min(maxX, float64(crop.Min.X)+float64(col+1)*scaleX)
+		span.left[col], span.right[col] = l, r
+		s := max(crop.Min.X, min(crop.Max.X, int(math.Floor(l))))
+		e := max(s, min(crop.Max.X, int(math.Ceil(r))))
+		span.start[col], span.end[col] = s, e
+	}
+	return span
+}
+
+func rasterHorizNRGBA(nrgba *image.NRGBA, crop image.Rectangle, span rasterXSpan, width int, horiz []float64) {
+	minX := nrgba.Rect.Min.X
+	for sy := 0; sy < crop.Dy(); sy++ {
+		pixRow := nrgba.Pix[(crop.Min.Y+sy-nrgba.Rect.Min.Y)*nrgba.Stride:]
+		rowBase := sy * width * 4
+		for col := 0; col < width; col++ {
+			l, r := span.left[col], span.right[col]
+			var rr, gg, bb, aa float64
+			for sx := span.start[col]; sx < span.end[col]; sx++ {
+				w := min(r, float64(sx+1)) - max(l, float64(sx))
+				off := (sx - minX) * 4
+				a := uint32(pixRow[off+3])
+				if a == 0 {
+					continue
+				}
+				r16 := (uint32(pixRow[off]) * 0x101 * a) / 0xff
+				g16 := (uint32(pixRow[off+1]) * 0x101 * a) / 0xff
+				b16 := (uint32(pixRow[off+2]) * 0x101 * a) / 0xff
+				a16 := a * 0x101
+				rr += float64(r16) * w
+				gg += float64(g16) * w
+				bb += float64(b16) * w
+				aa += float64(a16) * w
+			}
+			d := rowBase + col*4
+			horiz[d], horiz[d+1], horiz[d+2], horiz[d+3] = rr, gg, bb, aa
+		}
+	}
+}
+
+func rasterHorizRGBA(rgba *image.RGBA, crop image.Rectangle, span rasterXSpan, width int, horiz []float64) {
+	minX := rgba.Rect.Min.X
+	for sy := 0; sy < crop.Dy(); sy++ {
+		pixRow := rgba.Pix[(crop.Min.Y+sy-rgba.Rect.Min.Y)*rgba.Stride:]
+		rowBase := sy * width * 4
+		for col := 0; col < width; col++ {
+			l, r := span.left[col], span.right[col]
+			var rr, gg, bb, aa float64
+			for sx := span.start[col]; sx < span.end[col]; sx++ {
+				w := min(r, float64(sx+1)) - max(l, float64(sx))
+				off := (sx - minX) * 4
+				a := uint32(pixRow[off+3])
+				if a == 0 {
+					continue
+				}
+				rr += float64(uint32(pixRow[off])*0x101) * w
+				gg += float64(uint32(pixRow[off+1])*0x101) * w
+				bb += float64(uint32(pixRow[off+2])*0x101) * w
+				aa += float64(a*0x101) * w
+			}
+			d := rowBase + col*4
+			horiz[d], horiz[d+1], horiz[d+2], horiz[d+3] = rr, gg, bb, aa
+		}
+	}
+}
+
+func rasterHorizGeneric(src image.Image, crop image.Rectangle, span rasterXSpan, width int, horiz []float64) {
+	for sy := 0; sy < crop.Dy(); sy++ {
+		srcY := crop.Min.Y + sy
+		rowBase := sy * width * 4
+		for col := 0; col < width; col++ {
+			l, r := span.left[col], span.right[col]
+			var rr, gg, bb, aa float64
+			for sx := span.start[col]; sx < span.end[col]; sx++ {
+				w := min(r, float64(sx+1)) - max(l, float64(sx))
+				pr, pg, pb, pa := src.At(sx, srcY).RGBA()
+				rr += float64(pr) * w
+				gg += float64(pg) * w
+				bb += float64(pb) * w
+				aa += float64(pa) * w
+			}
+			d := rowBase + col*4
+			horiz[d], horiz[d+1], horiz[d+2], horiz[d+3] = rr, gg, bb, aa
+		}
+	}
+}
+
+func rasterVertical(horiz []float64, span rasterXSpan, srcH, width, height int, result *image.NRGBA) {
+	scaleY := float64(srcH) / float64(height)
+	maxY := float64(srcH)
+	for row := 0; row < height; row++ {
+		top := float64(row) * scaleY
+		bottom := min(maxY, float64(row+1)*scaleY)
+		yStart := max(0, min(srcH, int(math.Floor(top))))
+		yEnd := max(yStart, min(srcH, int(math.Ceil(bottom))))
+		dy := bottom - top
+		dstRow := row * result.Stride
+		for col := 0; col < width; col++ {
+			var red, green, blue, alpha float64
+			for sy := yStart; sy < yEnd; sy++ {
+				wy := min(bottom, float64(sy+1)) - max(top, float64(sy))
+				h := (sy*width + col) * 4
+				red += horiz[h] * wy
+				green += horiz[h+1] * wy
+				blue += horiz[h+2] * wy
+				alpha += horiz[h+3] * wy
+			}
+			if alpha > 0 {
+				area := (span.right[col] - span.left[col]) * dy
+				off := dstRow + col*4
+				result.Pix[off] = uint8(math.Round(red / alpha * 255))
+				result.Pix[off+1] = uint8(math.Round(green / alpha * 255))
+				result.Pix[off+2] = uint8(math.Round(blue / alpha * 255))
+				result.Pix[off+3] = uint8(math.Round(alpha / area / 257))
+			}
+		}
+	}
+}
+
 func (img *Image) Raster(crop image.Rectangle, width, height int) *image.NRGBA {
 	result := image.NewNRGBA(image.Rect(0, 0, max(width, 0), max(height, 0)))
 	if img == nil || img.Pixels == nil || width <= 0 || height <= 0 {
@@ -146,28 +279,17 @@ func (img *Image) Raster(crop image.Rectangle, width, height int) *image.NRGBA {
 	if crop.Empty() {
 		return result
 	}
-	for row := 0; row < height; row++ {
-		top := float64(crop.Min.Y) + float64(row)*float64(crop.Dy())/float64(height)
-		bottom := float64(crop.Min.Y) + float64(row+1)*float64(crop.Dy())/float64(height)
-		for col := 0; col < width; col++ {
-			left := float64(crop.Min.X) + float64(col)*float64(crop.Dx())/float64(width)
-			right := float64(crop.Min.X) + float64(col+1)*float64(crop.Dx())/float64(width)
-			var red, green, blue, alpha float64
-			for sourceY := int(math.Floor(top)); sourceY < int(math.Ceil(bottom)); sourceY++ {
-				for sourceX := int(math.Floor(left)); sourceX < int(math.Ceil(right)); sourceX++ {
-					weight := (math.Min(right, float64(sourceX+1)) - math.Max(left, float64(sourceX))) * (math.Min(bottom, float64(sourceY+1)) - math.Max(top, float64(sourceY)))
-					rr, gg, bb, aa := img.Pixels.At(sourceX, sourceY).RGBA()
-					red += float64(rr) * weight
-					green += float64(gg) * weight
-					blue += float64(bb) * weight
-					alpha += float64(aa) * weight
-				}
-			}
-			if alpha > 0 {
-				area := (right - left) * (bottom - top)
-				result.SetNRGBA(col, row, color.NRGBA{R: uint8(math.Round(red / alpha * 255)), G: uint8(math.Round(green / alpha * 255)), B: uint8(math.Round(blue / alpha * 255)), A: uint8(math.Round(alpha / area / 257))})
-			}
-		}
+	srcH := crop.Dy()
+	horiz := make([]float64, srcH*width*4)
+	span := computeRasterXSpans(crop, width)
+	switch src := img.Pixels.(type) {
+	case *image.NRGBA:
+		rasterHorizNRGBA(src, crop, span, width, horiz)
+	case *image.RGBA:
+		rasterHorizRGBA(src, crop, span, width, horiz)
+	default:
+		rasterHorizGeneric(src, crop, span, width, horiz)
 	}
+	rasterVertical(horiz, span, srcH, width, height, result)
 	return result
 }

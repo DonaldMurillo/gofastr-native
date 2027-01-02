@@ -387,7 +387,7 @@ func validateBoundKey(field, key, want string, scopes localScopes) error {
 
 // validateViewLocal checks a node's LocalMutation and Bindings against the
 // scopes that enclose it, its own LocalState included.
-func validateViewLocal(node View, root bool, scopes localScopes) error {
+func validateViewLocal(node *View, root bool, scopes localScopes) error {
 	if m := node.LocalMutation; m != nil {
 		switch node.Kind {
 		case ViewButton:

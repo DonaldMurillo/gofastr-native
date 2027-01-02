@@ -18,11 +18,13 @@ type Node struct {
 	mounted  bool
 	order    uint64 // mount order, for focus traps
 
-	size   layout.Size
-	offset layout.Point // relative to the parent's origin
-	frame  uint64       // the frame this node was last laid out in
-	rect   layout.Rect  // absolute, after resolve
-	clip   layout.Rect  // visible part of rect
+	size            layout.Size
+	offset          layout.Point // relative to the parent's origin
+	frame           uint64       // the frame this node was last laid out in
+	rect            layout.Rect  // absolute, after resolve
+	clip            layout.Rect  // visible part of rect
+	lastConstraints layout.Constraints
+	layoutMemoValid bool
 }
 
 // Widget returns the node's current description.
@@ -87,24 +89,38 @@ func (n *Node) Place(i int, at layout.Point) { n.children[i].offset = at }
 // against the current ones. Builder widgets call it before laying their
 // children out.
 func (n *Node) SetChildren(children []Element) {
+	n.layoutMemoValid = false
 	n.tree.reconcileChildren(n, children)
 }
 
 func (n *Node) layout(c layout.Constraints) layout.Size {
+	if n.frame == n.tree.frame && n.layoutMemoValid && n.lastConstraints == c {
+		n.offset = layout.Point{}
+		return n.size
+	}
 	n.frame = n.tree.frame
 	n.offset = layout.Point{}
 	n.size = c.Constrain(n.widget.Layout(n, c))
+	n.lastConstraints = c
+	n.layoutMemoValid = true
 	return n.size
+}
+
+func resolveWidget(w Widget) (Widget, reflect.Type) {
+	if w == nil {
+		w = emptyWidget{}
+	}
+	return w, reflect.TypeOf(w)
 }
 
 // reconcile returns the node for e, reusing old when the widget type and key
 // match.
 func (t *Tree) reconcile(parent, old *Node, e Element) *Node {
-	w := e.Widget
-	if w == nil {
-		w = emptyWidget{}
-	}
-	kind := reflect.TypeOf(w)
+	w, kind := resolveWidget(e.Widget)
+	return t.reconcileWithKind(parent, old, e, w, kind)
+}
+
+func (t *Tree) reconcileWithKind(parent, old *Node, e Element, w Widget, kind reflect.Type) *Node {
 	n := old
 	if n == nil || n.kind != kind || n.key != e.Key {
 		if n != nil {
@@ -117,6 +133,7 @@ func (t *Tree) reconcile(parent, old *Node, e Element) *Node {
 		}
 	}
 	n.widget = w
+	n.layoutMemoValid = false
 	if _, builds := w.(Builder); !builds {
 		t.reconcileChildren(n, e.Children)
 	}
@@ -129,18 +146,76 @@ type childKey struct {
 	pos  int // position among unkeyed siblings; -1 when keyed
 }
 
-func keyOf(e Element, pos int) childKey {
-	w := e.Widget
-	if w == nil {
-		w = emptyWidget{}
+func hasDuplicateElementKeys(elements []Element, kinds []reflect.Type) bool {
+	if len(elements) <= 16 {
+		for i := range elements {
+			if elements[i].Key == "" {
+				continue
+			}
+			for j := i + 1; j < len(elements); j++ {
+				if elements[j].Key == elements[i].Key && kinds[j] == kinds[i] {
+					return true
+				}
+			}
+		}
+		return false
 	}
-	if e.Key != "" {
-		return childKey{reflect.TypeOf(w), e.Key, -1}
+	seen := make(map[childKey]struct{}, len(elements))
+	for i := range elements {
+		if elements[i].Key == "" {
+			continue
+		}
+		ck := childKey{kinds[i], elements[i].Key, -1}
+		if _, dup := seen[ck]; dup {
+			return true
+		}
+		seen[ck] = struct{}{}
 	}
-	return childKey{reflect.TypeOf(w), "", pos}
+	return false
+}
+
+func (t *Tree) tryReconcileChildrenInPlace(n *Node, elements []Element) bool {
+	if len(n.children) != len(elements) {
+		return false
+	}
+	var kindsBuf [16]reflect.Type
+	kinds := kindsBuf[:0]
+	if len(elements) > len(kindsBuf) {
+		kinds = make([]reflect.Type, 0, len(elements))
+	}
+	hasKey := false
+	for i := range elements {
+		_, kind := resolveWidget(elements[i].Widget)
+		kinds = append(kinds, kind)
+		c := n.children[i]
+		if c.kind != kind || c.key != elements[i].Key {
+			return false
+		}
+		if elements[i].Key != "" {
+			hasKey = true
+		}
+	}
+	if hasKey && hasDuplicateElementKeys(elements, kinds) {
+		return false
+	}
+	for i, e := range elements {
+		w := e.Widget
+		if w == nil {
+			w = emptyWidget{}
+		}
+		n.children[i] = t.reconcileWithKind(n, n.children[i], e, w, kinds[i])
+	}
+	return true
 }
 
 func (t *Tree) reconcileChildren(n *Node, elements []Element) {
+	if len(n.children) == 0 && len(elements) == 0 {
+		return
+	}
+	if t.tryReconcileChildrenInPlace(n, elements) {
+		return
+	}
+
 	old := make(map[childKey]*Node, len(n.children))
 	unkeyed := 0
 	for _, c := range n.children {
@@ -154,13 +229,15 @@ func (t *Tree) reconcileChildren(n *Node, elements []Element) {
 	next := make([]*Node, len(elements))
 	unkeyed = 0
 	for i, e := range elements {
-		k := keyOf(e, unkeyed)
+		w, kind := resolveWidget(e.Widget)
+		k := childKey{kind, e.Key, -1}
 		if e.Key == "" {
+			k.pos = unkeyed
 			unkeyed++
 		}
 		prev := old[k]
 		delete(old, k) // a duplicate key gets a fresh node
-		next[i] = t.reconcile(n, prev, e)
+		next[i] = t.reconcileWithKind(n, prev, e, w, kind)
 	}
 	for _, c := range old {
 		t.unmount(c)

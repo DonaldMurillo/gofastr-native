@@ -44,7 +44,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		if screen.Protection.LockRoute == screen.Route {
 			return Screen{}, definitionAt(route.Path, "protection", errors.New("nativeui: a protected screen needs a separate lock route"))
 		}
-		if _, err := app.Resolve(screen.Protection.LockRoute); err != nil {
+		if err := app.validateDestination(screen.Protection.LockRoute); err != nil {
 			return Screen{}, definitionAt(route.Path, "protection", err)
 		}
 		if screen.Form != nil && screen.Form.Draft != nil {
@@ -82,7 +82,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		composer.LeadingActions = cloneComposerActions(composer.LeadingActions)
 		composer.TrailingActions = cloneComposerActions(composer.TrailingActions)
 		if composer.Header != nil {
-			header := cloneView(*composer.Header)
+			header := cloneViewPtr(composer.Header)
 			composer.Header = &header
 		}
 		if len(composer.Triggers) > 0 {
@@ -123,7 +123,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		if action.WindowRoute == "" {
 			continue
 		}
-		target, err := app.Resolve(action.WindowRoute)
+		target, err := app.resolveRouteOnly(action.WindowRoute)
 		if err != nil || target.Path != action.WindowRoute || strings.ContainsAny(target.Path, "{}") {
 			return Screen{}, definitionAt(route.Path, "actions", fmt.Errorf("nativeui: action %q requires a registered literal window route", action.ID))
 		}
@@ -148,7 +148,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 			if row.Destination == "" && (row.Disabled || screen.List.ReorderAction != "" || screen.List.Selection != nil || len(row.LeadingActions)+len(row.TrailingActions) != 0) {
 				continue
 			}
-			if _, err := app.Resolve(row.Destination); err != nil {
+			if err := app.validateDestination(row.Destination); err != nil {
 				return Screen{}, definitionAt(route.Path, "row-destination", fmt.Errorf("nativeui: invalid row destination: %w", err))
 			}
 		}
@@ -156,7 +156,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	if table := screen.Table; table != nil {
 		for _, row := range table.Rows {
 			if row.Destination != "" {
-				if _, err := app.Resolve(row.Destination); err != nil {
+				if err := app.validateDestination(row.Destination); err != nil {
 					return Screen{}, definitionAt(route.Path, "row-destination", fmt.Errorf("nativeui: invalid table row destination: %w", err))
 				}
 			}
@@ -199,22 +199,14 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		screen.requireAvailable(CapabilityRichText)
 	}
 	if screen.View != nil {
-		var dests []string
-		viewDestinations(*screen.View, &dests)
-		for _, dest := range dests {
-			if _, err := app.Resolve(dest); err != nil {
-				return Screen{}, definitionAt(route.Path, "view", fmt.Errorf("nativeui: invalid view destination: %w", err))
-			}
+		if err := app.validateViewDestinations(screen.View); err != nil {
+			return Screen{}, definitionAt(route.Path, "view", fmt.Errorf("nativeui: invalid view destination: %w", err))
 		}
 		screen.requireAvailable(CapabilityView)
 	}
 	if screen.Composer != nil && screen.Composer.Header != nil {
-		var dests []string
-		viewDestinations(*screen.Composer.Header, &dests)
-		for _, dest := range dests {
-			if _, err := app.Resolve(dest); err != nil {
-				return Screen{}, definitionAt(route.Path, "composer", fmt.Errorf("nativeui: invalid composer header destination: %w", err))
-			}
+		if err := app.validateViewDestinations(screen.Composer.Header); err != nil {
+			return Screen{}, definitionAt(route.Path, "composer", fmt.Errorf("nativeui: invalid composer header destination: %w", err))
 		}
 	}
 	if screen.List != nil && screen.List.Grid != nil {
@@ -225,18 +217,18 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	}
 	for _, preview := range screen.Images {
 		if preview.Destination != "" {
-			if _, err := app.Resolve(preview.Destination); err != nil {
+			if err := app.validateDestination(preview.Destination); err != nil {
 				return Screen{}, definitionAt(route.Path, "images", fmt.Errorf("nativeui: invalid image destination: %w", err))
 			}
 		}
 	}
 	for _, attachment := range screen.Attachments {
-		if _, err := app.Resolve(attachment.Destination); err != nil {
+		if err := app.validateDestination(attachment.Destination); err != nil {
 			return Screen{}, definitionAt(route.Path, "attachments", fmt.Errorf("nativeui: invalid attachment destination: %w", err))
 		}
 	}
 	if screen.FilePreview != nil {
-		if _, err := app.Resolve(screen.FilePreview.File.Destination); err != nil {
+		if err := app.validateDestination(screen.FilePreview.File.Destination); err != nil {
 			return Screen{}, definitionAt(route.Path, "file-preview", fmt.Errorf("nativeui: invalid file preview destination: %w", err))
 		}
 	}
@@ -249,18 +241,159 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	return screen, nil
 }
 
+func (app *App) indexRoute(index int, pattern string) {
+	segments := strings.Split(pattern, "/")
+	isParam := make([]bool, len(segments))
+	paramKey := make([]string, len(segments))
+	paramCount := 0
+	for i, seg := range segments {
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") && len(seg) > 2 {
+			isParam[i] = true
+			paramKey[i] = seg[1 : len(seg)-1]
+			paramCount++
+		}
+	}
+	if paramCount == 0 {
+		for _, cr := range app.paramRoutes {
+			if _, ok := matchCompiled(cr, pattern, false); ok {
+				return
+			}
+		}
+		app.literalRoutes[pattern] = index
+		return
+	}
+	app.paramRoutes = append(app.paramRoutes, compiledRoute{
+		index:      index,
+		segments:   segments,
+		isParam:    isParam,
+		paramKey:   paramKey,
+		paramCount: paramCount,
+	})
+}
+
+func (app *App) matchRoute(path string, wantParams bool) (int, map[string]string, bool) {
+	if idx, ok := app.literalRoutes[path]; ok {
+		if wantParams {
+			return idx, make(map[string]string), true
+		}
+		return idx, nil, true
+	}
+	for i := range app.paramRoutes {
+		if params, ok := matchCompiled(app.paramRoutes[i], path, wantParams); ok {
+			return app.paramRoutes[i].index, params, true
+		}
+	}
+	return -1, nil, false
+}
+
+func matchCompiled(cr compiledRoute, path string, wantParams bool) (map[string]string, bool) {
+	if len(path) == 0 || path[0] != '/' {
+		return nil, false
+	}
+	rest := path[1:]
+	n := len(cr.segments)
+	for i := 1; i < n; i++ {
+		var seg string
+		if i < n-1 {
+			slash := strings.IndexByte(rest, '/')
+			if slash < 0 {
+				return nil, false
+			}
+			seg = rest[:slash]
+			rest = rest[slash+1:]
+		} else {
+			if strings.IndexByte(rest, '/') >= 0 {
+				return nil, false
+			}
+			seg = rest
+		}
+		if cr.isParam[i] {
+			if seg == "" {
+				return nil, false
+			}
+		} else if seg != cr.segments[i] {
+			return nil, false
+		}
+	}
+	if !wantParams {
+		return nil, true
+	}
+	params := make(map[string]string, cr.paramCount)
+	rest = path[1:]
+	for i := 1; i < n; i++ {
+		var seg string
+		if i < n-1 {
+			slash := strings.IndexByte(rest, '/')
+			seg = rest[:slash]
+			rest = rest[slash+1:]
+		} else {
+			seg = rest
+		}
+		if cr.isParam[i] {
+			params[cr.paramKey[i]] = seg
+		}
+	}
+	return params, true
+}
+
+func (app *App) hasDestination(destination string) bool {
+	return app.validateDestination(destination) == nil
+}
+
+func (app *App) validateDestination(destination string) error {
+	_, err := app.resolveRouteOnly(destination)
+	return err
+}
+
+func (app *App) validateViewDestinations(node *View) error {
+	if node.Destination != "" {
+		if err := app.validateDestination(node.Destination); err != nil {
+			return err
+		}
+	}
+	for i := range node.Children {
+		if err := app.validateViewDestinations(&node.Children[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (app *App) resolveRouteOnly(destination string) (Route, error) {
+	if len(destination) == 0 || len(destination) > 4096 || destination[0] != '/' || strings.IndexByte(destination, '#') >= 0 {
+		return Route{}, ErrInvalidRoute
+	}
+	if strings.IndexByte(destination, '?') < 0 && strings.IndexByte(destination, '%') < 0 {
+		if !validRoute(destination) {
+			return Route{}, ErrInvalidRoute
+		}
+		if idx, _, ok := app.matchRoute(destination, false); ok {
+			return app.routes[idx], nil
+		}
+		return Route{}, ErrScreenNotFound
+	}
+	route, _, err := app.resolveWithParams(destination, nil, false)
+	return route, err
+}
+
 func (app *App) resolve(destination string, values map[string]string) (Route, Request, error) {
+	return app.resolveWithParams(destination, values, true)
+}
+
+func (app *App) resolveWithParams(destination string, values map[string]string, wantParams bool) (Route, Request, error) {
 	parsed, err := url.ParseRequestURI(destination)
 	if err != nil || len(destination) > 4096 || parsed.IsAbs() || parsed.Host != "" || !validRoute(parsed.Path) || strings.Contains(destination, "#") {
 		return Route{}, Request{}, ErrInvalidRoute
 	}
-	merged := make(map[string]string)
-	query, err := url.ParseQuery(parsed.RawQuery)
-	if err != nil {
-		return Route{}, Request{}, ErrInvalidRoute
-	}
-	for key, items := range query {
-		merged[key] = items[len(items)-1]
+	merged := make(map[string]string, len(values))
+	if parsed.RawQuery != "" {
+		query, err := url.ParseQuery(parsed.RawQuery)
+		if err != nil {
+			return Route{}, Request{}, ErrInvalidRoute
+		}
+		for key, items := range query {
+			merged[key] = items[len(items)-1]
+		}
 	}
 	for key, value := range values {
 		merged[key] = value
@@ -275,11 +408,8 @@ func (app *App) resolve(destination string, values map[string]string) (Route, Re
 	if len(merged) > 128 || size > 8<<20 {
 		return Route{}, Request{}, ErrInvalidValues
 	}
-	for _, route := range app.routes {
-		params, matches := match(route.Path, parsed.Path)
-		if matches {
-			return route, Request{Route: destination, Params: params, Values: merged}, nil
-		}
+	if idx, params, ok := app.matchRoute(parsed.Path, wantParams); ok {
+		return app.routes[idx], Request{Route: destination, Params: params, Values: merged}, nil
 	}
 	return Route{}, Request{}, ErrScreenNotFound
 }
@@ -288,31 +418,22 @@ func validRoute(route string) bool {
 	if !strings.HasPrefix(route, "/") || strings.ContainsAny(route, "?#\\") || strings.Contains(route, "//") || strings.IndexFunc(route, unicode.IsControl) >= 0 {
 		return false
 	}
-	for _, segment := range strings.Split(route, "/") {
-		if segment == "." || segment == ".." {
+	rest := route[1:]
+	for {
+		slash := strings.IndexByte(rest, '/')
+		seg := rest
+		if slash >= 0 {
+			seg = rest[:slash]
+		}
+		if seg == "." || seg == ".." {
 			return false
 		}
+		if slash < 0 {
+			break
+		}
+		rest = rest[slash+1:]
 	}
 	return true
-}
-
-func match(pattern, destination string) (map[string]string, bool) {
-	expected, actual := strings.Split(pattern, "/"), strings.Split(destination, "/")
-	if len(expected) != len(actual) {
-		return nil, false
-	}
-	params := make(map[string]string)
-	for index, segment := range expected {
-		if strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") && len(segment) > 2 {
-			if actual[index] == "" {
-				return nil, false
-			}
-			params[segment[1:len(segment)-1]] = actual[index]
-		} else if segment != actual[index] {
-			return nil, false
-		}
-	}
-	return params, true
 }
 
 func decodeValues(payload string) (map[string]string, error) {

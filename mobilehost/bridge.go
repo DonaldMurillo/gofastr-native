@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // The bridge protocol. The page's bridge.js hands every same-origin
@@ -34,6 +35,11 @@ type BridgeRequest struct {
 	Headers [][2]string `json:"headers"`
 	// Body is base64 (standard alphabet); empty for no body.
 	Body string `json:"body,omitempty"`
+	// TextBody carries a UTF-8 JSON or text request body without base64 encoding.
+	TextBody string `json:"textBody,omitempty"`
+	// AcceptTextBody advertises that the caller understands BridgeReply.TextBody
+	// for UTF-8 JSON and text responses.
+	AcceptTextBody bool `json:"acceptTextBody,omitempty"`
 	// Navigate marks a native form submission: the shell shows the
 	// answer as the page's new document instead of returning it to JS.
 	Navigate bool `json:"navigate,omitempty"`
@@ -48,6 +54,7 @@ type BridgeReply struct {
 	Status     int         `json:"status,omitempty"`
 	Headers    [][2]string `json:"headers,omitempty"`
 	Body       string      `json:"body,omitempty"`
+	TextBody   string      `json:"textBody,omitempty"`
 	URL        string      `json:"url,omitempty"`
 	Redirected bool        `json:"redirected,omitempty"`
 	Navigate   bool        `json:"navigate,omitempty"`
@@ -74,6 +81,18 @@ func (h *Host) Bridge(msg string) string {
 	return string(mustJSON(h.bridge(ctx, msg)))
 }
 
+func isUTF8TextBody(contentType string, body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	media, _, _ := strings.Cut(contentType, ";")
+	media = strings.ToLower(strings.TrimSpace(media))
+	if media != "application/json" && !strings.HasPrefix(media, "text/") && !strings.HasSuffix(media, "+json") {
+		return false
+	}
+	return utf8.Valid(body)
+}
+
 func (h *Host) bridge(ctx context.Context, msg string) BridgeReply {
 	if len(msg) > maxBridgeMessage {
 		return BridgeReply{Error: "message too large"}
@@ -83,9 +102,15 @@ func (h *Host) bridge(ctx context.Context, msg string) BridgeReply {
 		return BridgeReply{Error: "malformed bridge message"}
 	}
 	fail := func(s string) BridgeReply { return BridgeReply{ID: in.ID, Navigate: in.Navigate, Error: s} }
-	body, err := base64.StdEncoding.DecodeString(in.Body)
-	if err != nil {
-		return fail("malformed body")
+	var body []byte
+	if in.Body != "" {
+		decoded, err := base64.StdEncoding.DecodeString(in.Body)
+		if err != nil {
+			return fail("malformed body")
+		}
+		body = decoded
+	} else if in.TextBody != "" {
+		body = []byte(in.TextBody)
 	}
 	hdr := http.Header{}
 	for _, kv := range in.Headers {
@@ -104,7 +129,11 @@ func (h *Host) bridge(ctx context.Context, msg string) BridgeReply {
 		URL:        resp.URL,
 		Redirected: resp.Redirected,
 		Navigate:   in.Navigate,
-		Body:       base64.StdEncoding.EncodeToString(resp.Body),
+	}
+	if in.AcceptTextBody && !in.Navigate && isUTF8TextBody(resp.Header.Get("Content-Type"), resp.Body) {
+		out.TextBody = string(resp.Body)
+	} else {
+		out.Body = base64.StdEncoding.EncodeToString(resp.Body)
 	}
 	if h.cfg.Origin == DefaultOrigin {
 		out.AndroidSnapshot = androidSnapshotCommand(in, hdr, body, resp)

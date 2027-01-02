@@ -49,8 +49,7 @@ func (m Method) Next(s string) (unit string, width int) {
 		return s[:1], 1
 	}
 	if m == Graphemes {
-		n := graphemeLen(s)
-		return s[:n], clusterWidth(s[:n])
+		return graphemeUnit(s)
 	}
 	return codepointUnit(s)
 }
@@ -58,10 +57,15 @@ func (m Method) Next(s string) (unit string, width int) {
 // Width returns the number of columns s takes.
 func (m Method) Width(s string) int {
 	total := 0
-	for s != "" {
-		unit, w := m.Next(s)
+	for i := 0; i < len(s); {
+		if c := s[i]; c >= 0x20 && c < 0x7f && (i+1 == len(s) || s[i+1] < 0x80) {
+			total++
+			i++
+			continue
+		}
+		unit, w := m.Next(s[i:])
 		total += w
-		s = s[len(unit):]
+		i += len(unit)
 	}
 	return total
 }
@@ -117,27 +121,3 @@ const (
 	vs15 = '︎' // text presentation selector
 	vs16 = '️' // emoji presentation selector
 )
-
-// clusterWidth follows the mode 2027 convention: the widest code point in
-// the cluster, with presentation selectors overriding emoji bases and a
-// regional indicator pair taking two columns.
-func clusterWidth(cluster string) int {
-	first, n := utf8.DecodeRuneInString(cluster)
-	fp := lookup(first)
-	width := fp.width()
-	regional := fp.gcb() == gcbRegional
-	for _, r := range cluster[n:] {
-		switch {
-		case r == vs16 && fp.isEmoji():
-			return 2
-		case r == vs15 && fp.isEmoji():
-			return 1
-		}
-		p := lookup(r)
-		if regional && p.gcb() == gcbRegional {
-			return 2
-		}
-		width = max(width, p.width())
-	}
-	return width
-}

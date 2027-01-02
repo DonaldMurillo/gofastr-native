@@ -62,6 +62,7 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -101,6 +102,7 @@ final class ViewTree {
     private final Set<String> seenOneShotAnimIds = new HashSet<>();
     private final Map<String, MountedNode> mountedById = new HashMap<>();
     private final List<MountedNode> motionNodes = new ArrayList<>();
+    private final List<MountedNode> sequenceNodes = new ArrayList<>();
     private MountedNode rootMounted = null;
     /** The tree Go sent; the tree mounted has local state resolved into it. */
     private JSONObject currentTree = null;
@@ -111,7 +113,6 @@ final class ViewTree {
     java.util.function.DoubleSupplier sequenceClock = () -> android.os.SystemClock.uptimeMillis();
     private JSONObject currentTheme = null;
     private String lastThemeSerialized = "";
-    private String lastSerialized = "";
     private boolean dragActive = false;
     private long lastDragEndMs = 0L;
     private boolean scrubActive = false;
@@ -139,7 +140,6 @@ final class ViewTree {
 
     private static final class MountedNode {
         JSONObject node;
-        String serialized;
         final String key;
         final String kind;
         View view;
@@ -161,7 +161,7 @@ final class ViewTree {
         boolean motionPressActive = false;
         boolean motionDragging = false;
         ValueAnimator motionAnimator = null;
-        String appliedAnimKey = "";
+        JSONObject appliedAnim = null;
         /** A disabled gestured node keeps its touches but sends no action from touch, keys or TalkBack. */
         boolean actionsDisabled = false;
         String hint = "";
@@ -175,9 +175,8 @@ final class ViewTree {
         Drawable nativeBackground;
         int[] nativePadding;
 
-        MountedNode(JSONObject node, String serialized, View view) {
+        MountedNode(JSONObject node, View view) {
             this.node = node;
-            this.serialized = serialized;
             String id = node.optString("id", "");
             this.key = id.isEmpty() ? null : id;
             this.kind = node.optString("kind", "box");
@@ -374,11 +373,11 @@ final class ViewTree {
         // Go's tree is the authority: a node shown early in a dropped place goes back first.
         restorePendingPlacement(false);
         String themeKey = themeKey(theme);
-        String serialized = (viewNode == null ? "" : viewNode.toString()) + "|" + themeKey;
-        if (serialized.equals(lastSerialized) && (viewNode == null || rootMounted != null)) {
+        if (jsonNodeEquals(viewNode, currentTree) && themeKey.equals(lastThemeSerialized)
+                && (viewNode == null || rootMounted != null)) {
             return;
         }
-        reconcileTree(viewNode, theme, themeKey, serialized);
+        reconcileTree(viewNode, theme, themeKey);
         root.post(this::reviewDragAfterReconcile);
     }
 
@@ -387,7 +386,6 @@ final class ViewTree {
         String nextThemeKey = themeKey(currentTheme);
         if (!nextThemeKey.equals(lastThemeSerialized)) {
             lastThemeSerialized = nextThemeKey;
-            lastSerialized = (currentTree == null ? "" : currentTree.toString()) + "|" + nextThemeKey;
         }
         restyleTextInputs(rootMounted);
     }
@@ -402,18 +400,16 @@ final class ViewTree {
             return false;
         }
         String themeKey = themeKey(currentTheme);
-        String serialized = nextTree.toString() + "|" + themeKey;
-        reconcileTree(nextTree, currentTheme, themeKey, serialized);
+        reconcileTree(nextTree, currentTheme, themeKey);
         root.post(this::reviewDragAfterReconcile);
         return true;
     }
 
-    private void reconcileTree(JSONObject viewNode, JSONObject theme, String themeKey, String serialized) {
+    private void reconcileTree(JSONObject viewNode, JSONObject theme, String themeKey) {
         rebuilding = true;
         try {
             currentTree = viewNode;
             currentTheme = theme;
-            lastSerialized = serialized;
             boolean themeChanged = !themeKey.equals(lastThemeSerialized);
             if (themeChanged) {
                 lastThemeSerialized = themeKey;
@@ -525,7 +521,7 @@ final class ViewTree {
     /** Mounts the current tree again with the store's values. */
     private void showLocal() {
         if (currentTree == null || localStore == null) return;
-        reconcileTree(currentTree, currentTheme, lastThemeSerialized, lastSerialized);
+        reconcileTree(currentTree, currentTheme, lastThemeSerialized);
     }
 
     /** Runs a tap or hold's LocalMutation, then its action; reports whether either ran. */
@@ -538,25 +534,26 @@ final class ViewTree {
         return true;
     }
 
-    private void collectSequences(MountedNode m, List<MountedNode> out) {
+    private void collectSequences(MountedNode m) {
         if (m == null) return;
-        if (hasSequence(m.node)) out.add(m);
-        for (MountedNode child : m.children) collectSequences(child, out);
+        if (hasSequence(m.node)) sequenceNodes.add(m);
+        for (MountedNode child : m.children) collectSequences(child);
     }
 
     private List<JSONObject> sequenceAnims(List<MountedNode> nodes) {
-        List<JSONObject> anims = new ArrayList<>();
+        List<JSONObject> anims = new ArrayList<>(nodes.size());
         for (MountedNode m : nodes) anims.add(m.node.optJSONObject("animation"));
         return anims;
     }
 
     /** Starts sequences that appeared, changed or whose trigger moved, and shows each pose. */
     private void syncSequences() {
-        List<MountedNode> nodes = new ArrayList<>();
-        collectSequences(rootMounted, nodes);
-        seqRunner.sync(sequenceAnims(nodes), sequenceClock.getAsDouble(), isReducedMotion());
+        // Nodes register children first; completions run in tree order.
+        sequenceNodes.clear();
+        collectSequences(rootMounted);
+        seqRunner.sync(sequenceAnims(sequenceNodes), sequenceClock.getAsDouble(), isReducedMotion());
         double now = sequenceClock.getAsDouble();
-        for (MountedNode m : nodes) applySeqPose(m, now);
+        for (MountedNode m : sequenceNodes) applySeqPose(m, now);
         scheduleSequences();
     }
 
@@ -579,9 +576,7 @@ final class ViewTree {
     void stepSequences() {
         double now = sequenceClock.getAsDouble();
         List<SeqRunner.Due> due = seqRunner.step(now);
-        List<MountedNode> nodes = new ArrayList<>();
-        collectSequences(rootMounted, nodes);
-        for (MountedNode m : nodes) applySeqPose(m, now);
+        for (MountedNode m : sequenceNodes) applySeqPose(m, now);
         for (SeqRunner.Due d : due) {
             // Each completion may change local state and mount the tree again, which can restart the run.
             SeqRunner.Run run = seqRunner.current(d);
@@ -673,6 +668,7 @@ final class ViewTree {
             scrollViewsById.clear();
             mountedById.clear();
             motionNodes.clear();
+            sequenceNodes.clear();
             sizedNodes.clear();
             mountedOverlays.clear();
             syncOverlays();
@@ -686,7 +682,6 @@ final class ViewTree {
             lastThemeSerialized = "";
             root.removeAllViews();
             root.setBackground(null);
-            lastSerialized = "";
         } finally {
             rebuilding = false;
         }
@@ -854,74 +849,73 @@ final class ViewTree {
     }
 
     private MountedNode reconcileNode(MountedNode existing, JSONObject nextNode) {
-        String nextSer = nextNode.toString();
         if (existing != null && canPatchInPlace(existing.node, nextNode)) {
-            if (nextSer.equals(existing.serialized)) {
+            if (existing.node == nextNode || jsonNodeEquals(existing.node, nextNode)) {
                 registerSubtree(existing);
                 return existing;
             }
-            patchNodeInPlace(existing, nextNode, nextSer);
+            patchNodeInPlace(existing, nextNode);
             return existing;
         }
         if (existing != null) {
             discardMountedSubtree(existing);
         }
-        return buildMountedNode(nextNode, nextSer);
+        return buildMountedNode(nextNode);
     }
 
-    private MountedNode buildMountedNode(JSONObject node, String serialized) {
+    private MountedNode buildMountedNode(JSONObject node) {
         String kind = node.optString("kind", "box");
         MountedNode mounted;
         switch (kind) {
             case "vstack":
-                mounted = buildMountedStack(node, serialized, LinearLayout.VERTICAL);
+                mounted = buildMountedStack(node, LinearLayout.VERTICAL);
                 break;
             case "hstack":
-                mounted = buildMountedStack(node, serialized, LinearLayout.HORIZONTAL);
+                mounted = buildMountedStack(node, LinearLayout.HORIZONTAL);
                 break;
             case "zstack":
-                mounted = buildMountedZStack(node, serialized);
+                mounted = buildMountedZStack(node);
                 break;
             case "scroll":
-                mounted = buildMountedScroll(node, serialized);
+                mounted = buildMountedScroll(node);
                 break;
             case "spacer":
-                mounted = new MountedNode(node, serialized, new SpacerView(context));
+                mounted = new MountedNode(node, new SpacerView(context));
                 break;
             case "text":
-                mounted = new MountedNode(node, serialized, buildText(node));
+                mounted = new MountedNode(node, buildText(node));
                 break;
             case "button":
-                mounted = new MountedNode(node, serialized, buildButton(node));
+                mounted = new MountedNode(node, buildButton(node));
                 break;
             case "badge":
-                mounted = new MountedNode(node, serialized, buildBadge(node));
+                mounted = new MountedNode(node, buildBadge(node));
                 break;
             case "switch":
-                mounted = buildMountedSwitch(node, serialized);
+                mounted = buildMountedSwitch(node);
                 break;
             case "divider":
-                mounted = new MountedNode(node, serialized, buildDivider(node));
+                mounted = new MountedNode(node, buildDivider(node));
                 break;
             case "vector": {
                 VectorIconView vv = buildVectorView(node);
-                mounted = new MountedNode(node, serialized, vv);
+                mounted = new MountedNode(node, vv);
                 mounted.vectorView = vv;
                 break;
             }
             case "slot":
-                mounted = new MountedNode(node, serialized, buildSlot(node));
+                mounted = new MountedNode(node, buildSlot(node));
                 break;
             case "image": {
                 NodeImageView iv = new NodeImageView(context);
-                mounted = new MountedNode(node, serialized, iv);
+                mounted = new MountedNode(node, iv);
                 mounted.image = iv;
                 updateImage(iv, node);
                 break;
             }
             case "text-input": {
                 TextInputControl input = new TextInputControl(node.optBoolean("multiline", false));
-                mounted = new MountedNode(node, serialized, input.edit);
+                mounted = new MountedNode(node, input.edit);
                 input.mounted = mounted;
                 mounted.textInput = input;
                 applyTextInputChrome(mounted, input.edit, node.optJSONObject("typography"));
@@ -931,7 +925,7 @@ final class ViewTree {
             }
             case "slider": {
                 SliderControl slider = new SliderControl();
-                mounted = new MountedNode(node, serialized, slider.bar);
+                mounted = new MountedNode(node, slider.bar);
                 slider.mounted = mounted;
                 mounted.slider = slider;
                 rememberNativeLook(mounted);
@@ -940,7 +934,7 @@ final class ViewTree {
             }
             case "picker": {
                 PickerControl picker = new PickerControl("menu".equals(node.optString("pickerStyle", "")));
-                mounted = new MountedNode(node, serialized, picker.view);
+                mounted = new MountedNode(node, picker.view);
                 picker.mounted = mounted;
                 mounted.picker = picker;
                 rememberNativeLook(mounted);
@@ -949,14 +943,14 @@ final class ViewTree {
             }
             case "grid": {
                 GridLayoutView grid = new GridLayoutView(context);
-                mounted = new MountedNode(node, serialized, grid);
+                mounted = new MountedNode(node, grid);
                 mounted.container = grid;
                 patchGrid(mounted, grid, node);
                 break;
             }
             case "overlay": {
                 OverlayLayer layer = new OverlayLayer(node.optString("overlayStyle", ""));
-                mounted = new MountedNode(node, serialized, layer.anchor);
+                mounted = new MountedNode(node, layer.anchor);
                 mounted.container = layer.content;
                 mounted.overlay = layer;
                 layer.mounted = mounted;
@@ -965,7 +959,7 @@ final class ViewTree {
                 break;
             }
             default:
-                mounted = buildMountedBox(node, serialized);
+                mounted = buildMountedBox(node);
                 break;
         }
         if (isSideways(node) && isSidewaysContainerKind(kind)) {
@@ -986,15 +980,14 @@ final class ViewTree {
         applyStyleAndGestures(mounted, node);
         applyAccessibility(mounted, node);
         JSONObject anim = node.optJSONObject("animation");
-        mounted.appliedAnimKey = anim == null ? "" : anim.toString();
+        mounted.appliedAnim = anim;
         if (!hasSequence(node)) applyAnimation(mounted.view, anim, node.optString("id", ""));
         return mounted;
     }
 
-    private void patchNodeInPlace(MountedNode m, JSONObject next, String nextSer) {
+    private void patchNodeInPlace(MountedNode m, JSONObject next) {
         JSONObject prev = m.node;
         m.node = next;
-        m.serialized = nextSer;
         String kind = m.kind;
         View inner = m.contentView();
         switch (kind) {
@@ -1092,9 +1085,8 @@ final class ViewTree {
         applyStyleAndGestures(m, next);
         applyAccessibility(m, next);
         JSONObject anim = next.optJSONObject("animation");
-        String animKey = anim == null ? "" : anim.toString();
-        if (!animKey.equals(m.appliedAnimKey)) {
-            m.appliedAnimKey = animKey;
+        if (!jsonNodeEquals(m.appliedAnim, anim)) {
+            m.appliedAnim = anim;
             if (!hasSequence(next)) applyAnimation(m.view, anim, next.optString("id", ""));
         }
     }
@@ -1178,9 +1170,30 @@ final class ViewTree {
     }
 
     private void syncContainerChildren(ViewGroup container, List<MountedNode> nextChildren, java.util.function.IntFunction<ViewGroup.LayoutParams> lpForIndex) {
-        Set<View> nextViews = new HashSet<>();
-        for (MountedNode c : nextChildren) {
-            nextViews.add(c.view);
+        int nextSize = nextChildren.size();
+        // Fast path: all children already mounted in the exact same order.
+        if (container.getChildCount() == nextSize) {
+            boolean exactOrder = true;
+            for (int i = 0; i < nextSize; i++) {
+                if (container.getChildAt(i) != nextChildren.get(i).view) {
+                    exactOrder = false;
+                    break;
+                }
+            }
+            if (exactOrder) {
+                for (int i = 0; i < nextSize; i++) {
+                    View childView = nextChildren.get(i).view;
+                    ViewGroup.LayoutParams lp = lpForIndex.apply(i);
+                    if (!layoutParamsEqual(childView.getLayoutParams(), lp)) {
+                        childView.setLayoutParams(lp);
+                    }
+                }
+                return;
+            }
+        }
+        Set<View> nextViews = new HashSet<>(nextSize * 2);
+        for (int i = 0; i < nextSize; i++) {
+            nextViews.add(nextChildren.get(i).view);
         }
         for (int i = container.getChildCount() - 1; i >= 0; i--) {
             View childView = container.getChildAt(i);
@@ -1192,7 +1205,7 @@ final class ViewTree {
         // Taking a view out of its parent cancels its touch, so the child under a held drag
         // stays in and the others move around it.
         View held = heldChildOf(container);
-        for (int i = 0; i < nextChildren.size(); i++) {
+        for (int i = 0; i < nextSize; i++) {
             View childView = nextChildren.get(i).view;
             ViewGroup.LayoutParams lp = lpForIndex.apply(i);
             if (childView == held && childView.getParent() == container) {
@@ -1203,14 +1216,22 @@ final class ViewTree {
                     container.removeViewAt(i);
                     container.addView(ahead, at, keep);
                 }
-                childView.setLayoutParams(lp);
-            } else if (childView.getParent() == container) {
-                int currentIdx = container.indexOfChild(childView);
-                if (currentIdx != i) {
-                    container.removeViewAt(currentIdx);
-                    container.addView(childView, i, lp);
-                } else {
+                if (!layoutParamsEqual(childView.getLayoutParams(), lp)) {
                     childView.setLayoutParams(lp);
+                }
+            } else if (childView.getParent() == container) {
+                if (i < container.getChildCount() && container.getChildAt(i) == childView) {
+                    if (!layoutParamsEqual(childView.getLayoutParams(), lp)) {
+                        childView.setLayoutParams(lp);
+                    }
+                } else {
+                    int currentIdx = container.indexOfChild(childView);
+                    if (currentIdx != i) {
+                        container.removeViewAt(currentIdx);
+                        container.addView(childView, i, lp);
+                    } else if (!layoutParamsEqual(childView.getLayoutParams(), lp)) {
+                        childView.setLayoutParams(lp);
+                    }
                 }
             } else {
                 if (childView.getParent() instanceof ViewGroup) {
@@ -1219,6 +1240,29 @@ final class ViewTree {
                 container.addView(childView, i, lp);
             }
         }
+    }
+
+    private static boolean layoutParamsEqual(ViewGroup.LayoutParams a, ViewGroup.LayoutParams b) {
+        if (a == b) return true;
+        if (a == null || b == null || a.getClass() != b.getClass()) return false;
+        if (a.width != b.width || a.height != b.height) return false;
+        if (a instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams ma = (ViewGroup.MarginLayoutParams) a;
+            ViewGroup.MarginLayoutParams mb = (ViewGroup.MarginLayoutParams) b;
+            if (ma.leftMargin != mb.leftMargin || ma.topMargin != mb.topMargin
+                    || ma.rightMargin != mb.rightMargin || ma.bottomMargin != mb.bottomMargin) {
+                return false;
+            }
+        }
+        if (a instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams la = (LinearLayout.LayoutParams) a;
+            LinearLayout.LayoutParams lb = (LinearLayout.LayoutParams) b;
+            return Float.compare(la.weight, lb.weight) == 0 && la.gravity == lb.gravity;
+        }
+        if (a instanceof FrameLayout.LayoutParams) {
+            return ((FrameLayout.LayoutParams) a).gravity == ((FrameLayout.LayoutParams) b).gravity;
+        }
+        return true;
     }
 
     /** The direct child of container that is, or holds, the source of the drag in progress. */
@@ -1270,10 +1314,10 @@ final class ViewTree {
         return lp;
     }
 
-    private MountedNode buildMountedStack(JSONObject node, String serialized, int orientation) {
+    private MountedNode buildMountedStack(JSONObject node, int orientation) {
         LinearLayout layout = new LinearLayout(context);
         layout.setOrientation(orientation);
-        MountedNode mounted = new MountedNode(node, serialized, layout);
+        MountedNode mounted = new MountedNode(node, layout);
         mounted.container = layout;
         patchStackLayout(mounted, layout, node, orientation);
         return mounted;
@@ -1306,9 +1350,9 @@ final class ViewTree {
         }
     }
 
-    private MountedNode buildMountedZStack(JSONObject node, String serialized) {
+    private MountedNode buildMountedZStack(JSONObject node) {
         FrameLayout frame = new FrameLayout(context);
-        MountedNode mounted = new MountedNode(node, serialized, frame);
+        MountedNode mounted = new MountedNode(node, frame);
         mounted.container = frame;
         patchZStackLayout(mounted, frame, node);
         return mounted;
@@ -1777,7 +1821,7 @@ final class ViewTree {
                 || "vstack".equals(kind) || "hstack".equals(kind);
     }
 
-    private MountedNode buildMountedScroll(JSONObject node, String serialized) {
+    private MountedNode buildMountedScroll(JSONObject node) {
         boolean horizontal = "horizontal".equals(node.optString("axis"));
         JSONObject style = node.optJSONObject("style");
         boolean showInd = style != null && style.optBoolean("showsIndicator", false);
@@ -1799,15 +1843,15 @@ final class ViewTree {
             sv.addView(stack);
             scrollView = sv;
         }
-        MountedNode mounted = new MountedNode(node, serialized, scrollView);
+        MountedNode mounted = new MountedNode(node, scrollView);
         mounted.container = stack;
         patchStackLayout(mounted, stack, node, horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         return mounted;
     }
 
-    private MountedNode buildMountedBox(JSONObject node, String serialized) {
+    private MountedNode buildMountedBox(JSONObject node) {
         FrameLayout box = new FrameLayout(context);
-        MountedNode mounted = new MountedNode(node, serialized, box);
+        MountedNode mounted = new MountedNode(node, box);
         JSONArray children = node.optJSONArray("children");
         if (children != null && children.length() > 1) {
             LinearLayout stack = new LinearLayout(context);
@@ -1920,7 +1964,7 @@ final class ViewTree {
         }
     }
 
-    private MountedNode buildMountedSwitch(JSONObject node, String serialized) {
+    private MountedNode buildMountedSwitch(JSONObject node) {
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -1928,7 +1972,7 @@ final class ViewTree {
         Switch sw = new Switch(context);
         row.addView(lbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(sw, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        MountedNode mounted = new MountedNode(node, serialized, row);
+        MountedNode mounted = new MountedNode(node, row);
         mounted.switchLabel = lbl;
         mounted.switchControl = sw;
         updateSwitchNode(mounted, node);
@@ -8151,13 +8195,15 @@ final class ViewTree {
         try {
             JSONObject replaceRoot = patch.optJSONObject("replaceRoot");
             if (replaceRoot != null) {
-                return new JSONObject(replaceRoot.toString());
+                return deepCopyObject(replaceRoot);
             }
-            JSONObject rootCopy = new JSONObject(base.toString());
             JSONArray ops = patch.optJSONArray("ops");
             if (ops == null || ops.length() == 0) {
-                return rootCopy;
+                return shallowCopyObject(base);
             }
+            IdentityHashMap<Object, Boolean> owned = new IdentityHashMap<>();
+            JSONObject rootCopy = shallowCopyObject(base);
+            owned.put(rootCopy, Boolean.TRUE);
             for (int i = 0; i < ops.length(); i++) {
                 JSONObject op = ops.optJSONObject(i);
                 if (op == null) return null;
@@ -8168,21 +8214,23 @@ final class ViewTree {
                 if ("replace".equals(kind)) {
                     JSONObject replacement = op.optJSONObject("node");
                     if (replacement == null) return null;
-                    JSONObject cloned = new JSONObject(replacement.toString());
+                    JSONObject cloned = deepCopyObject(replacement);
                     if (pathLen == 0) {
                         rootCopy = cloned;
+                        owned.put(rootCopy, Boolean.TRUE);
                         continue;
                     }
-                    JSONObject parent = resolvePath(rootCopy, path, pathLen - 1);
+                    JSONObject parent = resolveOwnedPath(rootCopy, path, pathLen - 1, owned);
                     if (parent == null) return null;
-                    JSONArray children = parent.optJSONArray("children");
+                    JSONArray children = ensureOwnedChildren(parent, owned);
                     int idx = path.optInt(pathLen - 1, -1);
                     if (children == null || idx < 0 || idx >= children.length()) return null;
                     children.put(idx, cloned);
+                    owned.put(cloned, Boolean.TRUE);
                     continue;
                 }
 
-                JSONObject target = resolvePath(rootCopy, path, pathLen);
+                JSONObject target = resolveOwnedPath(rootCopy, path, pathLen, owned);
                 if (target == null) return null;
 
                 switch (kind) {
@@ -8263,7 +8311,7 @@ final class ViewTree {
                             for (int c = 0; c < options.length(); c++) {
                                 JSONObject option = options.optJSONObject(c);
                                 if (option == null) return null;
-                                copy.put(new JSONObject(option.toString()));
+                                copy.put(deepCopyObject(option));
                             }
                             target.put("options", copy);
                         }
@@ -8295,8 +8343,12 @@ final class ViewTree {
                         for (int c = 0; c < children.length(); c++) {
                             if (c != idx) next.put(children.get(c));
                         }
-                        if (next.length() == 0) target.remove("children");
-                        else target.put("children", next);
+                        if (next.length() == 0) {
+                            target.remove("children");
+                        } else {
+                            target.put("children", next);
+                            owned.put(next, Boolean.TRUE);
+                        }
                         break;
                     }
                     case "insert": {
@@ -8306,12 +8358,14 @@ final class ViewTree {
                         JSONArray children = target.optJSONArray("children");
                         int len = children == null ? 0 : children.length();
                         if (node == null || idx < 0 || idx > len) return null;
-                        JSONObject cloned = new JSONObject(node.toString());
+                        JSONObject cloned = deepCopyObject(node);
                         JSONArray next = new JSONArray();
                         for (int c = 0; c < idx; c++) next.put(children.get(c));
                         next.put(cloned);
                         for (int c = idx; c < len; c++) next.put(children.get(c));
                         target.put("children", next);
+                        owned.put(next, Boolean.TRUE);
+                        owned.put(cloned, Boolean.TRUE);
                         break;
                     }
                     case "reorder": {
@@ -8328,6 +8382,7 @@ final class ViewTree {
                             next.put(children.get(src));
                         }
                         target.put("children", next);
+                        owned.put(next, Boolean.TRUE);
                         break;
                     }
                     default:
@@ -8340,16 +8395,115 @@ final class ViewTree {
         }
     }
 
-    private static JSONObject resolvePath(JSONObject root, JSONArray path, int depth) {
+    private static JSONObject shallowCopyObject(JSONObject src) throws JSONException {
+        JSONObject out = new JSONObject();
+        for (Iterator<String> it = src.keys(); it.hasNext(); ) {
+            String k = it.next();
+            out.put(k, src.opt(k));
+        }
+        return out;
+    }
+
+    private static JSONArray shallowCopyArray(JSONArray src) throws JSONException {
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < src.length(); i++) {
+            out.put(src.get(i));
+        }
+        return out;
+    }
+
+    private static JSONObject deepCopyObject(JSONObject src) throws JSONException {
+        JSONObject out = new JSONObject();
+        for (Iterator<String> it = src.keys(); it.hasNext(); ) {
+            String k = it.next();
+            out.put(k, deepCopyValue(src.opt(k)));
+        }
+        return out;
+    }
+
+    private static JSONArray deepCopyArray(JSONArray src) throws JSONException {
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < src.length(); i++) {
+            out.put(deepCopyValue(src.get(i)));
+        }
+        return out;
+    }
+
+    private static Object deepCopyValue(Object value) throws JSONException {
+        if (value instanceof JSONObject) return deepCopyObject((JSONObject) value);
+        if (value instanceof JSONArray) return deepCopyArray((JSONArray) value);
+        return value;
+    }
+
+    private static JSONArray ensureOwnedChildren(JSONObject parent, IdentityHashMap<Object, Boolean> owned) throws JSONException {
+        JSONArray children = parent.optJSONArray("children");
+        if (children == null) return null;
+        if (!owned.containsKey(children)) {
+            children = shallowCopyArray(children);
+            parent.put("children", children);
+            owned.put(children, Boolean.TRUE);
+        }
+        return children;
+    }
+
+    private static JSONObject resolveOwnedPath(JSONObject root, JSONArray path, int depth, IdentityHashMap<Object, Boolean> owned) throws JSONException {
         JSONObject cur = root;
         for (int i = 0; i < depth; i++) {
             int idx = path.optInt(i, -1);
-            JSONArray children = cur.optJSONArray("children");
+            JSONArray children = ensureOwnedChildren(cur, owned);
             if (children == null || idx < 0 || idx >= children.length()) return null;
-            cur = children.optJSONObject(idx);
-            if (cur == null) return null;
+            JSONObject child = children.optJSONObject(idx);
+            if (child == null) return null;
+            if (!owned.containsKey(child)) {
+                child = shallowCopyObject(child);
+                children.put(idx, child);
+                owned.put(child, Boolean.TRUE);
+            }
+            cur = child;
         }
         return cur;
+    }
+
+    static boolean jsonNodeEquals(Object a, Object b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        if (a instanceof JSONObject && b instanceof JSONObject) {
+            JSONObject oa = (JSONObject) a;
+            JSONObject ob = (JSONObject) b;
+            int countA = 0;
+            for (Iterator<String> it = oa.keys(); it.hasNext(); ) {
+                String k = it.next();
+                countA++;
+                if (!ob.has(k)) return false;
+                if (!jsonNodeEquals(oa.opt(k), ob.opt(k))) return false;
+            }
+            int countB = 0;
+            for (Iterator<String> it = ob.keys(); it.hasNext(); ) {
+                it.next();
+                countB++;
+            }
+            return countA == countB;
+        }
+        if (a instanceof JSONArray && b instanceof JSONArray) {
+            JSONArray aa = (JSONArray) a;
+            JSONArray ab = (JSONArray) b;
+            if (aa.length() != ab.length()) return false;
+            try {
+                for (int i = 0; i < aa.length(); i++) {
+                    if (!jsonNodeEquals(aa.get(i), ab.get(i))) return false;
+                }
+            } catch (JSONException e) {
+                return false;
+            }
+            return true;
+        }
+        if (a instanceof Number && b instanceof Number) {
+            if ((a instanceof Integer || a instanceof Long) && (b instanceof Integer || b instanceof Long)) {
+                return ((Number) a).longValue() == ((Number) b).longValue();
+            }
+            return Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue()) == 0;
+        }
+        return a.equals(b);
     }
 
     private static void putOrRemoveString(JSONObject obj, String key, String value) throws JSONException {
@@ -8359,6 +8513,6 @@ final class ViewTree {
 
     private static void putOrRemoveObject(JSONObject obj, String key, JSONObject value) throws JSONException {
         if (value == null) obj.remove(key);
-        else obj.put(key, new JSONObject(value.toString()));
+        else obj.put(key, deepCopyObject(value));
     }
 }

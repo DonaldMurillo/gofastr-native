@@ -35,10 +35,10 @@ func validateScreenTheme(theme ScreenTheme) error {
 
 func validateViewTree(root View, actions map[string]Handle, componentIDs map[string]bool) error {
 	count := 0
-	return validateViewTreeWithCount(root, actions, componentIDs, &count)
+	return validateViewTreeWithCount(&root, actions, componentIDs, &count)
 }
 
-func validateViewTreeWithCount(root View, actions map[string]Handle, componentIDs map[string]bool, count *int) error {
+func validateViewTreeWithCount(root *View, actions map[string]Handle, componentIDs map[string]bool, count *int) error {
 	v := viewTreeValidator{actions: actions, componentIDs: componentIDs, count: count, seenIDs: make(map[string]bool)}
 	return v.walk(root, 1, nil)
 }
@@ -50,7 +50,7 @@ type viewTreeValidator struct {
 	seenIDs      map[string]bool
 }
 
-func (v *viewTreeValidator) walk(node View, depth int, scopes localScopes) error {
+func (v *viewTreeValidator) walk(node *View, depth int, scopes localScopes) error {
 	*v.count++
 	if *v.count > maxViewNodes {
 		return fmt.Errorf("nativeui: view tree exceeds maximum %d nodes", maxViewNodes)
@@ -82,8 +82,8 @@ func (v *viewTreeValidator) walk(node View, depth int, scopes localScopes) error
 	if err := v.validateInteractions(node, scopes); err != nil {
 		return err
 	}
-	for _, child := range node.Children {
-		if err := v.walk(child, depth+1, scopes); err != nil {
+	for i := range node.Children {
+		if err := v.walk(&node.Children[i], depth+1, scopes); err != nil {
 			return err
 		}
 	}
@@ -96,7 +96,7 @@ func (v *viewTreeValidator) walk(node View, depth int, scopes localScopes) error
 	return nil
 }
 
-func (v *viewTreeValidator) validateKind(node View, scopes localScopes) error {
+func (v *viewTreeValidator) validateKind(node *View, scopes localScopes) error {
 	switch node.Kind {
 	case ViewVStack, ViewHStack, ViewZStack, ViewBox:
 	case ViewScroll:
@@ -156,7 +156,7 @@ func (v *viewTreeValidator) validateKind(node View, scopes localScopes) error {
 	return nil
 }
 
-func (v *viewTreeValidator) validateText(node View) error {
+func (v *viewTreeValidator) validateText(node *View) error {
 	if len(node.Children) != 0 {
 		return errors.New("nativeui: text node cannot have children")
 	}
@@ -169,7 +169,7 @@ func (v *viewTreeValidator) validateText(node View) error {
 	return nil
 }
 
-func (v *viewTreeValidator) validateButton(node View) error {
+func (v *viewTreeValidator) validateButton(node *View) error {
 	if len(node.Children) != 0 {
 		return errors.New("nativeui: button node cannot have children")
 	}
@@ -195,7 +195,7 @@ func (v *viewTreeValidator) validateButton(node View) error {
 	return nil
 }
 
-func (v *viewTreeValidator) validateGrid(node View) error {
+func (v *viewTreeValidator) validateGrid(node *View) error {
 	if node.Columns < 0 || node.Columns > maxGridColumns {
 		return fmt.Errorf("nativeui: grid columns must be 0..%d", maxGridColumns)
 	}
@@ -211,7 +211,7 @@ func (v *viewTreeValidator) validateGrid(node View) error {
 	return nil
 }
 
-func (v *viewTreeValidator) validateOverlay(node View, scopes localScopes) error {
+func (v *viewTreeValidator) validateOverlay(node *View, scopes localScopes) error {
 	switch node.OverlayStyle {
 	case "", "sheet", "center", "popover", "fullscreen":
 	default:
@@ -234,7 +234,7 @@ func (v *viewTreeValidator) validateOverlay(node View, scopes localScopes) error
 	return nil
 }
 
-func (v *viewTreeValidator) validateSwitch(node View) error {
+func (v *viewTreeValidator) validateSwitch(node *View) error {
 	if len(node.Children) != 0 {
 		return errors.New("nativeui: switch node cannot have children")
 	}
@@ -247,7 +247,7 @@ func (v *viewTreeValidator) validateSwitch(node View) error {
 	return nil
 }
 
-func validateViewAppearance(node View) error {
+func validateViewAppearance(node *View) error {
 	if node.Kind != ViewGrid && (node.Columns != 0 || node.MinItemWidth != 0 || node.ColumnSpacing != 0) {
 		return errors.New("nativeui: columns, minItemWidth and columnSpacing are grid-only")
 	}
@@ -289,7 +289,7 @@ func validateViewAppearance(node View) error {
 	return nil
 }
 
-func (v *viewTreeValidator) validateInteractions(node View, scopes localScopes) error {
+func (v *viewTreeValidator) validateInteractions(node *View, scopes localScopes) error {
 	if node.Gestures != nil {
 		if err := validateViewGestures(*node.Gestures, v.actions); err != nil {
 			return err
@@ -319,7 +319,7 @@ var imageDataPrefixes = []string{
 	"data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,", "data:image/gif;base64,",
 }
 
-func (v *viewTreeValidator) validateBadge(node View) error {
+func (v *viewTreeValidator) validateBadge(node *View) error {
 	if len(node.Children) != 0 {
 		return errors.New("nativeui: badge node cannot have children")
 	}
@@ -329,7 +329,7 @@ func (v *viewTreeValidator) validateBadge(node View) error {
 	return nil
 }
 
-func (v *viewTreeValidator) validateVector(node View) error {
+func (v *viewTreeValidator) validateVector(node *View) error {
 	if len(node.Children) != 0 {
 		return errors.New("nativeui: vector node cannot have children")
 	}
@@ -342,7 +342,7 @@ func (v *viewTreeValidator) validateVector(node View) error {
 	return nil
 }
 
-func (v *viewTreeValidator) validateSlot(node View) error {
+func (v *viewTreeValidator) validateSlot(node *View) error {
 	if len(node.Children) != 0 {
 		return errors.New("nativeui: slot node cannot have children; wrap in zstack for overlays")
 	}

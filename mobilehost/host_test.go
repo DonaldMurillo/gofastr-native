@@ -1396,3 +1396,59 @@ func TestHandlerDrainHonorsCancellationAndRejectsLateWork(t *testing.T) {
 		t.Fatalf("after shutdown: status %d, handler calls %d", late.Code, calls)
 	}
 }
+
+func TestBridgeTextBodyFastPathAndBinaryFallback(t *testing.T) {
+	binPayload := []byte{0xff, 0x00, 0x80, 0xfe}
+	host := testHost(t, func(app *framework.App) {
+		app.Router().Post("/echo-json", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = w.Write(raw)
+		}))
+		app.Router().Get("/binary", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(binPayload)
+		}))
+	})
+
+	wire := host.Bridge(string(mustJSON(BridgeRequest{
+		ID:             "req-json",
+		Method:         http.MethodPost,
+		URL:            DefaultOrigin + "/echo-json",
+		Headers:        [][2]string{{"Content-Type", "application/json"}},
+		TextBody:       `{"hello":"world"}`,
+		AcceptTextBody: true,
+	})))
+	var reply BridgeReply
+	mustErr(t, json.Unmarshal([]byte(wire), &reply))
+	if reply.Status != http.StatusOK || reply.TextBody != `{"hello":"world"}` || reply.Body != "" {
+		t.Fatalf("json textBody reply = %+v", reply)
+	}
+
+	navWire := host.Bridge(string(mustJSON(BridgeRequest{
+		ID:             "req-nav",
+		Method:         http.MethodPost,
+		URL:            DefaultOrigin + "/echo-json",
+		Headers:        [][2]string{{"Content-Type", "application/json"}},
+		TextBody:       `{"nav":true}`,
+		AcceptTextBody: true,
+		Navigate:       true,
+	})))
+	var navReply BridgeReply
+	mustErr(t, json.Unmarshal([]byte(navWire), &navReply))
+	if navReply.TextBody != "" || navReply.Body != base64.StdEncoding.EncodeToString([]byte(`{"nav":true}`)) {
+		t.Fatalf("navigate reply must use base64 body: %+v", navReply)
+	}
+
+	binWire := host.Bridge(string(mustJSON(BridgeRequest{
+		ID:             "req-bin",
+		Method:         http.MethodGet,
+		URL:            DefaultOrigin + "/binary",
+		AcceptTextBody: true,
+	})))
+	var binReply BridgeReply
+	mustErr(t, json.Unmarshal([]byte(binWire), &binReply))
+	if binReply.TextBody != "" || binReply.Body != base64.StdEncoding.EncodeToString(binPayload) {
+		t.Fatalf("binary reply must fall back to base64 body: %+v", binReply)
+	}
+}
