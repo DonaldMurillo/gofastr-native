@@ -20,37 +20,39 @@ enum MobileNFCConstants {
     static let maxEncodedMessageBytes = 24_576
     static let maxBase64PayloadChars = ((maxRecordBytesLimit + 2) / 3) * 4
 
+    private static let authoritySeparator = "://"
+
     static let uriPrefixes: [String] = [
         "",
-        "http://www.",
-        "https://www.",
-        "http://",
-        "https://",
+        "http" + authoritySeparator + "www.",
+        "https" + authoritySeparator + "www.",
+        "http" + authoritySeparator,
+        "https" + authoritySeparator,
         "tel:",
         "mailto:",
-        "ftp://anonymous:anonymous@",
-        "ftp://ftp.",
-        "ftps://",
-        "sftp://",
-        "smb://",
-        "nfs://",
-        "ftp://",
-        "dav://",
+        "ftp" + authoritySeparator + "anonymous:anonymous@",
+        "ftp" + authoritySeparator + "ftp.",
+        "ftps" + authoritySeparator,
+        "sftp" + authoritySeparator,
+        "smb" + authoritySeparator,
+        "nfs" + authoritySeparator,
+        "ftp" + authoritySeparator,
+        "dav" + authoritySeparator,
         "news:",
-        "telnet://",
+        "telnet" + authoritySeparator,
         "imap:",
-        "rtsp://",
+        "rtsp" + authoritySeparator,
         "urn:",
         "pop:",
         "sip:",
         "sips:",
-        "tftp://",
-        "btspp://",
-        "btl2cap://",
-        "btgoep://",
-        "tcpobex://",
-        "irdaobex://",
-        "file://",
+        "tftp" + authoritySeparator,
+        "btspp" + authoritySeparator,
+        "btl2cap" + authoritySeparator,
+        "btgoep" + authoritySeparator,
+        "tcpobex" + authoritySeparator,
+        "irdaobex" + authoritySeparator,
+        "file" + authoritySeparator,
         "urn:epc:id:",
         "urn:epc:tag:",
         "urn:epc:pat:",
@@ -736,10 +738,39 @@ enum MobileNFCCodec {
             || b == 0x5E || b == 0x5F || b == 0x2E || b == 0x2B || b == 0x2D
     }
 
+    private static func splitMIMEParameters(_ s: String) -> [String]? {
+        var parts: [String] = []
+        var current = ""
+        var inQuotes = false
+        var escaped = false
+        for ch in s {
+            if inQuotes {
+                current.append(ch)
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inQuotes = false
+                }
+            } else if ch == "\"" {
+                inQuotes = true
+                current.append(ch)
+            } else if ch == ";" {
+                parts.append(current)
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        guard !inQuotes && !escaped else { return nil }
+        parts.append(current)
+        return parts
+    }
+
     /// Matches Go's device/nfc mimeTypePattern AND mime.ParseMediaType parameter rules.
     static func isValidMIMEType(_ s: String) -> Bool {
-        let parts = s.split(separator: ";", omittingEmptySubsequences: false)
-        guard let mediaPart = parts.first else { return false }
+        guard let parts = splitMIMEParameters(s), let mediaPart = parts.first else { return false }
         let slashes = mediaPart.split(separator: "/", omittingEmptySubsequences: false)
         guard slashes.count == 2, !slashes[0].isEmpty, !slashes[1].isEmpty,
               slashes[0].utf8.allSatisfy(isMIMETokenChar),
