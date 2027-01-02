@@ -1008,7 +1008,10 @@ and `MobileBackgroundJobCoordinator` lifecycle/generation fencing.
   pending OS task identifiers with local per-job records (including interrupted
   `running` recovery and durable cancellation intent). A launch that iOS
   delivers after a cancel, even in a later process, ends without running the
-  job. Because `BGTaskScheduler`
+  job. If iOS ends a launch before its work starts, `status` reports `failed`
+  with `interrupted` and does not count an attempt, because iOS has used up the
+  request. Android keeps such a job and reports it as `scheduled`. Because
+  `BGTaskScheduler`
   does not guarantee schedule survival across device reboots, iOS reports
   `persisted: false` (omitted) while retaining local run history across app
   launches.

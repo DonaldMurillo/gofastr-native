@@ -395,6 +395,7 @@ final class MobileBackgroundJobCoordinator {
         var work: GofastrBackgroundJobWork?
         var retired = false
         var expired = false
+        var succeeded = false
 
         init(name: String, generation: String) {
             self.name = name
@@ -566,24 +567,33 @@ final class MobileBackgroundJobCoordinator {
                 completion.finish(false)
                 return
             }
-            let workToCancel: GofastrBackgroundJobWork? = self.stateQueue.sync {
-                guard self.activeRuns[name] === activeRun, !activeRun.retired else { return nil }
+            let (workToCancel, succeeded): (GofastrBackgroundJobWork?, Bool) = self.stateQueue.sync {
+                guard self.activeRuns[name] === activeRun, !activeRun.retired else { return (nil, activeRun.succeeded) }
                 self.bumpRevisionLocked(name: name)
                 activeRun.expired = true
                 var record = self.store.loadOrNew(name: name)
-                if record.phase == MobileBackgroundJobValidation.phaseRunning && record.generation == activeRun.generation {
+                // The generation is empty when the schedule was never saved or
+                // a status call reset it between delivery and admission.
+                if record.generation == activeRun.generation || record.generation.isEmpty {
+                    if record.phase == MobileBackgroundJobValidation.phaseRunning {
+                        record.lastRunAtMillis = max(record.lastRunAtMillis, self.nowMillis())
+                    } else {
+                        // iOS used up the request before the work started.
+                        record.clearProgress()
+                        record.generation = activeRun.generation
+                    }
                     record.phase = MobileBackgroundJobValidation.phaseFailed
                     record.lastErrorCode = MobileBackgroundJobValidation.errorInterrupted
-                    record.lastRunAtMillis = max(record.lastRunAtMillis, self.nowMillis())
                     _ = self.store.save(record)
                 }
                 self.activeRuns.removeValue(forKey: name)
-                return activeRun.work
+                return (activeRun.work, false)
             }
             if let workToCancel {
                 self.workQueue.async { workToCancel.cancel() }
             }
-            completion.finish(false)
+            // A run already saved as succeeded must not be reported as failed.
+            completion.finish(succeeded)
         }
 
         ready { [weak self] in
@@ -674,6 +684,7 @@ final class MobileBackgroundJobCoordinator {
                             _ = self.store.save(record)
                         }
                         self.activeRuns.removeValue(forKey: name)
+                        activeRun.succeeded = true
                         return true
                     }
                     completion.finish(succeeded)

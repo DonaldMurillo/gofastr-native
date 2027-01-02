@@ -3231,6 +3231,98 @@ enum BackgroundJobsChecks {
         precondition(lateLaunch(afterRelaunch: false, unsavedSchedule) == (true, "succeeded", false), "iOS accepted this schedule, so it must run")
         precondition(lateLaunch(afterRelaunch: false) { unsavedSchedule($0); cancelJob($0) } == (false, "cancelled", false))
 
+        enum ExpireAt { case ready, prepare, beforeExecute }
+        func expiredLaunch(_ point: ExpireAt, expire: Bool = true, then change: @escaping (MobileBackgroundJobCoordinator) -> Void = { _ in }, _ setUp: (MobileBackgroundJobCoordinator) -> Void) -> MobileBackgroundJobState {
+            let target = MobileBackgroundJobCoordinator(configuration: { cfg }, scheduler: scheduler, store: MobileBackgroundJobStore(directory: storeDir, fileManager: files), now: { clock }, completionQueue: completionQueue)
+            setUp(target)
+            scheduler.pendingIdentifiers.removeAll()
+            let done = DispatchSemaphore(value: 0), released = DispatchSemaphore(value: 0), stopped = DispatchSemaphore(value: 0)
+            var expiration: (() -> Void)?
+            var start: (() -> Void)?
+            var ran = false, success = false, completions = 0, workCancelled = false
+            let interrupt = {
+                change(target)
+                if expire { expiration?() }
+            }
+            target.handleLaunch(
+                name: "sync",
+                ready: { start = $0 },
+                prepare: { _, _ in
+                    if point == .prepare { interrupt() }
+                    return GofastrBackgroundJobWork(
+                        // Like Go's Run, a cancel before execute skips the handler.
+                        execute: {
+                            defer { released.signal() }
+                            if workCancelled { throw CancellationError() }
+                            ran = true
+                        },
+                        cancel: {
+                            workCancelled = true
+                            stopped.signal()
+                            if point == .prepare { released.signal() }
+                        },
+                        setProgressListener: { listener in
+                            guard point == .beforeExecute, listener != nil else { return }
+                            interrupt()
+                            precondition(stopped.wait(timeout: .now() + 5) == .success)
+                        }
+                    )
+                },
+                installExpirationHandler: { expiration = $0 },
+                completeTask: { success = $0; completions += 1; done.signal() }
+            )
+            if point == .ready { interrupt() }
+            start?()
+            precondition(done.wait(timeout: .now() + 5) == .success)
+            if point != .ready { precondition(released.wait(timeout: .now() + 5) == .success) }
+            precondition(!ran && !success && completions == 1)
+            return performSync(target, statusReq.backgroundJob!).backgroundJob!
+        }
+        let attempts = MobileBackgroundJobStore(directory: storeDir).loadOrNew(name: "sync").attemptCount
+        for (index, point) in [ExpireAt.ready, .prepare].enumerated() {
+            let expired = expiredLaunch(point, scheduleJob)
+            precondition(expired.phase == "failed" && expired.lastErrorCode == "interrupted" && !expired.scheduled && expired.attemptCount ?? 0 == attempts, "expiry before running must be reported: \(index) \(expired)")
+            precondition(expiredLaunch(point, unsavedSchedule).lastErrorCode == "interrupted")
+            precondition(expiredLaunch(point) { scheduleJob($0); scheduler.pendingIdentifiers.removeAll(); _ = performSync($0, statusReq.backgroundJob!) }.lastErrorCode == "interrupted")
+            let replaced = expiredLaunch(point, then: scheduleJob, scheduleJob)
+            precondition(replaced.phase == "scheduled" && replaced.scheduled && replaced.lastErrorCode == nil, "expiry must not change a replacement: \(replaced)")
+            precondition(expiredLaunch(point, then: cancelJob, scheduleJob).phase == "cancelled")
+            let repeated = expiredLaunch(point) { _ in
+                var earlier = MobileBackgroundJobStore(directory: storeDir).loadOrNew(name: "sync")
+                earlier.phase = "succeeded"
+                earlier.progress = MobileBackgroundJobProgress(completed: 5, total: 5)
+                precondition(MobileBackgroundJobStore(directory: storeDir).save(earlier))
+            }
+            precondition(repeated.lastErrorCode == "interrupted" && repeated.progress == nil)
+        }
+        precondition(expiredLaunch(.beforeExecute, scheduleJob).lastErrorCode == "interrupted")
+        precondition(expiredLaunch(.beforeExecute, expire: false, then: cancelJob, scheduleJob).phase == "cancelled")
+
+        for _ in 0..<200 {
+            scheduleJob(postRunCoordinator)
+            scheduler.pendingIdentifiers.removeAll()
+            let done = DispatchSemaphore(value: 0), statusDone = DispatchSemaphore(value: 0), expiryDone = DispatchSemaphore(value: 0)
+            var expiration: (() -> Void)?
+            var success = false, completions = 0
+            var during: MobileServiceResult?
+            postRunCoordinator.handleLaunch(
+                name: "sync",
+                ready: { $0() },
+                prepare: { _, _ in
+                    GofastrBackgroundJobWork(execute: {
+                        DispatchQueue.global().async(execute: DispatchWorkItem { expiration?(); expiryDone.signal() })
+                        postRunCoordinator.perform(statusReq.backgroundJob!) { during = $0; statusDone.signal() }
+                    }, cancel: {})
+                },
+                installExpirationHandler: { expiration = $0 },
+                completeTask: { success = $0; completions += 1; done.signal() }
+            )
+            for finished in [done, statusDone, expiryDone] { precondition(finished.wait(timeout: .now() + 5) == .success) }
+            let final = performSync(postRunCoordinator, statusReq.backgroundJob!).backgroundJob!
+            precondition(completions == 1 && final.phase == (success ? "succeeded" : "failed") && final.lastErrorCode == (success ? nil : "interrupted"), "iOS was told success=\(success), status says \(final)")
+            precondition(["running", "succeeded", "failed"].contains(during?.backgroundJob?.phase) && during?.backgroundJob?.scheduled == false)
+        }
+
         var legacy = MobileHelloNegotiation(capabilities: ["background-jobs/v1": "available"], operations: [:])
         precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
         precondition(legacy.capabilities["background-jobs/v1"] == nil)
