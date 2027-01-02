@@ -3990,6 +3990,30 @@ const saveOf = async host => {
   delete window.__gofastr_transport;
   context.XMLHttpRequest = stock;
 }
+// 10. ChromeOnFocus keeps the main toolbar and table actions hidden until focused.
+{
+  const { host, editor } = mountDoc({
+    id: 'doc-focus',
+    markdown: 'Body\n\n| A | B |\n|---|---|\n| 1 | 2 |',
+    chromeOnFocus: true,
+  });
+  const toolbar = host.findAll(n => n.attributes.class === 'gfw-be-toolbar')[0];
+  const tableBar = host.findAll(n => n.attributes.class === 'gfw-be-table-actions')[0];
+  const cell = host.findAll(n => n.attributes['data-gfw-be-cell'] === '1:0')[0];
+  const root = find(host, 'data-gfw-blockeditor')[0];
+  assert.equal(toolbar.hidden, true, 'main toolbar should be hidden at rest');
+  assert.equal(tableBar.hidden, true, 'table actions bar should be hidden at rest');
+  document.activeElement = cell;
+  root.dispatch('focusin');
+  assert.equal(toolbar.hidden, false, 'main toolbar should appear on focus');
+  assert.equal(tableBar.hidden, false, 'table actions bar should appear when table cell is focused');
+  document.activeElement = null;
+  root.dispatch('focusout');
+  await settle();
+  assert.equal(toolbar.hidden, true, 'main toolbar should hide again after blur');
+  assert.equal(tableBar.hidden, true, 'table actions bar should hide again after blur');
+  editor.dispose();
+}
 console.log('WebView pictures and tables OK');
 })().catch(err => { console.error(err); process.exit(1); });
 `

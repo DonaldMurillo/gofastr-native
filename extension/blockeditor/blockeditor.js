@@ -1339,9 +1339,15 @@
       toolbar.replaceChildren(...customBtns, ...builtInToolbarButtons);
     };
 
+    let tableBars = [];
+    const containsActiveElement = elNode => typeof document.activeElement === 'object' && document.activeElement !== null &&
+      typeof elNode.contains === 'function' && elNode.contains(document.activeElement);
     const isEmptyDoc = () => blocks.length === 0 || (blocks.length === 1 && blocks[0].kind === 'paragraph' && !storedText(blocks[0]).trim());
     const updateFocusChrome = () => {
       toolbar.hidden = doc.readOnly || (doc.chromeOnFocus && !isEditing() && !isEmptyDoc());
+      for (const entry of tableBars) {
+        entry.bar.hidden = doc.readOnly || (doc.chromeOnFocus && !containsActiveElement(entry.col));
+      }
     };
 
     const applyChrome = () => {
@@ -2721,6 +2727,8 @@
           redraw(at.row, at.col, `Column ${at.col + 1} alignment changed`);
         });
         bar.append(rowAdd, columnAdd, rowDelete, columnDelete, align);
+        bar.hidden = Boolean(doc.chromeOnFocus && !containsActiveElement(col));
+        tableBars.push({ col, bar });
         col.append(bar);
         refresh();
         if (tableFocus && tableFocus.block === block) {
@@ -2901,6 +2909,7 @@
       const rows = [];
       blockInputs = [];
       blockTokenBars = [];
+      tableBars = [];
       let num = 0;
       for (let i = 0; i < blocks.length; i++) {
         const block = blocks[i];
