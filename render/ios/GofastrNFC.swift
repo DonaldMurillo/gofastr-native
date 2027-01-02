@@ -730,12 +730,23 @@ enum MobileNFCCodec {
         return s.utf8.allSatisfy { isAlnum($0) || $0 == 0x2E || $0 == 0x2D }
     }
 
-    private static func isMIMETokenChar(_ b: UInt8) -> Bool {
+    private static func isMIMETypeChar(_ b: UInt8) -> Bool {
         (b >= 0x41 && b <= 0x5A)
             || (b >= 0x61 && b <= 0x7A)
             || (b >= 0x30 && b <= 0x39)
             || b == 0x21 || b == 0x23 || b == 0x24 || b == 0x26
             || b == 0x5E || b == 0x5F || b == 0x2E || b == 0x2B || b == 0x2D
+    }
+
+    private static func isRFC2045TokenChar(_ b: UInt8) -> Bool {
+        guard b > 0x20 && b < 0x7F else { return false }
+        switch b {
+        case 0x28, 0x29, 0x3C, 0x3E, 0x40, 0x2C, 0x3B, 0x3A, 0x5C, 0x22, 0x2F, 0x5B, 0x5D, 0x3F, 0x3D:
+            // tspecials: ( ) < > @ , ; : \ " / [ ] ? =
+            return false
+        default:
+            return true
+        }
     }
 
     private static func splitMIMEParameters(_ s: String) -> [String]? {
@@ -773,8 +784,8 @@ enum MobileNFCCodec {
         guard let parts = splitMIMEParameters(s), let mediaPart = parts.first else { return false }
         let slashes = mediaPart.split(separator: "/", omittingEmptySubsequences: false)
         guard slashes.count == 2, !slashes[0].isEmpty, !slashes[1].isEmpty,
-              slashes[0].utf8.allSatisfy(isMIMETokenChar),
-              slashes[1].utf8.allSatisfy(isMIMETokenChar) else { return false }
+              slashes[0].utf8.allSatisfy(isMIMETypeChar),
+              slashes[1].utf8.allSatisfy(isMIMETypeChar) else { return false }
         if parts.count == 1 { return true }
         var seenKeys = Set<String>()
         for rawParam in parts.dropFirst() {
@@ -784,7 +795,7 @@ enum MobileNFCCodec {
             let key = String(trimmed[..<eq]).lowercased()
             let val = String(trimmed[trimmed.index(after: eq)...])
             guard !key.isEmpty, !val.isEmpty,
-                  key.utf8.allSatisfy(isMIMETokenChar),
+                  key.utf8.allSatisfy(isRFC2045TokenChar),
                   seenKeys.insert(key).inserted else { return false }
             if val.hasPrefix("\"") {
                 guard val.count >= 2, val.hasSuffix("\"") else { return false }
@@ -801,7 +812,7 @@ enum MobileNFCCodec {
                 }
                 if escaped { return false }
             } else {
-                guard val.utf8.allSatisfy(isMIMETokenChar) else { return false }
+                guard val.utf8.allSatisfy(isRFC2045TokenChar) else { return false }
             }
         }
         return true

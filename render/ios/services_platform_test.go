@@ -2901,7 +2901,10 @@ enum NFCChecks {
         let roundTripped = try MobileNFCCodec.decodeReadMessage(prepared.records, maxRecords: 8, maxRecordBytes: 512)
         precondition(roundTripped == writeReq.nfc!.records!)
 
-        let quotedSemi = [MobileNFCRecord(kind: "mime", mimeType: #"text/plain; name="a;b"; charset=utf-8"#, payload: Data("ok".utf8).base64EncodedString())]
+        let quotedSemi = [
+            MobileNFCRecord(kind: "mime", mimeType: #"text/plain; name="a;b"; charset=utf-8"#, payload: Data("ok".utf8).base64EncodedString()),
+            MobileNFCRecord(kind: "mime", mimeType: "text/plain; filename*=utf-8''report%20one.txt", payload: Data("ok".utf8).base64EncodedString())
+        ]
         let preparedSemi = try MobileNFCCodec.encodeWriteMessage(quotedSemi)
         precondition(try MobileNFCCodec.decodeReadMessage(preparedSemi.records, maxRecords: 4, maxRecordBytes: 128) == quotedSemi)
         precondition(!MobileNFCCodec.isValidMIMEType(#"text/plain; name="unterminated"#))
