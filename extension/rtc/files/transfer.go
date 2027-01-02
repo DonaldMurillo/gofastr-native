@@ -490,6 +490,32 @@ func (r *Room) Dismiss(id string) error {
 // file has its own reader, so one that is slow to read holds no other back,
 // and all of a link's files share its back pressure: nobody reads on while
 // the channel holds enough. A slow peer costs no memory.
+func (r *Room) waitBufferLow(l *link, stallTimer **time.Timer) bool {
+	for l.dc.BufferedAmount() > bufferHigh {
+		if *stallTimer == nil {
+			*stallTimer = time.NewTimer(time.Second)
+		} else {
+			(*stallTimer).Reset(time.Second)
+		}
+		select {
+		case <-l.low():
+			if !(*stallTimer).Stop() {
+				select {
+				case <-(*stallTimer).C:
+				default:
+				}
+			}
+		case <-l.gone:
+			return false
+		case <-r.ctx.Done():
+			return false
+		// The low mark's callback can be lost when a connection stalls.
+		case <-(*stallTimer).C:
+		}
+	}
+	return true
+}
+
 func (r *Room) sendFile(l *link, t *transfer) {
 	// Only so many files are read at once. The others wait their turn.
 	select {
@@ -508,27 +534,8 @@ func (r *Room) sendFile(l *link, t *transfer) {
 		}
 	}()
 	for {
-		for l.dc.BufferedAmount() > bufferHigh {
-			if stallTimer == nil {
-				stallTimer = time.NewTimer(time.Second)
-			} else {
-				stallTimer.Reset(time.Second)
-			}
-			select {
-			case <-l.low():
-				if !stallTimer.Stop() {
-					select {
-					case <-stallTimer.C:
-					default:
-					}
-				}
-			case <-l.gone:
-				return
-			case <-r.ctx.Done():
-				return
-			// The low mark's callback can be lost when a connection stalls.
-			case <-stallTimer.C:
-			}
+		if !r.waitBufferLow(l, &stallTimer) {
+			return
 		}
 		r.mu.Lock()
 		running := t.status == Active && !t.sentAll && t.link == l
@@ -864,6 +871,45 @@ func (r *Room) cancelled(l *link, f frame) {
 	l.poke()
 }
 
+func (r *Room) finalizeReceived(t *transfer, want string) (*Received, string, bool) {
+	t.io.Lock()
+	defer t.io.Unlock()
+	if t.file == nil {
+		return nil, "", false
+	}
+	if t.done.Load() != t.size {
+		return nil, "the file arrived incomplete", true
+	}
+	if want != "" && (len(want) != 64 || want != hex.EncodeToString(t.sum.Sum(nil))) {
+		return nil, "the file arrived damaged: its SHA-256 does not match", true
+	}
+	var err error
+	if t.buf != nil {
+		err = t.buf.Flush()
+		t.buf = nil
+	}
+	if closeErr := t.file.Close(); err == nil {
+		err = closeErr
+	}
+	t.file = nil
+	if t.pendingRelease > 0 {
+		r.store.release(t.pendingRelease)
+		t.pendingRelease = 0
+	}
+	name := ""
+	if err == nil {
+		name, err = r.store.publish(t.part, t.name)
+	}
+	if err != nil {
+		if errors.Is(err, syscall.ENOSPC) {
+			return nil, "the disk is full", true
+		}
+		return nil, "the file could not be stored", true
+	}
+	t.part = ""
+	return &Received{Name: name, MediaType: t.mime, Size: t.size, Verified: want != "", store: r.store}, "", true
+}
+
 // finish checks a received file and gives it its name.
 func (r *Room) finish(p *peer, l *link, f frame) {
 	r.mu.Lock()
@@ -877,47 +923,10 @@ func (r *Room) finish(p *peer, l *link, f frame) {
 	if t == nil {
 		return
 	}
-	want := strings.ToLower(f.SHA256)
-	t.io.Lock()
-	var problem string
-	var received *Received
-	switch {
-	case t.file == nil:
-		t.io.Unlock()
+	received, problem, hasFile := r.finalizeReceived(t, strings.ToLower(f.SHA256))
+	if !hasFile {
 		return
-	case t.done.Load() != t.size:
-		problem = "the file arrived incomplete"
-	case want != "" && (len(want) != 64 || want != hex.EncodeToString(t.sum.Sum(nil))):
-		problem = "the file arrived damaged: its SHA-256 does not match"
-	default:
-		var err error
-		if t.buf != nil {
-			err = t.buf.Flush()
-			t.buf = nil
-		}
-		if closeErr := t.file.Close(); err == nil {
-			err = closeErr
-		}
-		t.file = nil
-		if t.pendingRelease > 0 {
-			r.store.release(t.pendingRelease)
-			t.pendingRelease = 0
-		}
-		name := ""
-		if err == nil {
-			name, err = r.store.publish(t.part, t.name)
-		}
-		if err != nil {
-			problem = "the file could not be stored"
-			if errors.Is(err, syscall.ENOSPC) {
-				problem = "the disk is full"
-			}
-		} else {
-			t.part = ""
-			received = &Received{Name: name, MediaType: t.mime, Size: t.size, Verified: want != "", store: r.store}
-		}
 	}
-	t.io.Unlock()
 	ok := problem == ""
 	r.mu.Lock()
 	if !t.live() {

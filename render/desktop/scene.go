@@ -208,22 +208,7 @@ func (s *scene) reveal(key string) {
 	s.scrollTo(item.scroll, offset)
 }
 
-func (s *scene) layout(size image.Point) {
-	if s.size == size && !s.dirty {
-		return
-	}
-	previous, _ := s.find(s.focus)
-	wasRowVisible := previous.node.listRow && previous.box.Overlaps(previous.clip)
-	s.size, s.dirty = size, false
-	clear(s.items)
-	s.items = s.items[:0]
-	if s.itemIndex != nil {
-		clear(s.itemIndex)
-	}
-	clear(s.fileDrops)
-	s.fileDrops = s.fileDrops[:0]
-	window := image.Rectangle{Max: size}
-	s.place(s.root, window)
+func (s *scene) placeDialogs(window image.Rectangle) {
 	for i := 0; i < len(s.dialogs); i++ {
 		item := s.dialogs[i]
 		item.box, item.split = window, dialogPanelBox(window, item.node)
@@ -242,6 +227,9 @@ func (s *scene) layout(size image.Point) {
 	s.inDialog = ""
 	clear(s.dialogs)
 	s.dialogs = s.dialogs[:0]
+}
+
+func (s *scene) restoreLayoutFocus(previous placedNode, wasRowVisible bool) {
 	// While a dialog is open, the focus stays inside it.
 	layer := ""
 	if dialog, ok := s.topDialog(); ok {
@@ -260,26 +248,47 @@ func (s *scene) layout(size image.Point) {
 	if visible && wasRowVisible && focused.node.listRow && !focused.box.Overlaps(focused.clip) {
 		s.reveal(s.focus)
 	}
-	if !visible {
-		s.focus = ""
-		if dialog, ok := s.topDialog(); ok {
-			if key := dialog.node.value.(Dialog).Focus; key != "" {
-				if item, found := s.find(key); found && item.dialog == layer && item.focusable() {
-					s.focus = key
-					s.reveal(key)
-					return
-				}
-			}
-		}
-		for _, item := range s.items {
-			if item.node.kind == tableNode && item.focusable() && item.dialog == layer {
-				s.focus = item.node.key
-				s.reveal(s.focus)
+	if visible {
+		return
+	}
+	s.focus = ""
+	if dialog, ok := s.topDialog(); ok {
+		if key := dialog.node.value.(Dialog).Focus; key != "" {
+			if item, found := s.find(key); found && item.dialog == layer && item.focusable() {
+				s.focus = key
+				s.reveal(key)
 				return
 			}
 		}
-		s.tab(false)
 	}
+	for _, item := range s.items {
+		if item.node.kind == tableNode && item.focusable() && item.dialog == layer {
+			s.focus = item.node.key
+			s.reveal(s.focus)
+			return
+		}
+	}
+	s.tab(false)
+}
+
+func (s *scene) layout(size image.Point) {
+	if s.size == size && !s.dirty {
+		return
+	}
+	previous, _ := s.find(s.focus)
+	wasRowVisible := previous.node.listRow && previous.box.Overlaps(previous.clip)
+	s.size, s.dirty = size, false
+	clear(s.items)
+	s.items = s.items[:0]
+	if s.itemIndex != nil {
+		clear(s.itemIndex)
+	}
+	clear(s.fileDrops)
+	s.fileDrops = s.fileDrops[:0]
+	window := image.Rectangle{Max: size}
+	s.place(s.root, window)
+	s.placeDialogs(window)
+	s.restoreLayoutFocus(previous, wasRowVisible)
 }
 
 // topDialog reports the topmost open dialog, the last one placed.

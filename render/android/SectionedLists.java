@@ -23,9 +23,9 @@ final class SectionedLists {
     static final String CAPABILITY_SECTIONED = "sectioned-list/v1";
     static final String CAPABILITY_REORDER = "list-reorder/v1";
 
-    private enum FocusKind { ROW, SELECTION, ACTIONS, MOVE_UP, MOVE_DOWN }
+    enum FocusKind { ROW, SELECTION, ACTIONS, MOVE_UP, MOVE_DOWN }
 
-    private static final class FocusTarget {
+    static final class FocusTarget {
         final String rowId;
         final FocusKind kind;
 
@@ -293,10 +293,14 @@ final class SectionedLists {
         host.onReorder(action, extra);
     }
 
-    private FocusTarget captureKeyboardFocus(LinearLayout container) {
+    FocusTarget captureKeyboardFocus(ViewGroup container) {
         String pendingRowId = pendingFocusRowId;
         pendingFocusRowId = null;
-        View focused = container.getRootView().findFocus();
+        if (container == null) {
+            return pendingRowId == null ? null : new FocusTarget(pendingRowId, FocusKind.ROW);
+        }
+        View root = container.getRootView();
+        View focused = root == null ? null : root.findFocus();
         if (focused == null) {
             return pendingRowId == null ? null : new FocusTarget(pendingRowId, FocusKind.ROW);
         }
@@ -306,6 +310,11 @@ final class SectionedLists {
             return new FocusTarget(pendingRowId, FocusKind.ROW);
         }
         return target;
+    }
+
+    FocusTarget captureAccessibilityFocus(ViewGroup container) {
+        if (container == null || !container.hasWindowFocus()) return null;
+        return matchFocus(container, findAccessibilityFocus(container));
     }
 
     private static View findAccessibilityFocus(View view) {
@@ -320,7 +329,7 @@ final class SectionedLists {
         return null;
     }
 
-    private FocusTarget matchFocus(LinearLayout container, View focused) {
+    private FocusTarget matchFocus(ViewGroup container, View focused) {
         for (View cursor = focused; cursor != null && cursor != container; ) {
             FocusTarget matched = matchRenderedView(cursor);
             if (matched != null) return matched;
@@ -347,21 +356,27 @@ final class SectionedLists {
     private View restoreFocus(FocusTarget target, boolean accessibility) {
         if (target == null) return null;
         RowViews views = renderedRows.get(target.rowId);
-        if (views == null || (!accessibility && !views.enabled)) return null;
+        if (views == null) return null;
+        return restoreTarget(views.rowView, views.selectionView, views.actionsView, views.moveUpView, views.moveDownView, views.enabled, target, accessibility);
+    }
+
+    static View restoreTarget(View rowView, CheckBox selectionView, View actionsView, Button moveUpView, Button moveDownView,
+                              boolean enabled, FocusTarget target, boolean accessibility) {
+        if (target == null || (!accessibility && !enabled)) return null;
         View preferred = null;
         switch (target.kind) {
-            case SELECTION: preferred = views.selectionView; break;
-            case ACTIONS: preferred = views.actionsView; break;
-            case MOVE_UP: preferred = views.moveUpView; break;
-            case MOVE_DOWN: preferred = views.moveDownView; break;
-            case ROW: default: preferred = views.rowView; break;
+            case SELECTION: preferred = selectionView; break;
+            case ACTIONS: preferred = actionsView; break;
+            case MOVE_UP: preferred = moveUpView; break;
+            case MOVE_DOWN: preferred = moveDownView; break;
+            case ROW: default: preferred = rowView; break;
         }
         boolean moveControl = target.kind == FocusKind.MOVE_UP || target.kind == FocusKind.MOVE_DOWN;
         if (preferred != null && (!moveControl || preferred.isEnabled()) && requestFocus(preferred, accessibility)) {
             return preferred;
         }
-        if (views.rowView != preferred && requestFocus(views.rowView, accessibility)) {
-            return views.rowView;
+        if (rowView != preferred && requestFocus(rowView, accessibility)) {
+            return rowView;
         }
         return null;
     }

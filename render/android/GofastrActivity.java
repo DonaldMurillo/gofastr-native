@@ -4073,6 +4073,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             final Button more;
             final TextView chevron;
             boolean bindingCheck;
+            String rowId = "";
+            boolean enabled = true;
 
             VirtualRowHolder(boolean withSwipe) {
                 container = new FrameLayout(GofastrActivity.this);
@@ -4131,6 +4133,28 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
         }
 
+        private void restoreVirtualListFocus(SectionedLists.FocusTarget keyboardFocus,
+                                             SectionedLists.FocusTarget accessibilityFocus) {
+            if (virtualListView == null) return;
+            restoreVirtualListTarget(keyboardFocus, false);
+            restoreVirtualListTarget(accessibilityFocus, true);
+        }
+
+        private void restoreVirtualListTarget(SectionedLists.FocusTarget target, boolean accessibility) {
+            if (target == null || virtualListView == null) return;
+            int count = virtualListView.getChildCount();
+            for (int i = 0; i < count; i++) {
+                View child = virtualListView.getChildAt(i);
+                if (child == null || !(child.getTag() instanceof VirtualRowHolder)) continue;
+                VirtualRowHolder holder = (VirtualRowHolder) child.getTag();
+                if (!target.rowId.equals(holder.rowId)) continue;
+                SectionedLists.restoreTarget(
+                        holder.labels, holder.checkBox, holder.more, holder.moveUp, holder.moveDown,
+                        holder.enabled, target, accessibility);
+                return;
+            }
+        }
+
         private final class VirtualListAdapter extends BaseAdapter {
             private static final int TYPE_SECTION = 0;
             private static final int TYPE_ROW = 1;
@@ -4146,6 +4170,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             void update(List<SectionedLists.FlatItem> nextItems, boolean showSelection,
                         String selectionKey, LinkedHashSet<String> selected,
                         String reorderAction, boolean interactive) {
+                SectionedLists.FocusTarget keyboardFocus = listRenderer.captureKeyboardFocus(virtualListView);
+                SectionedLists.FocusTarget accessibilityFocus = listRenderer.captureAccessibilityFocus(virtualListView);
                 this.items = nextItems;
                 this.showSelection = showSelection;
                 this.selectionKey = selectionKey;
@@ -4153,6 +4179,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 this.reorderAction = reorderAction == null ? "" : reorderAction;
                 this.interactive = interactive;
                 notifyDataSetChanged();
+                if (virtualListView != null && (keyboardFocus != null || accessibilityFocus != null)) {
+                    virtualListView.post(() -> restoreVirtualListFocus(keyboardFocus, accessibilityFocus));
+                }
             }
 
             boolean setInteractive(boolean next) {
@@ -4204,6 +4233,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     holder = new VirtualRowHolder(withSwipe);
                     holder.container.setTag(holder);
                 }
+                holder.rowId = id;
+                holder.enabled = !disabled;
 
                 appearance.apply(holder.line, Appearance.Tone.SURFACE);
 
@@ -4271,6 +4302,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     holder.moveUp.setEnabled(interactive && canUp);
                     holder.moveUp.setOnClickListener(v -> {
                         if (!GofastrActivity.this.canAct(Frame.this) || !canUp) return;
+                        if (v.isFocused()) listRenderer.rememberRowFocus(id);
                         Map<String, String> extra = new LinkedHashMap<>();
                         extra.put("row", id);
                         extra.put("moveBefore", entry.upNeighbor);
@@ -4283,6 +4315,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     holder.moveDown.setEnabled(interactive && canDown);
                     holder.moveDown.setOnClickListener(v -> {
                         if (!GofastrActivity.this.canAct(Frame.this) || !canDown) return;
+                        if (v.isFocused()) listRenderer.rememberRowFocus(id);
                         Map<String, String> extra = new LinkedHashMap<>();
                         extra.put("row", id);
                         extra.put("moveAfter", entry.downNeighbor);

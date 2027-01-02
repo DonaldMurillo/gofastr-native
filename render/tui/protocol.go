@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -43,6 +44,21 @@ type protocolBridge struct {
 }
 
 func newProtocolBridge(raw App) *protocolBridge {
+	if raw.Command == nil && raw.Handle != nil {
+		handle := raw.Handle
+		raw.Command = func(payload string) (string, error) {
+			var cmd nativeui.Command
+			if err := json.Unmarshal([]byte(payload), &cmd); err != nil {
+				return "", err
+			}
+			reply := handle(context.Background(), cmd)
+			encoded, err := json.Marshal(reply)
+			if err != nil {
+				return "", err
+			}
+			return string(encoded), nil
+		}
+	}
 	return &protocolBridge{raw: raw}
 }
 

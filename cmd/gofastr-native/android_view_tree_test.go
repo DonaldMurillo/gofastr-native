@@ -1741,7 +1741,7 @@ class ReadingPlaceFixture {
     int dp(int v) { return v; }
     class Frame {
         JSONObject screen = new JSONObject(); Tree viewTree; final ScrollView scroll = new ScrollView(); final ViewGroup content = scroll.add(new ViewGroup());
-        boolean retired, nearBottom, didInitialAutoScroll, composerAutoScrollPending; View fullBleedHost; int scrollY, bottoms; final List<String> revealed = new ArrayList<>();
+        boolean retired, nearBottom, didInitialAutoScroll, composerAutoScrollPending; View fullBleedHost, virtualListHost; int scrollY, bottoms; final List<String> revealed = new ArrayList<>();
         final Map<String, View> rowViews = new HashMap<>(); String appliedScrollKey = "", firedEarlierPage = ""; long earlierRetryAt;
         android.view.ViewTreeObserver.OnScrollChangedListener earlierListener; View.OnAttachStateChangeListener earlierAttach; View earlierRoot;
         ScrollView activeComposerScrollView() { return scroll; } boolean isScrollNearBottom() { return nearBottom; } View displayRoot() { return fullBleedHost != null ? fullBleedHost : scroll; }

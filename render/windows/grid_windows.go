@@ -71,6 +71,70 @@ func (w *window) gridButton(grid *gridPanel, tile *gridTile, style uintptr) uint
 	return hwnd
 }
 
+func (w *window) ensureGridTile(grid *gridPanel, previous map[string]*gridTile, row nativeframe.RowView, index int) (*gridTile, bool) {
+	dirty := false
+	tile := previous[row.ID]
+	delete(previous, row.ID)
+	if tile == nil {
+		tile = &gridTile{}
+		style := uintptr(0)
+		if grid.multiple {
+			style = bsAutoCheckBox | 0x1000 // BS_PUSHLIKE
+		}
+		tile.main = w.gridButton(grid, tile, style)
+		dirty = true
+	} else if tile.index != index {
+		dirty = true
+	}
+	if row.Enabled && grid.multiple && tile.open == 0 {
+		tile.open = w.gridButton(grid, tile, 0)
+		tile.placed = false
+		dirty = true
+	} else if !row.Enabled && tile.open != 0 {
+		w.removeGridControl(grid, tile.open)
+		tile.open = 0
+		tile.openRect = rect{}
+		tile.placed = false
+		dirty = true
+	}
+	return tile, dirty
+}
+
+func (w *window) syncGridTileState(grid *gridPanel, tile *gridTile, row nativeframe.RowView, index int, isChosen, current bool) {
+	oldRow := tile.row
+	tile.row, tile.index, tile.checked = row, index, isChosen
+	currentChanged := current != tile.current
+	if currentChanged || row != oldRow {
+		label := row.Title
+		if row.Detail != "" {
+			label += "\n" + row.Detail
+		}
+		if current && !grid.multiple {
+			label += "\nIn detail pane"
+		}
+		w.gridLabel(tile.main, label, row.GridName())
+		enableWindow.Call(tile.main, boolArg(row.GridFocusable()))
+		if tile.open != 0 {
+			w.gridLabel(tile.open, "Open", "Open "+row.GridName())
+		}
+	}
+	if grid.multiple {
+		send(tile.main, bmSetCheck, boolArg(tile.checked), 0)
+	}
+	if currentChanged {
+		tile.current = current
+		description := ""
+		if current {
+			description = "Open in the detail pane."
+		}
+		hwnd := tile.main
+		if tile.open != 0 {
+			hwnd = tile.open
+		}
+		w.access.setDescription(hwnd, description)
+	}
+}
+
 func (w *window) updateGrid(p *pane) {
 	grid, list := p.grid, p.view.List
 	if list == nil || list.Grid == nil {
@@ -106,65 +170,11 @@ func (w *window) updateGrid(p *pane) {
 	grid.tiles = grid.tiles[:0]
 	after := uintptr(0) // HWND_TOP
 	for i, row := range list.Rows {
-		tile := previous[row.ID]
-		delete(previous, row.ID)
-		if tile == nil {
-			tile = &gridTile{}
-			style := uintptr(0)
-			if grid.multiple {
-				style = bsAutoCheckBox | 0x1000 // BS_PUSHLIKE
-			}
-			tile.main = w.gridButton(grid, tile, style)
-			layoutDirty = true
-		} else if tile.index != i {
-			layoutDirty = true
-		}
-		if row.Enabled && grid.multiple && tile.open == 0 {
-			tile.open = w.gridButton(grid, tile, 0)
-			tile.placed = false
-			layoutDirty = true
-		} else if !row.Enabled && tile.open != 0 {
-			w.removeGridControl(grid, tile.open)
-			tile.open = 0
-			tile.openRect = rect{}
-			tile.placed = false
-			layoutDirty = true
-		}
-		oldRow := tile.row
+		tile, tileDirty := w.ensureGridTile(grid, previous, row, i)
+		layoutDirty = layoutDirty || tileDirty
 		_, isChosen := chosen[i]
-		tile.row, tile.index, tile.checked = row, i, isChosen
+		w.syncGridTileState(grid, tile, row, i, isChosen, list.Selected == i)
 		grid.tiles = append(grid.tiles, tile)
-		label := row.Title
-		if row.Detail != "" {
-			label += "\n" + row.Detail
-		}
-		current := list.Selected == i
-		currentChanged := current != tile.current
-		if current && !grid.multiple {
-			label += "\nIn detail pane"
-		}
-		if currentChanged || row != oldRow {
-			w.gridLabel(tile.main, label, row.GridName())
-			enableWindow.Call(tile.main, boolArg(row.GridFocusable()))
-			if tile.open != 0 {
-				w.gridLabel(tile.open, "Open", "Open "+row.GridName())
-			}
-		}
-		if grid.multiple {
-			send(tile.main, bmSetCheck, boolArg(tile.checked), 0)
-		}
-		if currentChanged {
-			tile.current = current
-			description := ""
-			if current {
-				description = "Open in the detail pane."
-			}
-			hwnd := tile.main
-			if tile.open != 0 {
-				hwnd = tile.open
-			}
-			w.access.setDescription(hwnd, description)
-		}
 		for _, hwnd := range []uintptr{tile.main, tile.open} {
 			if hwnd != 0 {
 				setWindowPos.Call(hwnd, after, 0, 0, 0, 0, 0x0001|0x0002|0x0010) // NOSIZE|NOMOVE|NOACTIVATE

@@ -158,74 +158,83 @@ func (w *window) show(frame nativeframe.Frame) {
 // shape is what in a frame decides the layout. Typing changes field
 // values and status lines, which do not move anything, so it does not
 // lay the window out again.
+func listShape(list *nativeframe.ListView) *nativeframe.ListView {
+	copied := *list
+	if copied.Search != nil {
+		search := *copied.Search
+		search.Value = ""
+		copied.Search = &search
+	}
+	hasRows := len(list.Rows) > 0 || len(list.Sections) > 0
+	if hasRows {
+		copied.Empty = ""
+	}
+	copied.Rows = nil
+	if hasRows && (list.Reorder || list.Grid != nil) {
+		// Preserve non-empty state for the reorder button bar and grid visibility.
+		copied.Rows = []nativeframe.RowView{{}}
+	}
+	copied.Sections = nil
+	copied.RowActions = nil
+	copied.RowMoves = nil
+	copied.MoveUp, copied.MoveDown = nil, nil
+	copied.Selected = -1
+	copied.Chosen, copied.Loading = nil, false
+	if copied.Grid != nil {
+		grid := *copied.Grid
+		grid.Focused = ""
+		copied.Grid = &grid
+	}
+	return &copied
+}
+
+func paneShape(p nativeframe.PaneView) nativeframe.PaneView {
+	p.AppMenu = nil
+	p.NotificationAreaMenu = nil
+	p.FileDrop = nil // changes drop admission only
+	// Media reconciles its own snapshots, which can contain image bytes.
+	p.Media = nil
+	if p.Progress != nil {
+		p.Progress = &nativeui.Progress{} // only its presence affects layout
+	}
+	if p.View != nil {
+		p.View = &nativeui.View{} // only its presence affects layout
+	}
+	if p.RichText != nil {
+		p.RichText = nativeui.RichText{{}} // only its presence affects layout
+	}
+	// Typing a search, selecting rows, reordering and loading rows move
+	// nothing in the pane layout; only structural presence matters.
+	if p.List != nil {
+		p.List = listShape(p.List)
+	}
+	if table := p.Table; table != nil {
+		copied := *table
+		if len(table.Rows) > 0 {
+			copied.Empty = ""
+		}
+		copied.Rows, copied.Order, copied.Selected = nil, nativeui.TableOrder{}, -1
+		p.Table = &copied
+	}
+	if form := p.Form; form != nil {
+		copied := *form
+		copied.Fields = slices.Clone(form.Fields)
+		for j := range copied.Fields {
+			copied.Fields[j].Value = ""
+		}
+		copied.Status = boolText(copied.Status != "")
+		copied.Version = 0
+		p.Form = &copied
+	}
+	return p
+}
+
 func shape(frame nativeframe.Frame) string {
 	frame.Status = ""
 	frame.Sheet = nil // the sheet's own window lays it out
 	frame.Panes = slices.Clone(frame.Panes)
 	for i := range frame.Panes {
-		frame.Panes[i].AppMenu = nil
-		frame.Panes[i].NotificationAreaMenu = nil
-		frame.Panes[i].FileDrop = nil // changes drop admission only
-		// Media reconciles its own snapshots, which can contain image bytes.
-		frame.Panes[i].Media = nil
-		if frame.Panes[i].Progress != nil {
-			frame.Panes[i].Progress = &nativeui.Progress{} // only its presence affects layout
-		}
-		if frame.Panes[i].View != nil {
-			frame.Panes[i].View = &nativeui.View{} // only its presence affects layout
-		}
-		if frame.Panes[i].RichText != nil {
-			frame.Panes[i].RichText = nativeui.RichText{{}} // only its presence affects layout
-		}
-		// Typing a search, selecting rows, reordering and loading rows move
-		// nothing in the pane layout; only structural presence matters.
-		if list := frame.Panes[i].List; list != nil {
-			copied := *list
-			if copied.Search != nil {
-				search := *copied.Search
-				search.Value = ""
-				copied.Search = &search
-			}
-			hasRows := len(list.Rows) > 0 || len(list.Sections) > 0
-			if hasRows {
-				copied.Empty = ""
-			}
-			copied.Rows = nil
-			if hasRows && (list.Reorder || list.Grid != nil) {
-				// Preserve non-empty state for the reorder button bar and grid visibility.
-				copied.Rows = []nativeframe.RowView{{}}
-			}
-			copied.Sections = nil
-			copied.RowActions = nil
-			copied.RowMoves = nil
-			copied.MoveUp, copied.MoveDown = nil, nil
-			copied.Selected = -1
-			copied.Chosen, copied.Loading = nil, false
-			if copied.Grid != nil {
-				grid := *copied.Grid
-				grid.Focused = ""
-				copied.Grid = &grid
-			}
-			frame.Panes[i].List = &copied
-		}
-		if table := frame.Panes[i].Table; table != nil {
-			copied := *table
-			if len(table.Rows) > 0 {
-				copied.Empty = ""
-			}
-			copied.Rows, copied.Order, copied.Selected = nil, nativeui.TableOrder{}, -1
-			frame.Panes[i].Table = &copied
-		}
-		if form := frame.Panes[i].Form; form != nil {
-			copied := *form
-			copied.Fields = slices.Clone(form.Fields)
-			for j := range copied.Fields {
-				copied.Fields[j].Value = ""
-			}
-			copied.Status = boolText(copied.Status != "")
-			copied.Version = 0
-			frame.Panes[i].Form = &copied
-		}
+		frame.Panes[i] = paneShape(frame.Panes[i])
 	}
 	// JSON follows pointers, where %v would print their addresses.
 	encoded, _ := json.Marshal(frame)

@@ -166,23 +166,59 @@ func (w *window) paneOfTable(hwnd uintptr) *pane {
 	return nil
 }
 
+func tableDispInfo(p *pane, lparam uintptr) {
+	item := &(*(**displayInfo)(unsafe.Pointer(&lparam))).Item
+	rows := p.view.Table.Rows
+	if item.Mask&lvifText == 0 || item.TextLimit <= 0 || item.Text == nil ||
+		item.Index < 0 || int(item.Index) >= len(rows) {
+		return
+	}
+	row := rows[item.Index]
+	col := int(item.Column)
+	text := ""
+	if col >= 0 && col < len(row.Cells) {
+		text = row.Cells[col]
+	}
+	if col == 0 && row.Disabled {
+		text += " (unavailable)"
+	}
+	copyUTF16(item.Text, int(item.TextLimit), text)
+}
+
+func (w *window) tableSelectionNotify(p *pane, code int32, lparam uintptr) uintptr {
+	change := *(**listChange)(unsafe.Pointer(&lparam))
+	if change.Changed&lvifState == 0 || (change.NewState^change.OldState)&lvisSelected == 0 {
+		return 0
+	}
+	row := int(change.Item)
+	if code == lvnItemChanging && change.NewState&lvisSelected != 0 &&
+		row >= 0 && row < len(p.view.Table.Rows) && p.view.Table.Rows[row].Disabled {
+		return 1
+	}
+	if code != lvnItemChanged || p.tableSelecting {
+		return 0
+	}
+	p.tableSelecting = true
+	key := p.view.Key
+	w.post(func() {
+		p.tableSelecting = false
+		if !p.shown || p.view.Key != key || p.view.Table == nil {
+			return
+		}
+		id := ""
+		if i := tableRowIndex(p.table, lvisSelected); i >= 0 && i < len(p.view.Table.Rows) {
+			id = p.view.Table.Rows[i].ID
+		}
+		if !w.act().SelectTableRow(p.view.Level, key, id) {
+			w.Changed()
+		}
+	})
+	return 0
+}
+
 func (w *window) tableNotify(p *pane, code int32, lparam uintptr) uintptr {
 	if code == lvnGetDispInfo {
-		item := &(*(**displayInfo)(unsafe.Pointer(&lparam))).Item
-		rows := p.view.Table.Rows
-		if item.Mask&lvifText != 0 && item.TextLimit > 0 && item.Text != nil &&
-			item.Index >= 0 && int(item.Index) < len(rows) {
-			row := rows[item.Index]
-			col := int(item.Column)
-			text := ""
-			if col >= 0 && col < len(row.Cells) {
-				text = row.Cells[col]
-			}
-			if col == 0 && row.Disabled {
-				text += " (unavailable)"
-			}
-			copyUTF16(item.Text, int(item.TextLimit), text)
-		}
+		tableDispInfo(p, lparam)
 		return 0
 	}
 	if w.reconciling {
@@ -190,32 +226,7 @@ func (w *window) tableNotify(p *pane, code int32, lparam uintptr) uintptr {
 	}
 	switch code {
 	case lvnItemChanging, lvnItemChanged:
-		change := *(**listChange)(unsafe.Pointer(&lparam))
-		if change.Changed&lvifState == 0 || (change.NewState^change.OldState)&lvisSelected == 0 {
-			return 0
-		}
-		row := int(change.Item)
-		if code == lvnItemChanging && change.NewState&lvisSelected != 0 &&
-			row >= 0 && row < len(p.view.Table.Rows) && p.view.Table.Rows[row].Disabled {
-			return 1
-		}
-		if code == lvnItemChanged && !p.tableSelecting {
-			p.tableSelecting = true
-			key := p.view.Key
-			w.post(func() {
-				p.tableSelecting = false
-				if !p.shown || p.view.Key != key || p.view.Table == nil {
-					return
-				}
-				id := ""
-				if i := tableRowIndex(p.table, lvisSelected); i >= 0 && i < len(p.view.Table.Rows) {
-					id = p.view.Table.Rows[i].ID
-				}
-				if !w.act().SelectTableRow(p.view.Level, key, id) {
-					w.Changed()
-				}
-			})
-		}
+		return w.tableSelectionNotify(p, code, lparam)
 	case lvnItemActivate:
 		activate := *(**itemActivate)(unsafe.Pointer(&lparam))
 		w.openTableRow(p, int(activate.Item))
