@@ -1,4 +1,5 @@
 //gofastr:test-reads *_test.go
+//gofastr:test-reads .github/workflows/verification.yml
 
 package main
 
@@ -162,10 +163,30 @@ func TestAffectedSelectionRepo(t *testing.T) {
 }
 
 func TestCoreTestInputsWidenSelection(t *testing.T) {
-	for _, file := range []string{"Makefile", "scripts/coverage-floors.sh"} {
+	for _, file := range []string{"Makefile", "scripts/coverage-floors.sh", ".github/workflows/verification.yml"} {
 		if widensToAll([]string{file}, nil) != file {
 			t.Errorf("changes to %s must exercise the complete package selection", file)
 		}
+	}
+}
+
+func TestVerificationWorkflowKeepsCoverage(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "verification.yml"))
+	mustErr(t, err)
+	workflow := strings.ReplaceAll(string(src), "\r\n", "\n")
+	_, group, _ := strings.Cut(workflow, "\n  group: ")
+	group, _, _ = strings.Cut(group, "\n")
+	mustErrLogIf(t, !strings.Contains(group, "${{ github.event_name }}"), "a push to main would cancel the scheduled fuzz and audit run: group %q", group)
+	_, audio, _ := strings.Cut(workflow, "- name: Windows audio\n")
+	_, paths, _ := strings.Cut(audio, "git diff --name-only $env:GOFASTR_AFFECTED_BASE HEAD -- ")
+	paths, _, _ = strings.Cut(paths, "|")
+	for _, want := range []string{"examples/chordharp", "tui", ".github/workflows/verification.yml"} {
+		mustErrLogIf(t, !slices.Contains(strings.Fields(paths), want), "a change to %s skips the only Windows build of tui: paths %q", want, paths)
+	}
+	for _, step := range []string{"id: gate\n", "id: scope\n"} {
+		_, body, _ := strings.Cut(workflow, step)
+		body, _, _ = strings.Cut(body, "\n      - ")
+		mustErrLogIf(t, !strings.Contains(body, ".github/workflows/verification.yml"), "editing the workflow skips the step gated by %q", strings.TrimSpace(step))
 	}
 }
 

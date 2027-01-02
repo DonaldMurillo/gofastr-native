@@ -45,6 +45,7 @@ var alwaysAll = []string{
 	"go.work.sum",
 	"cmd/affected/",
 	".github/workflows/ci.yml",
+	".github/workflows/verification.yml",
 	"scripts/go-cache-prune.sh",
 	"scripts/go-test-shard.sh",
 	"scripts/coverage-floors.sh",

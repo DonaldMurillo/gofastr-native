@@ -11,8 +11,10 @@ on:
 permissions:
   contents: read
 
+# Scheduled and manual runs carry the fuzz and test-reads audit that no push
+# repeats, so a push to main must never cancel them.
 concurrency:
-  group: verification-${{ github.event_name == 'workflow_dispatch' && format('manual-{0}', github.ref) || github.ref }}
+  group: verification-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -40,7 +42,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed=$(git diff --name-only "$GOFASTR_AFFECTED_BASE" HEAD -- '*.go' 'go.mod' 'go.sum' 'scripts/quality.py' 'scripts/dupl-baseline.txt' 'scripts/gocognit-baseline.txt' 'Makefile')
+          changed=$(git diff --name-only "$GOFASTR_AFFECTED_BASE" HEAD -- '*.go' 'go.mod' 'go.sum' 'scripts/quality.py' 'scripts/dupl-baseline.txt' 'scripts/gocognit-baseline.txt' 'Makefile' '.github/workflows/verification.yml')
           if [ -n "$changed" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
@@ -194,9 +196,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          # The app is built on the tui module, and this is the only job that
+          # compiles tui for Windows.
           $changed = @()
           if ($env:GOFASTR_TEST_ALL -ne '1') {
-            $changed = @(git diff --name-only $env:GOFASTR_AFFECTED_BASE HEAD -- examples/chordharp | Where-Object { $_ -and $_.Trim() -ne '' })
+            $changed = @(git diff --name-only $env:GOFASTR_AFFECTED_BASE HEAD -- examples/chordharp tui .github/workflows/verification.yml | Where-Object { $_ -and $_.Trim() -ne '' })
           }
           if ($env:GOFASTR_TEST_ALL -eq '1' -or $changed.Count -gt 0) {
             Push-Location examples/chordharp
@@ -207,7 +211,7 @@ jobs:
               Pop-Location
             }
           } else {
-            Write-Host "::notice::examples/chordharp unchanged; skipping Windows audio test (runs on main)."
+            Write-Host "::notice::examples/chordharp and tui unchanged; skipping Windows audio test (runs on main)."
           }
 
       - name: Save Go module cache (main only)
@@ -296,7 +300,8 @@ jobs:
       - name: Compute reliability scope
         id: scope
         run: |
-          if [ "$GOFASTR_TEST_ALL" = 1 ]; then
+          if [ "$GOFASTR_TEST_ALL" = 1 ] || \
+             [ -n "$(git diff --name-only "$GOFASTR_AFFECTED_BASE" HEAD -- .github/workflows/verification.yml Makefile)" ]; then
             {
               echo "run_upgrade=true"
               echo "run_bench_root=true"
