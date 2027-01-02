@@ -2737,6 +2737,7 @@ func TestBluetoothLEWiring(t *testing.T) {
 			"host.bluetoothLE.resume()",
 			"host.bluetoothLE.dispose()",
 			"host.bluetoothLE.ownerLost(",
+			"UIScene.didActivateNotification",
 			"if service.bluetoothLE != nil { return result.bluetoothLE != nil }",
 			"var bluetoothLEController: MobileBluetoothLEController { host.bluetoothLE }",
 		},
@@ -2903,26 +2904,35 @@ enum BluetoothLEChecks {
         timers.last?.fire()
         precondition(outcome?.status == "completed" && outcome?.bluetoothLE?.devices?.isEmpty == true && central.stopCount == 2)
 
+        foreground = true
+        outcome = nil
+        _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { foreground }) { outcome = $0 }
+        precondition(ctrl.isScanning)
+        foreground = false
+        timers.last?.fire()
+        precondition(outcome?.status == "cancelled" && !ctrl.isScanning && central.stopCount == 3)
+        foreground = true
+
         outcome = nil
         let cancelToken = ctrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { true }) { outcome = $0 }
-        precondition(ctrl.cancel(token: cancelToken) && outcome?.status == "cancelled" && central.stopCount == 3)
+        precondition(ctrl.cancel(token: cancelToken) && outcome?.status == "cancelled" && central.stopCount == 4)
 
         outcome = nil
         _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s1", canApply: true, isForeground: { true }) { outcome = $0 }
         ctrl.suspend(preservePermissionPrompt: false)
-        precondition(outcome?.status == "cancelled" && central.stopCount == 4)
+        precondition(outcome?.status == "cancelled" && central.stopCount == 5)
 
         outcome = nil
         _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
         ctrl.ownerLost("other")
         precondition(outcome == nil && ctrl.isScanning)
         ctrl.ownerLost("s2")
-        precondition(outcome?.status == "cancelled" && central.stopCount == 5)
+        precondition(outcome?.status == "cancelled" && central.stopCount == 6)
 
         outcome = nil
         _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
         central.emitState(.poweredOff)
-        precondition(outcome?.status == "failed" && central.stopCount == 6)
+        precondition(outcome?.status == "failed" && central.stopCount == 7)
 
         outcome = nil
         ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
@@ -2937,7 +2947,7 @@ enum BluetoothLEChecks {
         outcome = nil
         _ = ctrl.perform(scanReq.bluetoothLE!, owner: "s2", canApply: true, isForeground: { true }) { outcome = $0 }
         ctrl.dispose()
-        precondition(outcome?.status == "cancelled" && central.disposed && central.stopCount == 7 && ctrl.knownDeviceCount == 0)
+        precondition(outcome?.status == "cancelled" && central.disposed && central.stopCount == 8 && ctrl.knownDeviceCount == 0)
 
         var legacy = MobileHelloNegotiation(capabilities: ["bluetooth-le/v1": "available"], operations: ["bluetooth-le/v1": ["scan"]])
         precondition(legacy.downgrade(commandError: "nativeui: invalid command"))

@@ -566,6 +566,10 @@ final class MobileBluetoothLEController {
 
     private func complete(_ task: ScanTask) {
         guard activeScan === task, !task.settled else { return }
+        guard task.isForeground() else {
+            finish(task, outcome: Self.cancelled())
+            return
+        }
         let devices = task.devicesOrder.compactMap { task.devicesByID[$0] }
         let outcome = MobileServiceResult(status: "completed", bluetoothLE: MobileBluetoothLEResult(devices: devices))
         finish(task, outcome: checkedOutcome(outcome))
