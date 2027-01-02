@@ -253,11 +253,12 @@ do not advertise `bookmarks` and refuse bookmark requests as unsupported.
 ## Import multiple files
 
 Native Android, [UIKit](#import-multiple-files-on-uikit), the generated AppKit
-host, Win32 and Windows GPU advertise `multi-import` alongside `stream` under
-`files/v1`. Linux GPU offers both operations and bounded Open and Save when
-its prompt-free startup probe finds XDG Desktop Portal `FileChooser` version
-1 or later on the session bus. Only local file URIs are accepted. The GTK 4
-renderer has a separate chooser and supports single-file streams, not batches.
+host, Win32, Windows GPU, and Linux GTK 4 advertise `multi-import` alongside
+`stream` under `files/v1`. Linux GPU offers both operations and bounded Open
+and Save when its prompt-free startup probe finds XDG Desktop Portal
+`FileChooser` version 1 or later on the session bus. Only local file URIs are
+accepted. Linux GTK 4 uses `GtkFileDialog.open_multiple` (with
+`GtkFileChooserNative` fallback when `GtkFileDialog` symbols are missing).
 See [Linux GPU file handling](design/status.md#linux-gpu-window).
 
 A custom AppKit stream host enables
@@ -330,12 +331,14 @@ See [UIKit typed files adapter](../render/ios/docs/files.md).
 
 ## Import a folder
 
-macOS AppKit, Win32, Windows GPU, native Android, and native iOS UIKit support
-`FileFolderImportOperation` (`folder-import`) alongside `stream` under
-`files/v1`. AppKit advertises it when `GofastrMacFileStreams` supplies
+macOS AppKit, Win32, Windows GPU, Linux GTK 4, native Android, and native iOS
+UIKit support `FileFolderImportOperation` (`folder-import`) alongside `stream`
+under `files/v1`. AppKit advertises it when `GofastrMacFileStreams` supplies
 `finishMultiImport` and selectively drops it during `hello` when an older Go
-runtime rejects the operation. Linux GPU advertises it
-when the XDG Desktop Portal reports [FileChooser version 3 or later](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html).
+runtime rejects the operation. Linux GTK 4 advertises it when
+`GtkFileDialog.select_folder` or `GtkFileChooserNative` resolves, and uses the
+same bounded `openat`/`O_NOFOLLOW` folder scanner as Linux GPU. Linux GPU
+advertises it when the XDG Desktop Portal reports [FileChooser version 3 or later](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html).
 Versions 1 and 2 still support Open, Save, streams and multi-file import.
 Check `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileFolderImportOperation)`

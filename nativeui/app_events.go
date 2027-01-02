@@ -407,7 +407,7 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 			source.backgroundLocation.watch = NetworkWatch{Generation: 2, Active: true}
 		}
 	}
-	if (contract.Renderer == "android" || desktopMediaControls) && contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable {
+	if (contract.Renderer == "android" || contract.Renderer == "uikit" || desktopMediaControls) && contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable {
 		source.mediaControls = newAppEventWatch()
 		if len(events.mediaControls.subscribers) > 0 {
 			source.mediaControls.watch = NetworkWatch{Generation: 2, Active: true}

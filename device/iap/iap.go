@@ -256,7 +256,7 @@ func validTransaction(t Transaction) bool {
 	}
 	if strings.HasPrefix(t.ID, "play_") {
 		return validTransactionID(t.ID) && t.ID == t.OriginalID && validProduct(t.ProductID) &&
-			(t.Type == NonConsumable || t.Type == AutoRenewable) && t.PurchasedAt > 0 && t.ExpiresAt == 0 && t.RevokedAt == 0 && !t.IsUpgraded && t.JWSRepresentation == ""
+			(t.Type == Consumable || t.Type == NonConsumable || t.Type == AutoRenewable) && t.PurchasedAt > 0 && t.ExpiresAt == 0 && t.RevokedAt == 0 && !t.IsUpgraded && t.JWSRepresentation == ""
 	}
 	return validStoreKitID(t.ID) && validStoreKitID(t.OriginalID) && validProduct(t.ProductID) &&
 		validType(t.Type) && t.PurchasedAt > 0 && t.ExpiresAt >= 0 && t.RevokedAt >= 0

@@ -27,6 +27,8 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
+	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
+	"github.com/DonaldMurillo/gofastr-native/device/nfc"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/passkeys"
@@ -3389,6 +3391,1364 @@ enum BluetoothLEGattChecks {
         ctrl.dispose()
         precondition(ctrl.activeSessionCount == 0 && central.disposed)
         _ = battery
+    }
+}
+`
+
+func TestNFCWiring(t *testing.T) {
+	assertNativeOnlyDispatch(t, "nfc/v1", "if let nfc = request.nfc")
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"nfc/v1": nfcOperations.isEmpty ? "unavailable" : "available"`,
+			"|| request.nfc != nil",
+			"MobileNFCEnvironment.advertisedOperations",
+			"if let nfcController { nfcController.cancel(); return }",
+			"private func performNFC(_ request: MobileNFCRequest, token: UUID)",
+			"self?.releasePresentingScreenOverrides()",
+		},
+		"GofastrNative.swift": {
+			`operations["nfc/v1"] = ["read-ndef", "write-ndef"]`,
+			"if service.nfc != nil { return result.nfc != nil }",
+			"if !preservePermissionPrompts { host.foreground.suspendNFC() }",
+			"self.host.foreground.suspendNFC()",
+			"host.foreground.cancelNFC(for: self)",
+		},
+		"GofastrForeground.swift": {
+			"func suspendNFC()",
+			"func cancelNFC(for source: UIViewController)",
+		},
+		"GofastrServices.swift": {
+			"var nfc: MobileNFCRequest? = nil",
+			"var nfc: MobileNFCResult? = nil",
+			`if let nfc { value["nfc"] = nfc.wire }`,
+		},
+		"GofastrComponents.swift": {
+			`"nfc/v1"`,
+			`removeOperations(["write-ndef"], for: "nfc/v1")`,
+		},
+		"GofastrNFC.swift": {
+			"#if canImport(CoreNFC) && os(iOS) && !targetEnvironment(macCatalyst)",
+			"import CoreNFC",
+			"NFCNDEFReaderSession.readingAvailable",
+			"NFCNDEFReaderSession(delegate: self, queue: nil, invalidateAfterFirstRead: false)",
+			"ndefReaderSessionErrorZeroLengthMessage",
+			"com.apple.developer.nfc.readersession.formats",
+			`static let requiredFormat = "TAG"`,
+			"NFCReaderUsageDescription",
+			"GofastrNFC",
+		},
+	}, "%s is missing nfc/v1 wiring")
+	forbidTokens(t, readSource(t, Sources, "GofastrNFC.swift"), "GofastrNFC.swift must never lock tags", ".writeLock(")
+}
+
+func TestNFCSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	readReq := nativeui.ServiceRequest{
+		ID: "nfc-read",
+		NFC: &nfc.Request{
+			Operation:      nfc.ReadNDEF,
+			TimeoutMillis:  5000,
+			MaxRecords:     8,
+			MaxRecordBytes: 512,
+		},
+	}
+	writeReq := nativeui.ServiceRequest{
+		ID: "nfc-write",
+		NFC: &nfc.Request{
+			Operation:     nfc.WriteNDEF,
+			TimeoutMillis: 8000,
+			Records: []nfc.Record{
+				{Kind: nfc.RecordText, Language: "en-US", Text: "Badge 42"},
+				{Kind: nfc.RecordURI, URI: "https://www.example.com/badges/42"},
+				{Kind: nfc.RecordMIME, MIMEType: "application/json; charset=utf-8", Payload: []byte(`{"id":42}`)},
+				{Kind: nfc.RecordExternal, External: "example.com:badge", Payload: []byte{0x01, 0x02, 0x03}},
+			},
+		},
+	}
+	readOut := filepath.Join(dir, "read-result.json")
+	emptyReadOut := filepath.Join(dir, "empty-read-result.json")
+	writeOut := filepath.Join(dir, "write-result.json")
+	runFoundationChecks(t, "nfc-checks", "", nfcSwiftChecks, "nfc checks do not compile", "nfc contract regression", nil,
+		writeJSON(t, dir, "read.json", readReq), writeJSON(t, dir, "write.json", writeReq),
+		readOut, emptyReadOut, writeOut)
+
+	for _, tc := range []struct {
+		name string
+		req  nfc.Request
+		path string
+	}{
+		{"read", *readReq.NFC, readOut},
+		{"empty-read", *readReq.NFC, emptyReadOut},
+		{"write", *writeReq.NFC, writeOut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := os.ReadFile(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sr nativeui.ServiceResult
+			if err := json.Unmarshal(raw, &sr); err != nil {
+				t.Fatalf("decode %s ServiceResult: %v\n%s", tc.name, err, raw)
+			}
+			if sr.Status != nativeui.EffectCompleted || sr.NFC == nil {
+				t.Fatalf("unexpected %s ServiceResult: %+v", tc.name, sr)
+			}
+			if err := tc.req.Accept(*sr.NFC); err != nil {
+				t.Fatalf("Go nfc.Request.Accept rejected Swift %s result: %v\n%s", tc.name, err, raw)
+			}
+		})
+	}
+}
+
+const nfcSwiftChecks = `
+private final class MockNFCHandle: MobileNFCSessionHandle {
+    var invalidated = 0
+    var lastErrorMessage: String?
+    func invalidate(errorMessage: String?) {
+        invalidated += 1
+        lastErrorMessage = errorMessage
+    }
+}
+
+private final class MockNFCProvider: MobileNFCProvider {
+    var isAvailable: Bool
+    var lastOperation: MobileNFCPreparedOperation?
+    var lastFlight: MobileNFCFlight?
+    var lastHandle: MockNFCHandle?
+    var lastCompletion: ((MobileServiceResult) -> Void)?
+    var startCount = 0
+
+    init(isAvailable: Bool) { self.isAvailable = isAvailable }
+
+    func startSession(
+        operation: MobileNFCPreparedOperation,
+        flight: MobileNFCFlight,
+        completion: @escaping (MobileServiceResult) -> Void
+    ) -> MobileNFCSessionHandle? {
+        guard isAvailable else { return nil }
+        startCount += 1
+        lastOperation = operation
+        lastFlight = flight
+        lastCompletion = completion
+        let handle = MockNFCHandle()
+        lastHandle = handle
+        return handle
+    }
+}
+
+@main
+enum NFCChecks {
+    static func main() throws {
+        let readReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let writeReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        try readReq.validate()
+        try writeReq.validate()
+        precondition(readReq.nfc?.effectiveTimeoutMillis == 5000 && readReq.nfc?.effectiveMaxRecords == 8 && readReq.nfc?.effectiveMaxRecordBytes == 512)
+        let defaultRead = MobileNFCRequest(operation: "read-ndef")
+        try defaultRead.validate()
+        precondition(defaultRead.effectiveTimeoutMillis == 10_000 && defaultRead.effectiveMaxRecords == 16 && defaultRead.effectiveMaxRecordBytes == 4096)
+
+        for bad in [
+            #"{"id":"n","commit":true,"nfc":{"operation":"read-ndef"}}"#,
+            #"{"id":"n","nfc":{"operation":"lock-ndef"}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","timeoutMillis":-1}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","timeoutMillis":30001}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","maxRecords":17}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","maxRecordBytes":4097}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","records":[{"kind":"text","text":"x"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"read-ndef","extra":true}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef"}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","maxRecords":1,"records":[{"kind":"text","text":"x"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"unknown","payload":"AQ=="}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"text","language":"en--US","text":"hi"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"text","text":"a\u0000b"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"uri","uri":"https://example.com/has space"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"mime","mimeType":"not a mime"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"external","external":"no-colon"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"mime","mimeType":"application/octet-stream","payload":"not-base64!"}]}}"#,
+            #"{"id":"n","nfc":{"operation":"write-ndef","records":[{"kind":"text","text":"x","extra":1}]}}"#
+        ] {
+            precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: Data(bad.utf8)).validate()) == nil, "expected rejection for \(bad)")
+        }
+
+        let prepared = try MobileNFCCodec.encodeWriteMessage(writeReq.nfc!.records!)
+        precondition(prepared.recordCount == 4 && prepared.encodedBytes > 0 && prepared.encodedBytes <= MobileNFCConstants.maxEncodedMessageBytes)
+        precondition(prepared.records[1].payload.first == 0x02)
+        let roundTripped = try MobileNFCCodec.decodeReadMessage(prepared.records, maxRecords: 8, maxRecordBytes: 512)
+        precondition(roundTripped == writeReq.nfc!.records!)
+
+        let quotedSemi = [
+            MobileNFCRecord(kind: "mime", mimeType: #"text/plain; name="a;b"; charset = utf-8"#, payload: Data("ok".utf8).base64EncodedString()),
+            MobileNFCRecord(kind: "mime", mimeType: "text/plain; filename*= utf-8''report%20one.txt", payload: Data("ok".utf8).base64EncodedString()),
+            MobileNFCRecord(kind: "mime", mimeType: #"text/plain; note=""; charset=utf-8;"#, payload: Data("ok".utf8).base64EncodedString())
+        ]
+        let preparedSemi = try MobileNFCCodec.encodeWriteMessage(quotedSemi)
+        let decodedSemi = try MobileNFCCodec.decodeReadMessage(preparedSemi.records, maxRecords: 4, maxRecordBytes: 128)
+        precondition(decodedSemi == quotedSemi)
+        for badMIME in [#"text/plain; name="unterminated"#, "text/plain; ;a=1", "text/plain; boundary=", #"text/plain; a="1" b="2""#, "text/plain; charset=utf-8; CHARSET=latin1"] {
+            precondition(!MobileNFCCodec.isValidMIMEType(badMIME), "expected invalid MIME \(badMIME)")
+        }
+
+        var utf16Payload = Data([0x82, 0x65, 0x6E, 0xFF, 0xFE, 0x48, 0x00, 0x69, 0x00])
+        let padded = Data([0xAA, 0xBB]) + utf16Payload
+        let sliced = padded.subdata(in: 2..<padded.count)
+        let mixedRaw: [MobileRawNDEFRecord] = [
+            MobileRawNDEFRecord(tnf: .empty, type: Data(), identifier: Data(), payload: Data()),
+            MobileRawNDEFRecord(tnf: .wellKnown, type: Data("T".utf8), identifier: Data(), payload: sliced),
+            MobileRawNDEFRecord(tnf: .absoluteURI, type: Data("https://example.org/abs".utf8), identifier: Data(), payload: Data()),
+            MobileRawNDEFRecord(tnf: .unknown, type: Data(), identifier: Data(), payload: Data([0xDE, 0xAD]))
+        ]
+        let decodedMixed = try MobileNFCCodec.decodeReadMessage(mixedRaw, maxRecords: 8, maxRecordBytes: 512)
+        precondition(decodedMixed.count == 3 && decodedMixed[0].kind == "text" && decodedMixed[0].language == "en" && decodedMixed[0].text == "Hi")
+        precondition(decodedMixed[1].kind == "uri" && decodedMixed[1].uri == "https://example.org/abs")
+        precondition(decodedMixed[2].kind == "unknown" && decodedMixed[2].payload == Data([0xDE, 0xAD]).base64EncodedString())
+        utf16Payload[0] = 0x40
+        precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .wellKnown, type: Data("T".utf8), identifier: Data(), payload: utf16Payload)], maxRecords: 4, maxRecordBytes: 128)) == nil)
+        precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .wellKnown, type: Data("U".utf8), identifier: Data(), payload: Data([0x99]))], maxRecords: 4, maxRecordBytes: 128)) == nil)
+        precondition((try? MobileNFCCodec.decodeReadMessage([MobileRawNDEFRecord(tnf: .unchanged, type: Data(), identifier: Data(), payload: Data())], maxRecords: 4, maxRecordBytes: 128)) == nil)
+        precondition((try? MobileNFCCodec.decodeReadMessage(prepared.records, maxRecords: 2, maxRecordBytes: 512)) == nil)
+
+        precondition(MobileNFCOpaqueTagID.derive(from: Data()) == nil)
+        let id1 = MobileNFCOpaqueTagID.derive(from: Data([0x04, 0xA1, 0xB2, 0xC3]))!
+        let id2 = MobileNFCOpaqueTagID.derive(from: Data([0x04, 0xA1, 0xB2, 0xC3]))!
+        precondition(id1 == id2 && id1.hasPrefix("nfc-") && id1.count == 36 && !id1.contains("04a1b2c3"))
+
+        let profileNDEFOnly = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>com.apple.developer.nfc.readersession.formats</key><array><string>NDEF</string></array></dict></dict></plist>"#.utf8)
+        let profileWithTag = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>com.apple.developer.nfc.readersession.formats</key><array><string>TAG</string></array></dict></dict></plist>"#.utf8)
+        precondition(MobileNFCEnvironment.isEntitlementAllowed(profileData: nil))
+        precondition(!MobileNFCEnvironment.isEntitlementAllowed(profileData: profileNDEFOnly))
+        precondition(MobileNFCEnvironment.isEntitlementAllowed(profileData: profileWithTag))
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "Scan", hardwareAvailable: true, entitlementAllowed: true) == ["read-ndef", "write-ndef"])
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: false, usageDescription: "Scan", hardwareAvailable: true, entitlementAllowed: true).isEmpty)
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "   ", hardwareAvailable: true, entitlementAllowed: true).isEmpty)
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "Scan", hardwareAvailable: false, entitlementAllowed: true).isEmpty)
+        precondition(MobileNFCEnvironment.advertisedOperations(optIn: true, usageDescription: "Scan", hardwareAvailable: true, entitlementAllowed: false).isEmpty)
+
+        var pendingTimeout: (() -> Void)?
+        var timeoutCancelled = 0
+        let provider = MockNFCProvider(isAvailable: true)
+        let controller = MobileNFCController(provider: provider, scheduleTimeout: { _, action in
+            pendingTimeout = action
+            return { timeoutCancelled += 1 }
+        })
+
+        var presentedCount = 0
+        var results: [MobileServiceResult] = []
+        controller.perform(readReq.nfc!, nativeServices: false, admittedAction: true, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(results.last?.status == "unsupported" && presentedCount == 0 && provider.startCount == 0)
+
+        let unavailController = MobileNFCController(provider: MockNFCProvider(isAvailable: false))
+        unavailController.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(results.last?.status == "unsupported" && presentedCount == 0)
+
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: false, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(results.last?.status == "cancelled" && presentedCount == 0 && provider.startCount == 0)
+
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: false, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(results.last?.status == "cancelled" && presentedCount == 0 && provider.startCount == 0)
+
+        results.removeAll()
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(presentedCount == 1 && provider.startCount == 1 && controller.isActive)
+        var concurrent: MobileServiceResult?
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true) { concurrent = $0 }
+        precondition(concurrent?.status == "failed")
+        let readCompleted = MobileServiceResult(status: "completed", nfc: MobileNFCResult(tagId: nil, records: decodedMixed))
+        provider.lastCompletion?(readCompleted)
+        provider.lastCompletion?(MobileServiceResult(status: "failed", message: "late"))
+        precondition(results.count == 1 && results[0].status == "completed" && !controller.isActive)
+        try Data(results[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[3]))
+
+        results.removeAll()
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true) { results.append($0) }
+        provider.lastCompletion?(MobileServiceResult(status: "completed", nfc: MobileNFCResult(tagId: nil, records: [])))
+        precondition(results.count == 1 && results[0].status == "completed")
+        try Data(results[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[4]))
+
+        results.removeAll()
+        controller.perform(writeReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true, onWillPresent: { presentedCount += 1 }) { results.append($0) }
+        precondition(presentedCount == 2 && provider.lastOperation == .write(prepared))
+        provider.lastCompletion?(MobileServiceResult(status: "completed", nfc: MobileNFCResult(tagId: nil, recordCount: prepared.recordCount, bytesWritten: prepared.encodedBytes, formatted: false)))
+        precondition(results.count == 1 && results[0].status == "completed")
+        try Data(results[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[5]))
+
+        results.removeAll()
+        controller.perform(readReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true) { results.append($0) }
+        let timedOutHandle = provider.lastHandle!
+        let timedOutFlight = provider.lastFlight!
+        pendingTimeout?()
+        provider.lastCompletion?(MobileServiceResult(status: "completed", nfc: MobileNFCResult(records: [])))
+        precondition(results.count == 1 && results[0].status == "cancelled" && timedOutHandle.invalidated == 1 && timedOutFlight.isRetired)
+
+        results.removeAll()
+        controller.perform(writeReq.nfc!, nativeServices: true, admittedAction: true, isForegroundActive: true) { results.append($0) }
+        let cancelledHandle = provider.lastHandle!
+        let cancelledFlight = provider.lastFlight!
+        controller.cancel()
+        controller.cancel()
+        provider.lastCompletion?(MobileServiceResult(status: "failed"))
+        precondition(results.count == 1 && results[0].status == "cancelled" && cancelledHandle.invalidated == 1 && cancelledFlight.isRetired && timeoutCancelled >= 5)
+
+        var downgradeWrite = MobileHelloNegotiation(capabilities: ["nfc/v1": "available"], operations: ["nfc/v1": ["read-ndef", "write-ndef"]])
+        precondition(downgradeWrite.downgradeForErrorMessage(#"nativeui: invalid operation "write-ndef" for capability "nfc/v1""#))
+        precondition(downgradeWrite.capabilities["nfc/v1"] == "available" && downgradeWrite.operations["nfc/v1"] == ["read-ndef"])
+        var downgradeCap = MobileHelloNegotiation(capabilities: ["nfc/v1": "available"], operations: ["nfc/v1": ["read-ndef", "write-ndef"]])
+        precondition(downgradeCap.downgradeForErrorMessage(#"nativeui: invalid capability "nfc/v1""#))
+        precondition(downgradeCap.capabilities["nfc/v1"] == nil && downgradeCap.operations["nfc/v1"] == nil)
+        var legacy = MobileHelloNegotiation(capabilities: ["nfc/v1": "available"], operations: ["nfc/v1": ["read-ndef", "write-ndef"]])
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["nfc/v1"] == nil && legacy.operations.isEmpty)
+    }
+}
+`
+
+func TestMotionWiring(t *testing.T) {
+	runner := readSource(t, Sources, "GofastrServiceRunner.swift")
+	forbidTokens(t, runner, "GofastrServiceRunner must keep motion/v1 out of WebView/service runner capabilities", `"motion/v1"`)
+	requireTokenMap(t, map[string][]string{
+		"GofastrMotion.swift": {
+			`static let capability = "motion/v1"`,
+			`static let usageDescriptionKey = "NSMotionUsageDescription"`,
+			"CMMotionManager",
+			"isAccelerometerAvailable",
+			"isGyroAvailable",
+			"isDeviceMotionAvailable",
+			"xMagneticNorthZVertical",
+			"CMAltimeter.isRelativeAltitudeAvailable()",
+			"CMPedometer.isStepCountingAvailable()",
+			"CMAltimeter.authorizationStatus()",
+			"CMPedometer.authorizationStatus()",
+			"showsDeviceMovementDisplay = false",
+			"stopAccelerometerUpdates()",
+			"stopGyroUpdates()",
+			"stopDeviceMotionUpdates()",
+			"stopRelativeAltitudeUpdates()",
+			"stopUpdates()",
+			"#if canImport(CoreMotion) && os(iOS) && !targetEnvironment(macCatalyst)",
+		},
+		"GofastrNative.swift": {
+			`"motion/v1": motionProvider.availableOperations().isEmpty ? "unavailable" : "available"`,
+			`operations["motion/v1"] = ["accelerometer", "gyroscope", "compass"]`,
+			"var motionWatch: MobileMotionWatch? = nil",
+			"MobileMotionEventRelay(",
+			"scene.activationState == .foregroundActive",
+			"UIScene.didActivateNotification",
+			"host.setMotionActive(self.isMotionSceneActive && host.active && !host.privacyShielded)",
+			"host.setMotionActive(false, preservePermissionPrompt: preservePermissionPrompts)",
+			"host.setMotionActive(isMotionSceneActive)",
+			"motionRelay?.suspend(preservePermissionPrompt: preservePermissionPrompt, invalidateLeases: false)",
+			"self.host.stopMotion()",
+			"motionRelay?.close()",
+		},
+		"GofastrComponents.swift": {
+			`"motion/v1"`,
+			`let candidates = ["steps", "barometer", "compass", "gyroscope", "accelerometer"]`,
+		},
+	}, "%s is missing motion/v1 wiring")
+}
+
+func TestMotionSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	idleWatch := nativeui.Reply{Version: 1, MotionWatch: &nativeui.MotionWatch{Generation: 1}}
+	activeWatch := nativeui.Reply{Version: 1, MotionWatch: &nativeui.MotionWatch{
+		Generation: 4, Accelerometer: 2, Gyroscope: 0, Compass: 3, Barometer: 0, Steps: 4,
+	}}
+	runFoundationChecks(t, "motion-checks", "", motionSwiftChecks, "motion checks do not compile", "motion contract regression", nil,
+		writeJSON(t, dir, "idle-watch.json", idleWatch), writeJSON(t, dir, "active-watch.json", activeWatch))
+}
+
+const motionSwiftChecks = `
+private final class FakeMotionProvider: MobileMotionProvider {
+    private let lock = NSLock()
+    var advertised: [String] = ["accelerometer", "gyroscope", "compass", "barometer", "steps"]
+    var awaitingPermissionOps: Set<String> = []
+    var sinks: [String: MobileMotionSampleSink] = [:]
+    var startCounts: [String: Int] = [:]
+    var stopCounts: [String: Int] = [:]
+    var activeOps: Set<String> = []
+
+    func availableOperations() -> [String] { advertised }
+
+    func isAwaitingPermission(operation: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return awaitingPermissionOps.contains(operation)
+    }
+
+    private func start(_ op: String, _ sink: @escaping MobileMotionSampleSink) -> MobileMotionCancel? {
+        let token = UUID()
+        lock.lock()
+        startCounts[op, default: 0] += 1
+        activeOps.insert(op)
+        sinks[op] = sink
+        let captured = token
+        lock.unlock()
+        var cancelled = false
+        return { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            guard !cancelled else { self.lock.unlock(); return }
+            cancelled = true
+            _ = captured
+            self.stopCounts[op, default: 0] += 1
+            self.activeOps.remove(op)
+            self.sinks.removeValue(forKey: op)
+            self.lock.unlock()
+        }
+    }
+
+    func emit(_ op: String, _ sample: [String: Any]) {
+        lock.lock()
+        let sink = sinks[op]
+        lock.unlock()
+        sink?(sample)
+    }
+
+    func isActive(_ op: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeOps.contains(op)
+    }
+
+    func observeAccelerometer(_ sink: @escaping MobileMotionSampleSink) -> MobileMotionCancel? { start("accelerometer", sink) }
+    func observeGyroscope(_ sink: @escaping MobileMotionSampleSink) -> MobileMotionCancel? { start("gyroscope", sink) }
+    func observeCompass(_ sink: @escaping MobileMotionSampleSink) -> MobileMotionCancel? { start("compass", sink) }
+    func observeBarometer(_ sink: @escaping MobileMotionSampleSink) -> MobileMotionCancel? { start("barometer", sink) }
+    func observeSteps(_ sink: @escaping MobileMotionSampleSink) -> MobileMotionCancel? { start("steps", sink) }
+}
+
+@main
+enum MotionChecks {
+    static func main() throws {
+        // 1. Decode Go-encoded MotionWatch fixtures inside MobileReply.
+        let idleReply = try JSONDecoder().decode(MobileReply.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let activeReply = try JSONDecoder().decode(MobileReply.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        precondition(idleReply.motionWatch == MobileMotionWatch(generation: 1, accelerometer: 0, gyroscope: 0, compass: 0, barometer: 0, steps: 0))
+        precondition(activeReply.motionWatch == MobileMotionWatch(generation: 4, accelerometer: 2, gyroscope: 0, compass: 3, barometer: 0, steps: 4))
+
+        // 2. Availability and NSMotionUsageDescription gating (never expose barometer/steps without purpose text).
+        let fullHW = MobileMotionAvailability(accelerometer: true, gyroscope: true, compass: true, barometer: true, steps: true)
+        precondition(fullHW.operations(hasMotionUsageDescription: false) == ["accelerometer", "gyroscope", "compass"])
+        precondition(fullHW.operations(hasMotionUsageDescription: true) == ["accelerometer", "gyroscope", "compass", "barometer", "steps"])
+        precondition(MobileMotionAvailability.none.operations(hasMotionUsageDescription: true).isEmpty)
+        precondition(!MobileMotionMath.hasMotionUsageDescription(nil))
+        precondition(!MobileMotionMath.hasMotionUsageDescription(""))
+        precondition(!MobileMotionMath.hasMotionUsageDescription("   \n\t "))
+        precondition(MobileMotionMath.hasMotionUsageDescription("Count steps and measure air pressure."))
+        let defaultProvider = MobileMotionEnvironment.makeDefaultProvider()
+        precondition(defaultProvider.availableOperations().isEmpty)
+        precondition(defaultProvider.observeAccelerometer({ _ in }) == nil)
+
+        // 3. Unit conversions, sign conventions, normalization, and invalid-sample rejection.
+        let ts: Int64 = 1_000_000_000
+        let acc = MobileMotionMath.accelerationPayload(gX: -0.0, gY: 0.0, gZ: -1.0, timestampNanos: ts)!
+        precondition((acc["x"] as! Double) == 0.0 && (acc["x"] as! Double).sign == .plus)
+        precondition(abs((acc["z"] as! Double) - 9.80665) < 1e-9 && (acc["timestampNanos"] as! Int64) == ts)
+        precondition(MobileMotionMath.accelerationPayload(gX: .nan, gY: 0, gZ: 0, timestampNanos: ts) == nil)
+        precondition(MobileMotionMath.accelerationPayload(gX: 0, gY: 0, gZ: -1, timestampNanos: 0) == nil)
+
+        let gyro = MobileMotionMath.angularVelocityPayload(x: 0.5, y: -0.0, z: -1.25, timestampNanos: ts)!
+        precondition((gyro["x"] as! Double) == 0.5 && (gyro["y"] as! Double) == 0.0 && (gyro["y"] as! Double).sign == .plus && (gyro["z"] as! Double) == -1.25)
+        precondition(MobileMotionMath.angularVelocityPayload(x: .infinity, y: 0, z: 0, timestampNanos: ts) == nil)
+
+        precondition(MobileMotionMath.headingPayload(degrees: -1.0, timestampNanos: ts) == nil)
+        precondition(MobileMotionMath.headingPayload(degrees: .nan, timestampNanos: ts) == nil)
+        precondition((MobileMotionMath.headingPayload(degrees: 360.0, timestampNanos: ts)?["degrees"] as? Double) == 0.0)
+        precondition((MobileMotionMath.headingPayload(degrees: 720.5, timestampNanos: ts)?["degrees"] as? Double) == 0.5)
+
+        let pressure = MobileMotionMath.pressurePayload(kilopascals: 101.325, timestampNanos: ts)!
+        precondition(abs((pressure["hectopascals"] as! Double) - 1013.25) < 1e-9)
+        precondition(MobileMotionMath.pressurePayload(kilopascals: 0.0, timestampNanos: ts) == nil)
+        precondition(MobileMotionMath.pressurePayload(kilopascals: -10.0, timestampNanos: ts) == nil)
+        precondition(MobileMotionMath.pressurePayload(kilopascals: .nan, timestampNanos: ts) == nil)
+
+        // 4. 50 ms sampling floor and monotonic step accumulator with reset & clamp handling.
+        var gate = MobileMotionSampleGate()
+        precondition(!gate.accept(timestampNanos: 0))
+        precondition(gate.accept(timestampNanos: 100_000_000))
+        precondition(!gate.accept(timestampNanos: 100_000_000))
+        precondition(!gate.accept(timestampNanos: 149_999_999))
+        precondition(gate.accept(timestampNanos: 150_000_000))
+
+        var accum = MobileMotionStepAccumulator()
+        precondition(accum.record(rawSteps: -1, timestampNanos: 100_000_000) == nil)
+        precondition((accum.record(rawSteps: 3, timestampNanos: 100_000_000)?["steps"] as? Int64) == 3)
+        precondition(accum.record(rawSteps: 5, timestampNanos: 120_000_000) == nil) // < 50 ms
+        precondition((accum.record(rawSteps: 7, timestampNanos: 160_000_000)?["steps"] as? Int64) == 7)
+        precondition((accum.record(rawSteps: 1, timestampNanos: 220_000_000)?["steps"] as? Int64) == 7) // counter reset
+        precondition((accum.record(rawSteps: 4, timestampNanos: 280_000_000)?["steps"] as? Int64) == 10)
+        precondition((accum.record(rawSteps: MobileMotionConstants.maxSteps + 500, timestampNanos: 340_000_000)?["steps"] as? Int64) == MobileMotionConstants.maxSteps)
+
+        // 5. MobileMotionEventRelay lifecycle, independent leases, coalescing, permission preservation, carried steps, and deinit cleanup.
+        func waitUntil(_ condition: () -> Bool) {
+            let deadline = Date().addingTimeInterval(5)
+            while !condition() {
+                precondition(Date() < deadline, "timed out waiting for motion relay state")
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+        }
+
+        let provider = FakeMotionProvider()
+        let interestLock = NSLock()
+        var interestResponses: [MobileMotionWatch?] = [
+            MobileMotionWatch(generation: 1, accelerometer: 0, gyroscope: 0, compass: 0, barometer: 0, steps: 0),
+            MobileMotionWatch(generation: 2, accelerometer: 2, gyroscope: 0, compass: 0, barometer: 0, steps: 2),
+            MobileMotionWatch(generation: 3, accelerometer: 0, gyroscope: 0, compass: 0, barometer: 0, steps: 2),
+        ]
+        let releaseBlockedInterest = DispatchSemaphore(value: 0)
+        let enteredBlockedInterest = DispatchSemaphore(value: 0)
+
+        let sampleLock = NSLock()
+        var deliveredSamples: [[String: Any]] = []
+        let sampleSem = DispatchSemaphore(value: 0)
+        let firstControlEntered = DispatchSemaphore(value: 0)
+        let blockControl = DispatchSemaphore(value: 0)
+        var holdFirstControl = false
+
+        let callbackQueue = DispatchQueue(label: "test.motion.callback")
+        let waitQueue = DispatchQueue(label: "test.motion.wait")
+        let controlQueue = DispatchQueue(label: "test.motion.control")
+
+        let relay = MobileMotionEventRelay(
+            connection: "conn-1",
+            enabledOperations: ["accelerometer", "steps"],
+            provider: provider,
+            sendInterest: { _ in
+                interestLock.lock()
+                let hasNext = !interestResponses.isEmpty
+                let next = hasNext ? interestResponses.removeFirst() : nil
+                interestLock.unlock()
+                if hasNext { return next }
+                enteredBlockedInterest.signal()
+                _ = releaseBlockedInterest.wait(timeout: .now() + 5)
+                interestLock.lock()
+                let after = !interestResponses.isEmpty ? interestResponses.removeFirst() : nil
+                interestLock.unlock()
+                return after
+            },
+            sendSample: { payload in
+                sampleLock.lock()
+                let shouldHold = holdFirstControl
+                holdFirstControl = false
+                sampleLock.unlock()
+                if shouldHold {
+                    firstControlEntered.signal()
+                    _ = blockControl.wait(timeout: .now() + 5)
+                }
+                sampleLock.lock()
+                deliveredSamples.append(payload)
+                sampleLock.unlock()
+                sampleSem.signal()
+            },
+            callbackQueue: callbackQueue,
+            waitQueue: waitQueue,
+            controlQueue: controlQueue
+        )
+
+        // Discovery alone starts zero sensors.
+        precondition(provider.startCounts.isEmpty && provider.activeOps.isEmpty)
+
+        relay.foreground()
+        precondition(enteredBlockedInterest.wait(timeout: .now() + 5) == .success)
+        waitUntil { !provider.isActive("accelerometer") && provider.isActive("steps") }
+
+        // After gen 3, accelerometer was started and stopped while steps remained active once.
+        precondition(provider.startCounts["accelerometer"] == 1 && provider.stopCounts["accelerometer"] == 1)
+        precondition(provider.startCounts["steps"] == 1 && (provider.stopCounts["steps"] ?? 0) == 0)
+
+        // Emit steps=5 on lease 2, wait until it is in-flight on controlQueue, then burst 7 and 9 so only 9 coalesces.
+        sampleLock.lock()
+        holdFirstControl = true
+        sampleLock.unlock()
+        provider.emit("steps", ["steps": Int64(5), "timestampNanos": Int64(500_000_000)])
+        precondition(firstControlEntered.wait(timeout: .now() + 5) == .success)
+        provider.emit("steps", ["steps": Int64(7), "timestampNanos": Int64(600_000_000)])
+        provider.emit("steps", ["steps": Int64(9), "timestampNanos": Int64(700_000_000)])
+        blockControl.signal()
+        precondition(sampleSem.wait(timeout: .now() + 5) == .success)
+        precondition(sampleSem.wait(timeout: .now() + 5) == .success)
+        controlQueue.sync {}
+
+        sampleLock.lock()
+        precondition(deliveredSamples.count == 2)
+        let firstSteps = (deliveredSamples[0]["stepCount"] as? [String: Any])?["steps"] as? Int64
+        let lastSteps = (deliveredSamples[1]["stepCount"] as? [String: Any])?["steps"] as? Int64
+        precondition(firstSteps == 5 && lastSteps == 9)
+        sampleLock.unlock()
+
+        // Transient suspend with preservePermissionPrompt=true preserves awaiting permission sensor,
+        // stops non-prompting sensors, and foreground() restarts stopped sensors IMMEDIATELY even
+        // while the previous motion-interest long poll is still blocked in Go.
+        provider.awaitingPermissionOps = ["steps"]
+        relay.suspend(preservePermissionPrompt: true)
+        precondition(provider.isActive("steps"))
+        provider.awaitingPermissionOps = []
+        relay.suspend(preservePermissionPrompt: true)
+        precondition(!provider.isActive("steps") && provider.stopCounts["steps"] == 1)
+
+        // Reactivate WITHOUT releasing releaseBlockedInterest (simulates Control Center dismissal):
+        // steps must restart immediately on lease 2 and carry carriedSteps=9 forward monotonically.
+        relay.foreground()
+        precondition(provider.isActive("steps") && provider.startCounts["steps"] == 2)
+        provider.emit("steps", ["steps": Int64(3), "timestampNanos": Int64(800_000_000)])
+        precondition(sampleSem.wait(timeout: .now() + 5) == .success)
+        controlQueue.sync {}
+        sampleLock.lock()
+        let carried = (deliveredSamples.last?["stepCount"] as? [String: Any])?["steps"] as? Int64
+        precondition(carried == 12, "expected 9 + 3 = 12 carried steps, got \(String(describing: carried))")
+        sampleLock.unlock()
+
+        // Transient suspend where the in-flight poll finishes while suspended (clearing waiting=false):
+        // foreground() must still restore the cached watch immediately without waiting for the next poll.
+        relay.suspend(preservePermissionPrompt: true)
+        precondition(!provider.isActive("steps") && provider.stopCounts["steps"] == 2)
+        interestLock.lock()
+        interestResponses = [
+            MobileMotionWatch(generation: 3, accelerometer: 0, gyroscope: 0, compass: 0, barometer: 0, steps: 2),
+        ]
+        interestLock.unlock()
+        releaseBlockedInterest.signal()
+        waitQueue.sync {}
+        callbackQueue.sync {}
+        precondition(!provider.isActive("steps"))
+        relay.foreground()
+        precondition(provider.isActive("steps") && provider.startCounts["steps"] == 3)
+        precondition(enteredBlockedInterest.wait(timeout: .now() + 5) == .success)
+
+        // Single-scene background on iPad multi-window (preservePermissionPrompt=false, invalidateLeases=false)
+        // stops even permission-prompting sensors, yet keeps lastWatch so UIScene.didActivate restores immediately
+        // when another scene kept the app foregrounded in Go.
+        provider.awaitingPermissionOps = ["steps"]
+        relay.suspend(preservePermissionPrompt: false, invalidateLeases: false)
+        precondition(!provider.isActive("steps") && provider.stopCounts["steps"] == 3)
+        provider.awaitingPermissionOps = []
+        relay.foreground()
+        precondition(provider.isActive("steps") && provider.startCounts["steps"] == 4)
+
+        // Full app background (stop() -> invalidateLeases=true) clears cached watch and waits for fresh Go demand.
+        relay.stop()
+        precondition(!provider.isActive("steps") && provider.stopCounts["steps"] == 4)
+        relay.foreground()
+        precondition(!provider.isActive("steps"), "backgrounded relay must not restart stale pre-background leases")
+
+        // After the pre-background wait unblocks, relay re-polls Go and acquires the fresh lease (5), resetting steps to 0.
+        interestLock.lock()
+        interestResponses = [
+            nil, // stale response for pre-background epoch (ignored; triggers fresh poll)
+            MobileMotionWatch(generation: 5, accelerometer: 0, gyroscope: 0, compass: 0, barometer: 0, steps: 5),
+        ]
+        interestLock.unlock()
+        releaseBlockedInterest.signal()
+        precondition(enteredBlockedInterest.wait(timeout: .now() + 5) == .success)
+        waitUntil { provider.startCounts["steps"] == 5 && provider.isActive("steps") }
+        provider.emit("steps", ["steps": Int64(2), "timestampNanos": Int64(900_000_000)])
+        precondition(sampleSem.wait(timeout: .now() + 5) == .success)
+        controlQueue.sync {}
+        sampleLock.lock()
+        let resetSteps = (deliveredSamples.last?["stepCount"] as? [String: Any])?["steps"] as? Int64
+        precondition(resetSteps == 2, "expected fresh lease to reset steps to 2, got \(String(describing: resetSteps))")
+        sampleLock.unlock()
+
+        // Close stops all sensors and prevents restart.
+        relay.close()
+        releaseBlockedInterest.signal()
+        precondition(!provider.isActive("steps") && provider.activeOps.isEmpty)
+        relay.foreground()
+        callbackQueue.sync {}
+        precondition(provider.activeOps.isEmpty)
+
+        // Deallocating a live relay stops active sensors.
+        let scopedProvider = FakeMotionProvider()
+        let scopedBlocked = DispatchSemaphore(value: 0)
+        let scopedRelease = DispatchSemaphore(value: 0)
+        let scopedWaitQueue = DispatchQueue(label: "test.motion.scoped.wait")
+        let scopedCallbackQueue = DispatchQueue(label: "test.motion.scoped.cb")
+        do {
+            var sentOnce = false
+            let scoped = MobileMotionEventRelay(
+                connection: "conn-deinit",
+                enabledOperations: ["accelerometer"],
+                provider: scopedProvider,
+                sendInterest: { _ in
+                    if !sentOnce {
+                        sentOnce = true
+                        return MobileMotionWatch(generation: 1, accelerometer: 1, gyroscope: 0, compass: 0, barometer: 0, steps: 0)
+                    }
+                    scopedBlocked.signal()
+                    _ = scopedRelease.wait(timeout: .now() + 5)
+                    return MobileMotionWatch(generation: 1, accelerometer: 1, gyroscope: 0, compass: 0, barometer: 0, steps: 0)
+                },
+                sendSample: { _ in },
+                callbackQueue: scopedCallbackQueue,
+                waitQueue: scopedWaitQueue,
+                controlQueue: DispatchQueue(label: "test.motion.scoped.ctrl")
+            )
+            scoped.foreground()
+            precondition(scopedBlocked.wait(timeout: .now() + 5) == .success)
+            waitUntil { scopedProvider.isActive("accelerometer") }
+        }
+        scopedRelease.signal()
+        scopedWaitQueue.sync {}
+        scopedCallbackQueue.sync {}
+        precondition(!scopedProvider.isActive("accelerometer") && scopedProvider.stopCounts["accelerometer"] == 1)
+
+        // 6. MobileHelloNegotiation selective downgrade for motion/v1.
+        var stripSteps = MobileHelloNegotiation(
+            capabilities: ["navigation/v1": "available", "motion/v1": "available"],
+            operations: ["motion/v1": ["accelerometer", "gyroscope", "compass", "barometer", "steps"]]
+        )
+        precondition(stripSteps.downgradeForErrorMessage(#"nativeui: invalid operation "steps" for capability "motion/v1""#))
+        precondition(stripSteps.capabilities["motion/v1"] == "available")
+        precondition(stripSteps.operations["motion/v1"] == ["accelerometer", "gyroscope", "compass", "barometer"])
+
+        var stripGeneric = MobileHelloNegotiation(
+            capabilities: ["motion/v1": "available"],
+            operations: ["motion/v1": ["accelerometer", "steps"]]
+        )
+        precondition(stripGeneric.downgradeForErrorMessage(#"nativeui: invalid operation for capability "motion/v1""#))
+        precondition(stripGeneric.capabilities["motion/v1"] == "available" && stripGeneric.operations["motion/v1"] == ["accelerometer"])
+
+        var stripSole = MobileHelloNegotiation(
+            capabilities: ["motion/v1": "available"],
+            operations: ["motion/v1": ["steps"]]
+        )
+        precondition(stripSole.downgradeForErrorMessage(#"nativeui: invalid operation "steps" for capability "motion/v1""#))
+        precondition(stripSole.capabilities["motion/v1"] == nil && stripSole.operations["motion/v1"] == nil)
+
+        var stripCap = MobileHelloNegotiation(
+            capabilities: ["navigation/v1": "available", "motion/v1": "available"],
+            operations: ["motion/v1": ["accelerometer", "compass"]]
+        )
+        precondition(stripCap.downgradeForErrorMessage(#"nativeui: invalid capability "motion/v1""#))
+        precondition(stripCap.capabilities["motion/v1"] == nil && stripCap.operations["motion/v1"] == nil)
+
+        var legacy = MobileHelloNegotiation(
+            capabilities: ["navigation/v1": "available", "motion/v1": "available"],
+            operations: ["motion/v1": ["accelerometer", "gyroscope", "compass"]]
+        )
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["motion/v1"] == nil && legacy.operations.isEmpty)
+    }
+}
+`
+
+func TestRepeatingNotificationsWiring(t *testing.T) {
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"repeating-notifications/v1": "available"`,
+			`!(notification.repeat ?? "").isEmpty`,
+		},
+		"GofastrServices.swift": {
+			`func repeatInterval() throws -> MobileNotificationRepeat?`,
+			`_ = try repeatInterval()`,
+		},
+		"GofastrNotifications.swift": {
+			`enum MobileNotificationRepeat: String, Equatable`,
+			`static let minimumTimeInterval: TimeInterval = 60`,
+			`static func trigger(for request: MobileNotificationRequest`,
+			`UNCalendarNotificationTrigger(dateMatching: components, repeats: true)`,
+			`var activeRepeating: [String] = []`,
+		},
+		"GofastrComponents.swift": {`"repeating-notifications/v1"`},
+	}, "%s is missing repeating-notifications wiring")
+	runner := readSource(t, Sources, "GofastrServiceRunner.swift")
+	_, sharedCaps, ok := strings.Cut(runner, "public static func capabilities()")
+	sharedCaps, _, _ = strings.Cut(sharedCaps, "public func perform(")
+	if !ok || strings.Contains(sharedCaps, `"repeating-notifications/v1"`) {
+		t.Fatal("shared WebView capabilities() must not advertise repeating-notifications/v1")
+	}
+}
+
+func TestRepeatingNotificationsSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	actions := []notifications.Action{
+		{ID: "open", Label: "Open", Route: "/notes/1"},
+		{ID: "reply", Label: "Reply", Route: "/notes/1", Reply: &notifications.ReplyInput{Placeholder: "Write a reply", MaxBytes: 64}},
+	}
+	bundle := map[string]nativeui.ServiceRequest{
+		"daily": {ID: "rem-daily", Notification: &notifications.Request{
+			Operation: notifications.Schedule, Identifier: "notes:repeat-1", Title: "Daily review", Body: "Check notes",
+			Route: "/notes/1", Date: "2030-05-13", Time: "09:00", Repeat: notifications.RepeatEvery24Hours, Actions: actions,
+		}},
+		"weekly": {ID: "rem-weekly", Notification: &notifications.Request{
+			Operation: notifications.Schedule, Identifier: "notes:repeat-1", Title: "Weekly review", Body: "Check weekly notes",
+			Route: "/notes/1", Date: "2030-05-15", Time: "09:00", Repeat: notifications.RepeatEvery7Days, Actions: actions,
+		}},
+		"oneshot": {ID: "rem-once", Notification: &notifications.Request{
+			Operation: notifications.Schedule, Identifier: "notes:repeat-1", Title: "One-shot review", Body: "Final check",
+			Route: "/notes/1", Date: "2030-05-20", Time: "09:00", Actions: actions,
+		}},
+		"cancel": {ID: "rem-cancel", Notification: &notifications.Request{Operation: notifications.Cancel, Identifier: "notes:repeat-1"}},
+		"status": {ID: "rem-status", Notification: &notifications.Request{Operation: notifications.Status, Identifier: "notes:repeat-1"}},
+	}
+	runFoundationChecks(t, "repeating-notifications-checks", "import UserNotifications\n", repeatingNotificationsSwiftChecks,
+		"repeating-notifications checks do not compile", "repeating-notifications contract regression", nil,
+		writeJSON(t, dir, "bundle.json", bundle))
+}
+
+const repeatingNotificationsSwiftChecks = `
+final class RepeatingFakeCenter: MobileNotificationCenter {
+    private let lock = NSLock()
+    var authCalls = 0
+    var categories: Set<UNNotificationCategory> = []
+    var pending: [String: UNNotificationRequest] = [:]
+    var removedDelivered: [[String]] = []
+    var removedPending: [[String]] = []
+    var addError: Error?
+    func requestAuthorization(includeBadge: Bool, completion: @escaping (Bool, Error?) -> Void) {
+        lock.lock(); authCalls += 1; lock.unlock()
+        completion(true, nil)
+    }
+    func getNotificationSettings(completion: @escaping (MobileNotificationSettings) -> Void) {
+        completion(MobileNotificationSettings(authorizationStatus: .authorized, badgeSetting: .enabled))
+    }
+    func getPendingNotificationRequestIdentifiers(completion: @escaping ([String]) -> Void) {
+        lock.lock(); let ids = Array(pending.keys); lock.unlock()
+        completion(ids)
+    }
+    func getNotificationCategories(completion: @escaping (Set<UNNotificationCategory>) -> Void) {
+        lock.lock(); let snap = categories; lock.unlock()
+        completion(snap)
+    }
+    func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {
+        lock.lock(); self.categories = categories; lock.unlock()
+    }
+    func add(_ request: UNNotificationRequest, completion: @escaping (Error?) -> Void) {
+        lock.lock()
+        let err = addError
+        if err == nil { pending[request.identifier] = request }
+        lock.unlock()
+        completion(err)
+    }
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        lock.lock()
+        removedPending.append(identifiers)
+        for id in identifiers { pending.removeValue(forKey: id) }
+        lock.unlock()
+    }
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        lock.lock(); removedDelivered.append(identifiers); lock.unlock()
+    }
+}
+
+@main
+enum RepeatingNotificationsChecks {
+    static func awaitMain<T>(_ work: (@escaping (T) -> Void) -> Void) -> T {
+        var output: T?
+        work { output = $0 }
+        let deadline = Date().addingTimeInterval(5)
+        while output == nil && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        precondition(output != nil, "timed out waiting for main callback")
+        return output!
+    }
+
+    static func utcDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ s: Int = 0) -> Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        return cal.date(from: DateComponents(timeZone: cal.timeZone, year: y, month: m, day: d, hour: h, minute: min, second: s))!
+    }
+
+    static func main() throws {
+        let bundle = try JSONDecoder().decode([String: MobileServiceRequest].self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let daily = bundle["daily"]!.notification!
+        let weekly = bundle["weekly"]!.notification!
+        let oneshot = bundle["oneshot"]!.notification!
+        let cancelReq = bundle["cancel"]!.notification!
+        let statusReq = bundle["status"]!.notification!
+        try daily.validate()
+        try weekly.validate()
+        try oneshot.validate()
+        try cancelReq.validate()
+        try statusReq.validate()
+
+        precondition(MobileNotificationRepeat.minimumTimeInterval == 60)
+        precondition(MobileNotificationRepeat.every24Hours.intervalSeconds == 86_400 && MobileNotificationRepeat.every24Hours.isValidTimeInterval)
+        precondition(MobileNotificationRepeat.every7Days.intervalSeconds == 604_800 && MobileNotificationRepeat.every7Days.isValidTimeInterval)
+
+        for bad in ["every-minute", "every-30-seconds", "daily", " "] {
+            var req = daily; req.repeat = bad
+            do {
+                try req.validate()
+                preconditionFailure("accepted unsupported repeat \(bad)")
+            } catch let failure as MobileServiceFailure {
+                precondition(failure == .unsupported, "expected unsupported for \(bad)")
+            }
+        }
+        for op in ["cancel", "status"] {
+            let bad = MobileNotificationRequest(operation: op, identifier: "notes:1", title: nil, body: nil, route: nil, date: nil, time: nil, repeat: "every-24-hours")
+            precondition((try? bad.validate()) == nil, "\(op) must reject repeat")
+        }
+
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let mon08 = utcDate(2030, 5, 13, 8, 0)
+        let mon10 = utcDate(2030, 5, 13, 10, 0)
+
+        let tDailySameDay = try MobileNotificationBuilder.trigger(for: daily, now: mon08, timeZone: utc)
+        precondition(tDailySameDay.repeats)
+        precondition(tDailySameDay.dateComponents.year == nil && tDailySameDay.dateComponents.month == nil && tDailySameDay.dateComponents.day == nil && tDailySameDay.dateComponents.weekday == nil)
+        precondition(tDailySameDay.dateComponents.hour == 9 && tDailySameDay.dateComponents.minute == 0 && tDailySameDay.dateComponents.second == 0)
+
+        let dailyNextDay = MobileNotificationRequest(operation: "schedule", identifier: daily.identifier, title: daily.title, body: daily.body, route: daily.route, date: "2030-05-14", time: "09:00", repeat: "every-24-hours")
+        let tDailyNext = try MobileNotificationBuilder.trigger(for: dailyNextDay, now: mon10, timeZone: utc)
+        precondition(tDailyNext.repeats && tDailyNext.dateComponents.hour == 9 && tDailyNext.dateComponents.minute == 0 && tDailyNext.dateComponents.second == 0)
+
+        let dailyExact24 = MobileNotificationRequest(operation: "schedule", identifier: daily.identifier, title: daily.title, body: daily.body, route: daily.route, date: "2030-05-14", time: "08:00", repeat: "every-24-hours")
+        let tDailyExact24 = try MobileNotificationBuilder.trigger(for: dailyExact24, now: mon08, timeZone: utc)
+        precondition(tDailyExact24.repeats && tDailyExact24.dateComponents.hour == 8 && tDailyExact24.dateComponents.minute == 0)
+
+        do {
+            _ = try MobileNotificationBuilder.trigger(for: dailyNextDay, now: mon08, timeZone: utc)
+            preconditionFailure("delayed daily start must fail")
+        } catch let err as MobileNotificationTriggerError {
+            precondition(err == .delayedRepeatingStart)
+        }
+
+        let tWeeklyWed = try MobileNotificationBuilder.trigger(for: weekly, now: mon08, timeZone: utc)
+        precondition(tWeeklyWed.repeats)
+        precondition(tWeeklyWed.dateComponents.year == nil && tWeeklyWed.dateComponents.month == nil && tWeeklyWed.dateComponents.day == nil)
+        precondition(tWeeklyWed.dateComponents.weekday == 4 && tWeeklyWed.dateComponents.hour == 9 && tWeeklyWed.dateComponents.minute == 0 && tWeeklyWed.dateComponents.second == 0)
+
+        let weeklyNextMon = MobileNotificationRequest(operation: "schedule", identifier: weekly.identifier, title: weekly.title, body: weekly.body, route: weekly.route, date: "2030-05-20", time: "09:00", repeat: "every-7-days")
+        let tWeeklyWrap = try MobileNotificationBuilder.trigger(for: weeklyNextMon, now: mon10, timeZone: utc)
+        precondition(tWeeklyWrap.repeats && tWeeklyWrap.dateComponents.weekday == 2 && tWeeklyWrap.dateComponents.hour == 9)
+
+        do {
+            _ = try MobileNotificationBuilder.trigger(for: weeklyNextMon, now: mon08, timeZone: utc)
+            preconditionFailure("delayed weekly start must fail")
+        } catch let err as MobileNotificationTriggerError {
+            precondition(err == .delayedRepeatingStart)
+        }
+
+        let tOneShot = try MobileNotificationBuilder.trigger(for: oneshot, now: mon08, timeZone: utc)
+        precondition(!tOneShot.repeats && tOneShot.dateComponents.year == 2030 && tOneShot.dateComponents.month == 5 && tOneShot.dateComponents.day == 20)
+
+        let ny = TimeZone(identifier: "America/New_York")!
+        var nyCal = Calendar(identifier: .gregorian); nyCal.timeZone = ny
+        let springNow = nyCal.date(from: DateComponents(timeZone: ny, year: 2030, month: 3, day: 9, hour: 23, minute: 0))!
+        let springGap = MobileNotificationRequest(operation: "schedule", identifier: "dst:gap", title: "DST", body: nil, route: "/notes/1", date: "2030-03-10", time: "02:30", repeat: "every-24-hours")
+        do {
+            _ = try MobileNotificationBuilder.trigger(for: springGap, now: springNow, timeZone: ny)
+            preconditionFailure("nonexistent spring-forward time must fail")
+        } catch let err as MobileNotificationTriggerError {
+            precondition(err == .invalidSchedule)
+        }
+        let fallNow = nyCal.date(from: DateComponents(timeZone: ny, year: 2030, month: 11, day: 3, hour: 0, minute: 30))!
+        let fallReq = MobileNotificationRequest(operation: "schedule", identifier: "dst:fall", title: "DST Fall", body: nil, route: "/notes/1", date: "2030-11-03", time: "01:30", repeat: "every-24-hours")
+        let tFall = try MobileNotificationBuilder.trigger(for: fallReq, now: fallNow, timeZone: ny)
+        precondition(tFall.repeats && tFall.dateComponents.hour == 1 && tFall.dateComponents.minute == 30 && tFall.dateComponents.second == 0)
+
+        let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("gofastr-repeat-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        let storeDir = workDir.appendingPathComponent("store", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDir, withIntermediateDirectories: true)
+        let legacyClaims = Data(#"{"activeOrder":["legacy:1"],"activeTokens":{"legacy:1":"legacy-tok"},"claimed":[]}"#.utf8)
+        try legacyClaims.write(to: storeDir.appendingPathComponent("claims.json"))
+
+        let store = MobileNotificationReplyStore(directory: storeDir)
+        let legacyKey = MobileNotificationReplyStore.claimKey(requestIdentifier: "gofastr.notification.legacy:1", deliveryDate: mon08, token: "legacy-tok", actionID: "open")
+        precondition(store.claimDelivery(identifier: "legacy:1", token: "legacy-tok", claimKey: legacyKey) == .claimed)
+        let legacyKey2 = MobileNotificationReplyStore.claimKey(requestIdentifier: "gofastr.notification.legacy:1", deliveryDate: mon10, token: "legacy-tok", actionID: "open")
+        precondition(store.claimDelivery(identifier: "legacy:1", token: "legacy-tok", claimKey: legacyKey2) == .staleOrDuplicate)
+
+        let center = RepeatingFakeCenter()
+        let hostCat = UNNotificationCategory(identifier: "host.keep", actions: [], intentIdentifiers: [], options: [])
+        center.categories = [hostCat]
+        var tokenSeq = 0
+        let coordinator = MobileNotificationCoordinator(center: center, store: store, tokenFactory: {
+            tokenSeq += 1
+            return "rep-tok-\(tokenSeq)"
+        })
+
+        let rDelayed: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(dailyNextDay, now: { mon08 }, timeZone: utc, completion: done)
+        }
+        precondition(rDelayed.status == "unsupported" && center.authCalls == 0 && center.pending.isEmpty)
+
+        let rDaily: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(daily, now: { mon08 }, timeZone: utc, completion: done)
+        }
+        precondition(rDaily.status == "completed" && rDaily.identifier == daily.identifier && center.authCalls == 1)
+        let reqDaily = center.pending["gofastr.notification.notes:repeat-1"]!
+        let trigDaily = reqDaily.trigger as! UNCalendarNotificationTrigger
+        precondition(trigDaily.repeats && trigDaily.dateComponents.hour == 9 && trigDaily.dateComponents.weekday == nil)
+
+        let authBeforeStatus = center.authCalls
+        let statusAfterDaily: (UNAuthorizationStatus, Bool) = awaitMain { done in
+            coordinator.status(daily.identifier) { done(($0, $1)) }
+        }
+        precondition(statusAfterDaily.0 == .authorized && statusAfterDaily.1 && center.authCalls == authBeforeStatus)
+
+        let occ1 = utcDate(2030, 5, 13, 9, 0)
+        let occ2 = utcDate(2030, 5, 14, 9, 0)
+        let occ3 = utcDate(2030, 5, 15, 9, 0)
+        let out1: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqDaily.identifier, deliveryDate: occ1,
+                actionIdentifier: "gofastr.notification.action.reply", userText: "Day 1", userInfo: reqDaily.content.userInfo, completion: done)
+        }
+        precondition(out1 == .handledReply(MobileNotificationReply(identifier: daily.identifier, actionId: "reply", route: "/notes/1", text: "Day 1")))
+        let dup1: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqDaily.identifier, deliveryDate: occ1,
+                actionIdentifier: "gofastr.notification.action.reply", userText: "Day 1 dup", userInfo: reqDaily.content.userInfo, completion: done)
+        }
+        precondition(dup1 == .staleOrDuplicate)
+        let otherActionSameOcc: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqDaily.identifier, deliveryDate: occ1,
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqDaily.content.userInfo, completion: done)
+        }
+        precondition(otherActionSameOcc == .staleOrDuplicate)
+        precondition(center.pending["gofastr.notification.notes:repeat-1"] != nil)
+
+        let out2: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqDaily.identifier, deliveryDate: occ2,
+                actionIdentifier: "gofastr.notification.action.reply", userText: "Day 2", userInfo: reqDaily.content.userInfo, completion: done)
+        }
+        precondition(out2 == .handledReply(MobileNotificationReply(identifier: daily.identifier, actionId: "reply", route: "/notes/1", text: "Day 2")))
+        let out3: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqDaily.identifier, deliveryDate: occ3,
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqDaily.content.userInfo, completion: done)
+        }
+        precondition(out3 == .handledAction(route: "/notes/1"))
+
+        let rWeekly: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(weekly, now: { mon08 }, timeZone: utc, completion: done)
+        }
+        precondition(rWeekly.status == "completed")
+        let reqWeekly = center.pending["gofastr.notification.notes:repeat-1"]!
+        let trigWeekly = reqWeekly.trigger as! UNCalendarNotificationTrigger
+        precondition(trigWeekly.repeats && trigWeekly.dateComponents.weekday == 4)
+
+        let staleOldDaily: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqDaily.identifier, deliveryDate: utcDate(2030, 5, 16, 9, 0),
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqDaily.content.userInfo, completion: done)
+        }
+        precondition(staleOldDaily == .staleOrDuplicate)
+
+        center.addError = NSError(domain: "test", code: 7)
+        let rFailedReplace: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(oneshot, now: { mon08 }, timeZone: utc, completion: done)
+        }
+        center.addError = nil
+        precondition(rFailedReplace.status == "failed")
+        let stillWeekly = center.pending["gofastr.notification.notes:repeat-1"]!
+        precondition((stillWeekly.trigger as! UNCalendarNotificationTrigger).repeats)
+        let outWeeklyAfterFailedReplace: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqWeekly.identifier, deliveryDate: utcDate(2030, 5, 15, 9, 0),
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqWeekly.content.userInfo, completion: done)
+        }
+        precondition(outWeeklyAfterFailedReplace == .handledAction(route: "/notes/1"))
+
+        let rOneShot: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(oneshot, now: { mon08 }, timeZone: utc, completion: done)
+        }
+        precondition(rOneShot.status == "completed")
+        let reqOneShot = center.pending["gofastr.notification.notes:repeat-1"]!
+        precondition(!(reqOneShot.trigger as! UNCalendarNotificationTrigger).repeats)
+        let oneShot1: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqOneShot.identifier, deliveryDate: utcDate(2030, 5, 20, 9, 0),
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqOneShot.content.userInfo, completion: done)
+        }
+        precondition(oneShot1 == .handledAction(route: "/notes/1"))
+        let oneShot2: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqOneShot.identifier, deliveryDate: utcDate(2030, 5, 21, 9, 0),
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqOneShot.content.userInfo, completion: done)
+        }
+        precondition(oneShot2 == .staleOrDuplicate)
+
+        let rRescheduleWeekly: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(weekly, now: { mon08 }, timeZone: utc, completion: done)
+        }
+        precondition(rRescheduleWeekly.status == "completed")
+        let reqBeforeCancel = center.pending["gofastr.notification.notes:repeat-1"]!
+        let _: Void = awaitMain { done in coordinator.cancel(weekly.identifier) { done(()) } }
+        precondition(center.pending["gofastr.notification.notes:repeat-1"] == nil)
+        precondition(center.categories.contains(where: { $0.identifier == "host.keep" }))
+        precondition(!center.categories.contains(where: { $0.identifier == "gofastr.notification.category.notes:repeat-1" }))
+        let statusAfterCancel: (UNAuthorizationStatus, Bool) = awaitMain { done in
+            coordinator.status(weekly.identifier) { done(($0, $1)) }
+        }
+        precondition(!statusAfterCancel.1)
+        let afterCancel: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(remote: false, requestIdentifier: reqBeforeCancel.identifier, deliveryDate: utcDate(2030, 5, 22, 9, 0),
+                actionIdentifier: "gofastr.notification.action.open", userText: nil, userInfo: reqBeforeCancel.content.userInfo, completion: done)
+        }
+        precondition(afterCancel == .staleOrDuplicate)
+
+        var oldGo = MobileHelloNegotiation(
+            capabilities: ["notifications/v1": "available", "repeating-notifications/v1": "available", "notification-actions/v1": "available"],
+            operations: ["notifications/v1": ["status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"]]
+        )
+        precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "repeating-notifications/v1""#))
+        precondition(oldGo.capabilities["repeating-notifications/v1"] == nil)
+        precondition(oldGo.capabilities["notifications/v1"] == "available" && oldGo.capabilities["notification-actions/v1"] == "available")
+        var legacy = MobileHelloNegotiation(
+            capabilities: ["notifications/v1": "available", "repeating-notifications/v1": "available"],
+            operations: ["notifications/v1": ["status", "schedule", "cancel"]]
+        )
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["repeating-notifications/v1"] == nil && legacy.capabilities["notifications/v1"] == "available")
+    }
+}
+`
+
+func TestMediaControlsWiring(t *testing.T) {
+	assertNativeOnlyDispatch(t, "media-controls/v1", "if let mediaControls = request.mediaControls")
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"media-controls/v1": "available"`,
+			"|| request.mediaControls != nil",
+			"MobileMediaControlsEnvironment.supportsBackgroundAudio",
+		},
+		"GofastrNative.swift": {
+			`operations["media-controls/v1"] = ["publish", "clear", "observe-controls"]`,
+			"MobileMediaControlsEventRelay(",
+			"host.stopMediaControls()",
+			"host.mediaControls.handleDidEnterBackground()",
+			"host.mediaControls.handleWillEnterForeground()",
+			"host.mediaControls.handleSceneDidDisconnect()",
+			"UIScene.willEnterForegroundNotification",
+			"UIScene.didActivateNotification",
+			"var mediaControlsController: MobileMediaControlsController { host.mediaControls }",
+		},
+		"GofastrMediaControls.swift": {
+			"MPNowPlayingInfoCenter.default()",
+			"MPRemoteCommandCenter.shared()",
+			"changePlaybackPositionCommand",
+			"togglePlayPauseCommand",
+			"removeTarget(token)",
+			"UIBackgroundModes",
+		},
+		"GofastrComponents.swift": {`"media-controls/v1"`},
+	}, "%s is missing media-controls wiring")
+}
+
+func TestMediaControlsSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	pubReq := nativeui.ServiceRequest{ID: "media", MediaControls: &mediacontrols.Request{
+		Operation: mediacontrols.Publish, Title: "Episode 1", Artist: "Host", Album: "Series",
+		State: mediacontrols.StatePlaying, PositionMillis: 5000, DurationMillis: 120000, PlaybackRate: 1.0,
+		AllowedActions: []mediacontrols.Action{mediacontrols.ActionPause, mediacontrols.ActionStop, mediacontrols.ActionSeek},
+	}}
+	clearReq := nativeui.ServiceRequest{ID: "media", MediaControls: &mediacontrols.Request{Operation: mediacontrols.Clear}}
+	runFoundationChecks(t, "media-controls-checks", "", mediaControlsSwiftChecks, "media-controls checks do not compile", "media-controls contract regression", nil,
+		writeJSON(t, dir, "publish.json", pubReq), writeJSON(t, dir, "clear.json", clearReq))
+}
+
+const mediaControlsSwiftChecks = `
+final class FakeMediaControlsBackend: MobileMediaControlsBackend {
+    var snapshots: [MobileMediaControlsSnapshot] = []
+    var handlers: [(String, Int64?) -> Void] = []
+    var clearCount = 0
+
+    func publish(_ snapshot: MobileMediaControlsSnapshot, onCommand: @escaping (String, Int64?) -> Void) {
+        snapshots.append(snapshot)
+        handlers.append(onCommand)
+    }
+
+    func clear() {
+        clearCount += 1
+    }
+}
+
+@main
+enum MediaControlsChecks {
+    static func main() throws {
+        let pubReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let clearReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        try pubReq.validate()
+        try clearReq.validate()
+
+        let longTitle = String(repeating: "a", count: 129)
+        for bad in [
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"   ","state":"playing","playbackRate":1.0}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"bad\ntitle","state":"playing","playbackRate":1.0}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":""# + longTitle + #"","state":"playing","playbackRate":1.0}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"Ok","state":"playing","playbackRate":0.0}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"Ok","state":"playing","playbackRate":5.0}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"Ok","state":"paused","playbackRate":1.0}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"Ok","state":"playing","playbackRate":1.0,"positionMillis":200,"durationMillis":100}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"Ok","state":"playing","playbackRate":1.0,"allowedActions":["play","play"]}}"#,
+            #"{"id":"media","mediaControls":{"operation":"publish","title":"Ok","state":"playing","playbackRate":1.0,"allowedActions":["rewind"]}}"#,
+            #"{"id":"media","mediaControls":{"operation":"clear","title":"extra"}}"#,
+            #"{"id":"media","mediaControls":{"operation":"clear","backgroundAudio":true}}"#,
+            #"{"id":"media","mediaControls":{"operation":"bogus"}}"#,
+            #"{"id":"media","commit":true,"mediaControls":{"operation":"clear"}}"#
+        ] {
+            precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: Data(bad.utf8)).validate()) == nil, "expected rejection for \(bad)")
+        }
+
+        precondition(!MobileMediaControlsController.supportsBackgroundAudio(infoDictionary: nil))
+        precondition(!MobileMediaControlsController.supportsBackgroundAudio(infoDictionary: ["UIBackgroundModes": ["fetch"]]))
+        precondition(MobileMediaControlsController.supportsBackgroundAudio(infoDictionary: ["UIBackgroundModes": ["fetch", "audio"]]))
+
+        precondition(MobileMediaControlsController.seekMillis(fromSeconds: -0.1) == nil)
+        precondition(MobileMediaControlsController.seekMillis(fromSeconds: .nan) == nil)
+        precondition(MobileMediaControlsController.seekMillis(fromSeconds: .infinity) == nil)
+        precondition(MobileMediaControlsController.seekMillis(fromSeconds: 1e20) == nil)
+        precondition(MobileMediaControlsController.seekMillis(fromSeconds: 12.3456) == 12346)
+
+        let playToggle = MobileMediaControlsSnapshot(title: "T", artist: "", album: "", state: "playing", positionMillis: 0, durationMillis: 0, playbackRate: 1, allowedActions: ["pause"])
+        precondition(playToggle.togglePlayPauseAction == "pause")
+        let pauseToggle = MobileMediaControlsSnapshot(title: "T", artist: "", album: "", state: "paused", positionMillis: 0, durationMillis: 0, playbackRate: 0, allowedActions: ["play"])
+        precondition(pauseToggle.togglePlayPauseAction == "play")
+        let bufToggle = MobileMediaControlsSnapshot(title: "T", artist: "", album: "", state: "buffering", positionMillis: 0, durationMillis: 0, playbackRate: 0, allowedActions: ["play", "pause"])
+        precondition(bufToggle.togglePlayPauseAction == "pause")
+        let noneToggle = MobileMediaControlsSnapshot(title: "T", artist: "", album: "", state: "playing", positionMillis: 0, durationMillis: 0, playbackRate: 1, allowedActions: ["stop"])
+        precondition(noneToggle.togglePlayPauseAction == nil)
+
+        let backend = FakeMediaControlsBackend()
+        let fixedClock: () -> Int64 = { 1_000 }
+        let controller = MobileMediaControlsController(backend: backend, clockNanos: fixedClock)
+
+        let idleClear = controller.perform(clearReq.mediaControls!, canApply: true, supportsBackgroundAudio: false)
+        precondition(idleClear.status == "completed" && backend.clearCount == 0 && backend.snapshots.isEmpty)
+
+        let cancelled = controller.perform(pubReq.mediaControls!, canApply: false, supportsBackgroundAudio: false)
+        precondition(cancelled.status == "cancelled" && backend.snapshots.isEmpty)
+
+        var bgReq = pubReq.mediaControls!
+        bgReq.backgroundAudio = true
+        let unsupportedBg = controller.perform(bgReq, canApply: true, supportsBackgroundAudio: false)
+        precondition(unsupportedBg.status == "unsupported" && backend.snapshots.isEmpty)
+
+        let fgNoUpdates = controller.perform(pubReq.mediaControls!, canApply: true, supportsBackgroundAudio: false)
+        precondition(fgNoUpdates.status == "completed" && fgNoUpdates.mediaControlsId == nil && backend.snapshots.count == 1)
+
+        controller.setUpdatesEnabled(true)
+        var received: [(String, MobileMediaControlEvent)] = []
+        controller.observe { sid, ev in received.append((sid, ev)) }
+        let fgPub = controller.perform(pubReq.mediaControls!, canApply: true, supportsBackgroundAudio: false)
+        guard fgPub.status == "completed", let fgId = fgPub.mediaControlsId, !fgId.isEmpty else {
+            preconditionFailure("expected foreground publication ID")
+        }
+        precondition(fgPub.wire["mediaControlsId"] as? String == fgId)
+        precondition(backend.snapshots.count == 2 && backend.snapshots[1].title == "Episode 1" && backend.snapshots[1].artist == "Host" && backend.snapshots[1].album == "Series")
+
+        backend.handlers[0]("pause", nil)
+        precondition(received.isEmpty)
+        backend.handlers[1]("play", nil)
+        precondition(received.isEmpty)
+        backend.handlers[1]("seek", -5)
+        precondition(received.isEmpty)
+        backend.handlers[1]("seek", 999_999)
+        backend.handlers[1]("pause", nil)
+        precondition(received.count == 2)
+        precondition(received[0].0 == fgId && received[0].1.command == "seek" && received[0].1.seekPositionMillis == 120000 && received[0].1.timestampNanos == 1_000)
+        precondition(received[1].0 == fgId && received[1].1.command == "pause" && received[1].1.seekPositionMillis == nil && received[1].1.timestampNanos == 1_001)
+        precondition(received[1].1.wire["seekPositionMillis"] == nil)
+
+        controller.handleDidEnterBackground()
+        precondition(!controller.hasActiveSession && backend.clearCount == 1)
+        backend.handlers[1]("pause", nil)
+        precondition(received.count == 2)
+        controller.handleWillEnterForeground()
+
+        let bgPub = controller.perform(bgReq, canApply: true, supportsBackgroundAudio: true)
+        guard bgPub.status == "completed", let bgId = bgPub.mediaControlsId, bgId != fgId else {
+            preconditionFailure("expected fresh background publication ID")
+        }
+        controller.handleDidEnterBackground()
+        precondition(controller.hasActiveSession && controller.isBackgroundAudioSession && backend.clearCount == 1)
+        backend.handlers.last?("stop", nil)
+        precondition(received.count == 3 && received[2].1.command == "stop" && received[2].1.timestampNanos == 1_002)
+
+        var pausedBg = bgReq
+        pausedBg.state = "paused"
+        pausedBg.playbackRate = 0.0
+        pausedBg.positionMillis = 42_000
+        pausedBg.allowedActions = ["play", "stop"]
+        let updated = controller.update(publication: bgId, request: pausedBg, supportsBackgroundAudio: true)
+        precondition(updated.status == "completed" && updated.mediaControlsId == nil && updated.wire["mediaControlsId"] == nil)
+        let wrongPub = controller.update(publication: fgId, request: pausedBg, supportsBackgroundAudio: true)
+        precondition(wrongPub.status == "cancelled")
+
+        var downgradedFg = pausedBg
+        downgradedFg.backgroundAudio = false
+        let bgRejectFg = controller.update(publication: bgId, request: downgradedFg, supportsBackgroundAudio: true)
+        precondition(bgRejectFg.status == "cancelled" && !controller.hasActiveSession && backend.clearCount == 2)
+
+        controller.handleWillEnterForeground()
+        let bgPub2 = controller.perform(bgReq, canApply: true, supportsBackgroundAudio: true)
+        guard let bgId2 = bgPub2.mediaControlsId else { preconditionFailure("expected second bg id") }
+        let stoppedReq = MobileMediaControlsRequest(operation: "publish", title: "Episode 1", state: "stopped", playbackRate: 0)
+        let stoppedRes = controller.update(publication: bgId2, request: stoppedReq, supportsBackgroundAudio: true)
+        precondition(stoppedRes.status == "completed" && stoppedRes.mediaControlsId == nil && !controller.hasActiveSession && backend.clearCount == 3)
+
+        let relayBackend = FakeMediaControlsBackend()
+        let relayCtrl = MobileMediaControlsController(backend: relayBackend, clockNanos: fixedClock)
+        var sentPayloads: [[String: Any]] = []
+        var interestStep = 0
+        var relayPubId = ""
+        let relay = MobileMediaControlsEventRelay(
+            connection: "conn-1",
+            controller: relayCtrl,
+            allowUpdates: true,
+            supportsBackgroundAudio: { true },
+            sendCommand: { raw in
+                let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+                sentPayloads.append(obj)
+                let kind = obj["kind"] as? String ?? ""
+                if kind == "media-controls-interest" {
+                    interestStep += 1
+                    if interestStep == 1 {
+                        return #"{"version":1,"mediaControlsWatch":{"generation":2,"active":true}}"#
+                    }
+                    if interestStep == 2 {
+                        relayBackend.handlers.last?("pause", nil)
+                        return #"{"version":1,"mediaControlsWatch":{"generation":2,"active":true},"mediaControlsUpdate":{"id":"upd-1","publication":""# + relayPubId + #"","request":{"operation":"clear"}}}"#
+                    }
+                    if interestStep == 3 {
+                        return #"{"version":1,"mediaControlsWatch":{"generation":3,"active":false}}"#
+                    }
+                    return #"{"version":1,"error":{"code":"expired","message":"closed"}}"#
+                }
+                return #"{"version":1}"#
+            },
+            mainExecutor: { $0() },
+            waitExecutor: { $0() },
+            controlExecutor: { $0() }
+        )
+        let relayPub = relayCtrl.perform(bgReq, canApply: true, supportsBackgroundAudio: true)
+        relayPubId = relayPub.mediaControlsId ?? ""
+        precondition(!relayPubId.isEmpty)
+        relay.start()
+        let kinds = sentPayloads.compactMap { $0["kind"] as? String }
+        precondition(kinds.contains("media-controls-interest") && kinds.contains("media-controls-event") && kinds.contains("media-controls-result"))
+        let eventMsg = sentPayloads.first { ($0["kind"] as? String) == "media-controls-event" }!
+        precondition((eventMsg["eventGeneration"] as? Int) == 2)
+        let resultMsg = sentPayloads.first { ($0["kind"] as? String) == "media-controls-result" }!
+        precondition((resultMsg["mediaUpdateId"] as? String) == "upd-1")
+        let sr = resultMsg["serviceResult"] as? [String: Any]
+        precondition((sr?["status"] as? String) == "completed" && sr?["mediaControlsId"] == nil)
+        precondition(!relayCtrl.hasActiveSession && relayBackend.clearCount == 1)
+        relay.close()
+
+        let activeBeforeDisconnect = relayCtrl.perform(bgReq, canApply: true, supportsBackgroundAudio: true)
+        precondition(activeBeforeDisconnect.status == "completed" && relayCtrl.hasActiveSession)
+        relayCtrl.handleDidEnterBackground()
+        relayCtrl.handleSceneDidDisconnect()
+        precondition(!relayCtrl.hasActiveSession && relayBackend.clearCount == 2)
+        let afterReconnect = relayCtrl.perform(pubReq.mediaControls!, canApply: true, supportsBackgroundAudio: false)
+        precondition(afterReconnect.status == "completed" && relayCtrl.hasActiveSession)
+        relayCtrl.dispose()
+        precondition(!relayCtrl.hasActiveSession && relayBackend.clearCount == 3)
+        precondition(relayCtrl.perform(bgReq, canApply: true, supportsBackgroundAudio: true).status == "cancelled")
+
+        var legacy = MobileHelloNegotiation(capabilities: ["media-controls/v1": "available"], operations: ["media-controls/v1": ["publish", "clear", "observe-controls"]])
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["media-controls/v1"] == nil && legacy.operations.isEmpty)
+        var oldGo = MobileHelloNegotiation(capabilities: ["media-controls/v1": "available"], operations: ["media-controls/v1": ["publish", "clear", "observe-controls"]])
+        precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "media-controls/v1""#))
+        precondition(oldGo.capabilities["media-controls/v1"] == nil && oldGo.operations["media-controls/v1"] == nil)
+        var partialGo = MobileHelloNegotiation(capabilities: ["media-controls/v1": "available"], operations: ["media-controls/v1": ["publish", "clear", "observe-controls"]])
+        precondition(partialGo.downgradeForErrorMessage(#"nativeui: invalid operation "observe-controls" for capability "media-controls/v1""#))
+        precondition(partialGo.operations["media-controls/v1"] == ["publish", "clear"])
     }
 }
 `

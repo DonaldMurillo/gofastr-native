@@ -113,6 +113,9 @@ func (w *screens) stopServices() error {
 	if cancelFiles != nil {
 		cancelFiles()
 	}
+	if w.services.CancelPending != nil {
+		w.services.CancelPending()
+	}
 	if w.cancelServices != nil {
 		w.cancelServices()
 	}
@@ -186,6 +189,7 @@ type screens struct {
 	customRun      bool
 	fileDialogs    fileDialogs
 	fileDrops      bool
+	inlineAppMenu  *bool
 	fileTransfer   string
 	fileCtx        context.Context
 	cancelFiles    context.CancelFunc

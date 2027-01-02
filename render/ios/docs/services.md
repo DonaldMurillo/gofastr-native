@@ -168,6 +168,87 @@ permission prompt. On an explicit, non-committing foreground screen action:
 Physical-device BLE radio, permission-prompt, peripheral discovery, and GATT
 transfer verification remains pending real hardware (`VerifyRealDevice`).
 
+## Foreground video playback
+
+Check `contract.OperationSupport(nativeui.CapabilityVideo, operation)` for
+`nativeui.SupportAvailable` before authoring `Screen.Video`. UIKit advertises
+`video/v1` with `play-local`, `play-stream`, and `seek`, and keeps the iOS
+WebView bridge isolated. Picture-in-Picture is not advertised on UIKit; Go
+strips `allowPictureInPicture` on the wire and `AVPlayerViewController` disables
+PiP (`allowsPictureInPicturePlayback = false`,
+`canStartPictureInPictureAutomaticallyFromInline = false`) and Lock Screen
+metadata publication (`updatesNowPlayingInfoCenter = false`).
+
+- `GofastrVideo.swift` validates every source on iOS before loading an
+  `AVPlayerItem`: local paths must pass relative syntax checks and
+  segment-by-segment POSIX `lstat`/`realpath` containment inside
+  `Application Support/app` (rejecting traversal, escaping symlinks, dangling
+  symlinks, directories, and unreadable files), and stream URLs must use
+  credential-free `https://`.
+- `MobileVideoPlayerView` embeds `AVPlayerViewController` as a child view
+  controller of `NativeScreenController` with VoiceOver labels derived from
+  `PosterLabel`, `Title`, or `"Video player"` and bounded safe error banners.
+- Playback activates `AVAudioSession` (`.playback` / `.moviePlayback`) only
+  while visible and playing. Leaving the screen (outside the player’s own
+  fullscreen transition), presenting a modal sheet, audio interruptions,
+  headphone unplug (`oldDeviceUnavailable`), backgrounding, protected-screen
+  retirement, or disposal pause playback, release the audio session, and fence
+  late KVO/notification callbacks via a monotonic generation counter.
+
+Physical-device hardware video decode, streaming, and audio-interruption
+verification remains pending real hardware (`VerifyRealDevice`).
+
+## Media controls
+
+Check `contract.OperationSupport(nativeui.CapabilityMediaControls, op)` for
+`nativeui.SupportAvailable` with `string(mediacontrols.Publish)`,
+`string(mediacontrols.Clear)`, and `mediacontrols.ObserveControls`. UIKit
+advertises `media-controls/v1` on native iOS, iPadOS, and Mac Catalyst hosts
+and keeps the iOS WebView bridge isolated. Discovery never touches
+`MPNowPlayingInfoCenter` or `MPRemoteCommandCenter`.
+
+An explicit, non-committing foreground screen action publishes bounded Now
+Playing metadata (`Title`, optional `Artist`, `Album`, `PositionMillis`,
+`DurationMillis`, `PlaybackRate`, and `State`) to
+`MPNowPlayingInfoCenter.default()` and registers only the actions declared in
+`AllowedActions` on `MPRemoteCommandCenter.shared()` (`play`, `pause`, `stop`,
+`next`, `previous`, and `seek` via `changePlaybackPositionCommand`).
+Single-button headset toggles (`togglePlayPauseCommand`) are mapped to the
+explicit allowed `pause` or `play` action matching the active playback state.
+Remote commands are filtered against the current publication generation and
+`AllowedActions`, negative seeks are dropped, seeks past positive durations are
+clamped to `DurationMillis`, and every emitted `ControlEvent` carries a
+strictly monotonic positive nanosecond timestamp.
+
+When `RuntimeOptions.Events` is attached, Go receives remote transport
+commands through `AppEvents.SubscribeMediaControls()` and receives a
+`*nativeui.MediaControlsPublication` handle on completed non-stopped
+publications (both foreground and background) so the player can issue
+asynchronous `Update(ctx, request)` calls via `media-controls-interest` /
+`media-controls-result` without blocking screen watches or lifecycle events:
+
+- **Foreground sessions (`BackgroundAudio: false`)** require no `Info.plist`
+  background mode, stay active across in-app screen navigation and transient
+  Control Center deactivation (`willResignActive`), and clear automatically
+  when the app enters the background (`didEnterBackground`).
+- **Background sessions (`BackgroundAudio: true`)** require
+  `UIBackgroundModes` in `Info.plist` to include `audio` (otherwise `publish`
+  or `Update` returns `unsupported`). When declared, the Now Playing session,
+  remote command targets, and event relay survive backgrounding so Lock Screen
+  and headset commands reach Go and `Update` works while hidden.
+- **`clear`, `StateStopped`, scene disconnect, termination, or renderer stop**
+  unconditionally remove all registered `MPRemoteCommandCenter` targets,
+  disable managed commands, clear `MPNowPlayingInfoCenter.default()`, and
+  invalidate active publication handles so stale metadata and handlers are
+  never leaked. Scene disconnect clears the active session while keeping the
+  controller and relay reusable if iOS reconnects the scene; termination and
+  renderer stop dispose both permanently.
+
+The application or player owns audio playback and `AVAudioSession` lifecycle.
+Physical-device Lock Screen, Control Center, AirPods/Bluetooth headset media
+keys, and background audio persistence remain pending real hardware
+(`VerifyRealDevice`).
+
 ## Snapshots and speech
 
 UIKit advertises [network status](../../../docs/network-status.md) and
@@ -458,14 +539,27 @@ Schedule parses exact Gregorian `YYYY-MM-DD` / `HH:MM` in `TimeZone.current`.
 Round-tripping the calendar components rejects invalid dates and nonexistent
 DST wall times. A time must be strictly future both before permission and after
 the permission sheet returns. Repeated fall-back times use Calendar's selected
-occurrence. Requests are one-shot `UNCalendarNotificationTrigger`s; permission
-is requested only by schedule (native UIKit requests `.badge` alongside
+occurrence. One-shot requests use `UNCalendarNotificationTrigger` with
+`repeats: false`; repeating requests (`every-24-hours` and `every-7-days`) use
+`UNCalendarNotificationTrigger` with `repeats: true` matching `[.hour, .minute, .second]`
+(daily) or `[.weekday, .hour, .minute, .second]` (weekly) with `second = 0` in
+the Gregorian calendar and scheduling time zone, honoring Apple's 60-second
+repeating floor. Unlike Android's fixed-interval `AlarmManager` schedule, iOS
+`UNCalendarNotificationTrigger` repeats at the matching local wall-clock time
+across DST transitions and cannot defer the start of a repeating trigger past an
+earlier matching occurrence: if the requested first `date`/`time` is not the
+next upcoming matching occurrence (within 24 hours for daily or 7 days for
+weekly), UIKit reports `unsupported` without requesting authorization or
+altering an existing schedule. Unknown repeat intervals are also rejected as
+`unsupported`, and `cancel`/`status` reject non-empty `repeat` as invalid.
+Permission is requested only by schedule (native UIKit requests `.badge` alongside
 `.alert` and `.sound` even for plain reminders so a later badged reminder does
 not lose badge authorization, and checks `badgeSetting` when `badgeCount` is
 set; WebView hosts request `.alert` and `.sound`). Status and cancellation do
 not prompt. Status returns permission plus `scheduled`/`not scheduled`;
 cancellation removes the identifier's pending and delivered notifications, its
-per-reminder `UNNotificationCategory`, and its active delivery token.
+per-reminder `UNNotificationCategory`, and its active delivery token and
+repeating state.
 Identifiers use a private `gofastr.notification.` prefix in this app's
 notification-center namespace. Category and per-identifier mutations are
 serialized and fenced by attempt generation so overlapping schedules preserve
@@ -476,14 +570,21 @@ intact; if cancellation races after `add` succeeds (even if `GofastrServiceRunne
 is already deallocated), the newly added request, category, and token are rolled
 back before reporting cancellation.
 
-Native UIKit advertises `notification-actions/v1` and `notifications/v1`
-operations `status`, `schedule`, `cancel`, `inline-reply`, `badge-count`, and
-`attachment`, with selective legacy `hello` downgrade when an older Go runtime
-rejects `notification-actions/v1`, `attachment`, `inline-reply`, `badge-count`,
-or `notifications/v1` operations. iOS WKWebView hosts (`nativeServices: false`)
-omit `notification-actions/v1` and `attachment`, refusing reminders containing
-actions, badge counts, or image attachments as `unsupported` before decoding,
-staging, or prompting for permission.
+Native UIKit advertises `repeating-notifications/v1`, `notification-actions/v1`,
+and `notifications/v1` operations `status`, `schedule`, `cancel`,
+`inline-reply`, `badge-count`, and `attachment`, with selective legacy `hello`
+downgrade when an older Go runtime rejects `repeating-notifications/v1`,
+`notification-actions/v1`, `attachment`, `inline-reply`, `badge-count`, or
+`notifications/v1` operations. iOS WKWebView hosts (`nativeServices: false`)
+omit `repeating-notifications/v1`, `notification-actions/v1`, and `attachment`,
+refusing reminders containing `repeat`, actions, badge counts, or image
+attachments as `unsupported` before decoding, staging, or prompting for
+permission. For repeating reminders with actions or inline replies, the durable
+claim store retains the active delivery token across occurrences while
+deduplicating each occurrence by `(requestIdentifier, deliveryDate, token)` so
+later occurrences remain interactive until the reminder is replaced or
+cancelled. Physical-device repeating delivery across Low Power Mode, DST
+transitions, and reboot remains pending real hardware (`VerifyRealDevice`).
 
 Scheduled local reminders on UIKit accept up to three actions
 (`notifications.MaxActions`), registered on a per-reminder
@@ -863,3 +964,99 @@ once.
 Interactive iOS Simulator and physical iPhone AirPlay/Bluetooth route-picker
 UI, physical Bluetooth/headset route switching, and VoiceOver checks are
 **NOT RUN**.
+
+## NFC NDEF tag reading and writing
+
+Opt-in native iOS builds (`--ios-nfc` with a plain, nonempty `--ios-nfc-usage`
+string of at most 512 UTF-8 bytes) write `GofastrNFC` (`true`) and
+`NFCReaderUsageDescription` into `Info.plist`, weak-link `CoreNFC`, and embed
+`com.apple.developer.nfc.readersession.formats` (`["TAG"]`) into entitlements
+(requiring an explicit App ID and matching provisioning profile grant on
+`--platform ios-device`). UIKit advertises [NFC](../../../docs/nfc.md)
+(`nfc/v1`, operations `read-ndef` and `write-ndef`) in
+`GofastrServiceRunner.nativeCapabilities()` and `MobileHost.connect` only when
+the opt-in keys are present, any embedded provisioning profile grants `TAG`,
+and `NFCNDEFReaderSession.readingAvailable` is true. Mac Catalyst, iOS
+Simulator, iPads, iPhones without NFC hardware, builds lacking the opt-in or
+entitlement, and iOS WKWebView hosts (`nativeServices: false`) omit or mark
+`nfc/v1` unavailable and refuse requests as `unsupported`. Older Go runtimes
+that reject `write-ndef` selectively downgrade only `write-ndef` during `hello`
+negotiation while keeping `read-ndef` advertised.
+
+`GofastrNFC.swift` validates requests and NDEF records strictly against the
+`device/nfc` bounds (timeout 10s default / 30s max, up to 16 records, 4 KiB per
+record, 16 KiB combined payload, 24 KiB encoded NDEF wire message, NFC Forum
+URI prefix compression/expansion, strict UTF-8/UTF-16 Text RTD with BOM and
+surrogate validation, MIME and `domain:type` External validation, and unknown
+JSON key rejection) before releasing active screen overrides
+(keep-awake, orientation, status-bar, brightness) and presenting CoreNFC's
+system scan sheet (`NFCNDEFReaderSession` with `invalidateAfterFirstRead: false`,
+gated under `#if canImport(CoreNFC) && os(iOS) && !targetEnvironment(macCatalyst)`).
+Because `NFCNDEFTag` does not expose a hardware UID, completed UIKit results
+omit `tagId`; empty NDEF tags (`NFCReaderError.ndefReaderSessionErrorZeroLengthMessage`)
+settle `completed` with an empty `records` list. For `write-ndef`, `.notSupported`
+(including unformatted tags, as CoreNFC exposes no `NdefFormatable` API) settles
+`unsupported`, `.readOnly` or insufficient tag capacity settles `failed` without
+writing, `formatted` is `false`, and `writeLock` is never invoked. Transient
+`willResignActive` while the CoreNFC sheet is presented does not cancel the
+session; timeout, user cancellation, backgrounding, screen departure, or host
+stop retires the thread-safe flight fence, invalidates the session, skips any
+subsequent tag I/O, and settles once.
+
+Go tests, CLI flag/entitlement/provisioning checks, and executable macOS Swift
+Foundation contract tests (`TestNFCSwiftContracts`, verified against Go's
+`nfc.Request.Accept`) plus iOS Simulator SDK compilation cover the
+implementation. Physical iPhone CoreNFC tag reading and writing, system scan
+sheet UI, and VoiceOver checks are **NOT RUN** (`real-device-required`).
+
+
+## Foreground motion sensors
+
+Native UIKit advertises [foreground motion sensors](../../../docs/motion.md)
+(`motion/v1`) from `MobileHost` using public `CoreMotion` APIs in
+`GofastrMotion.swift`. Discovery inspects hardware availability without starting
+listeners or prompting:
+
+- `accelerometer`: `CMMotionManager.isAccelerometerAvailable` (converts g-units
+  to m/s² via `-g * 9.80665` to match `device/motion` proper acceleration).
+- `gyroscope`: `CMMotionManager.isGyroAvailable` (rad/s, right-hand axes).
+- `compass`: `CMMotionManager.isDeviceMotionAvailable` with
+  `.xMagneticNorthZVertical` (`showsDeviceMovementDisplay = false`, rejecting
+  negative uncalibrated headings and normalizing into `[0, 360)`).
+- `barometer`: `CMAltimeter.isRelativeAltitudeAvailable()` gated on a nonempty
+  `NSMotionUsageDescription` in `Info.plist` (opt-in via `--ios-motion-usage`;
+  converts kPa to hPa via `× 10`).
+- `steps`: `CMPedometer.isStepCountingAvailable()` gated on a nonempty
+  `NSMotionUsageDescription` in `Info.plist` (opt-in via `--ios-motion-usage`;
+  monotonic non-negative counts in `[0, motion.MaxSteps]` with counter-reset
+  re-anchoring).
+
+Without `NSMotionUsageDescription`, `barometer` and `steps` are omitted and
+`CMAltimeter`/`CMPedometer` are never instantiated. On iOS Simulator and Mac
+Catalyst (`#if canImport(CoreMotion) && os(iOS) && !targetEnvironment(macCatalyst)`),
+hardware discovery reports no operations and advertises `motion/v1` as
+`unavailable`. Older Go runtimes that reject `steps` (or another operation) or
+`motion/v1` selectively downgrade during `hello` via `MobileHelloNegotiation`.
+Hosted iOS WKWebView runners (`GofastrServiceRunner`) never advertise or handle
+`motion/v1`.
+
+`MobileMotionEventRelay` runs one `motion-interest` long-poll on a dedicated
+serial wait queue and delivers at most one pending latest-wins `motion-sample`
+per sensor on a separate serial delivery queue, enforcing a 50 ms sampling
+floor and monotonic timestamps. Sensors start only when Go has active
+subscribers and the UIKit host is active, foregrounded, and not privacy-shielded.
+Resign-active / scene deactivation, backgrounding, privacy lock, termination,
+scene disconnect, `stop()`, `closeAppEvents()`, and `deinit` stop active
+hardware updates (preserving only a `.notDetermined` `CMAltimeter`/`CMPedometer`
+authorization prompt across transient `willResignActive` until backgrounding or
+dismissal) and cancel per-sensor queues so hardware updates never leak.
+
+Go protocol tests (`nativeui`), CLI `--ios-motion-usage` packaging and `inspect`
+profile tests (`cmd/gofastr-native`), full iOS Simulator `-O` library
+compilation, and executable macOS Swift contract tests
+(`TestMotionSwiftContracts`) cover availability, `NSMotionUsageDescription`
+gating, unit/sign conversions, 50 ms sampling floor, step-count monotonicity
+across resets and transient pauses, latest-wins coalescing, teardown on
+suspend/stop/close/`deinit`, and legacy `hello` downgrade. Physical iPhone/iPad
+CoreMotion hardware sampling, Motion & Fitness TCC prompt flows, and VoiceOver
+checks are **NOT RUN**.

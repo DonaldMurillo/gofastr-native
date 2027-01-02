@@ -15,6 +15,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winmenu"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -1851,4 +1852,74 @@ func TestAccSnapshotListRows(t *testing.T) {
 	if phone.Box.Dy() != listRowHeight || sim.Box.Min.Y != phone.Box.Max.Y {
 		t.Fatalf("row boxes %v, %v", phone.Box, sim.Box)
 	}
+}
+
+func TestAppMenuBridgeStateSyncAndStaleRejection(t *testing.T) {
+	var st appMenuBridgeState
+	groups := []nativeui.MenuGroup{{Label: "File", Entries: []nativeui.MenuEntry{{ActionID: "save", Label: "Save"}}}}
+	allowed := screenAppMenu{
+		pane:   nativeframe.PaneView{Key: "p1", Level: 1, AppMenu: groups},
+		state:  winmenu.State{HasController: true},
+		action: func(int, string) {},
+	}
+	rebuilt, enabledChanged, key, synced, enabled := st.syncPlan(allowed)
+	mustErrIf(t, !rebuilt || enabledChanged || key != "p1" || !enabled || len(synced) != 1, "initial sync unexpected")
+	rebuilt, enabledChanged, _, _, _ = st.syncPlan(allowed)
+	mustErrIf(t, rebuilt || enabledChanged, "identical sync triggered rebuild")
+
+	mustErrIf(t, st.record(appMenuSelection{paneKey: "other", actionID: "save"}), "wrong pane accepted")
+	mustErrIf(t, st.record(appMenuSelection{paneKey: "p1", actionID: "missing"}), "unknown action accepted")
+	mustErrIf(t, !st.record(appMenuSelection{paneKey: "p1", actionID: "save"}), "valid action rejected")
+	mustErrIf(t, st.record(appMenuSelection{paneKey: "p1", actionID: "save"}), "duplicate pending action accepted")
+
+	sheetOpen := allowed
+	sheetOpen.state.Sheet = true
+	if got := st.take(sheetOpen); got != "" {
+		t.Fatalf("take allowed selection under sheet: %q", got)
+	}
+
+	mustErrIf(t, !st.record(appMenuSelection{paneKey: "p1", actionID: "save"}), "re-record rejected")
+	if got := st.take(allowed); got != "save" {
+		t.Fatalf("take = %q, want save", got)
+	}
+
+	rebuilt, enabledChanged, _, _, enabled = st.syncPlan(sheetOpen)
+	mustErrIf(t, rebuilt || !enabledChanged || enabled, "sheet did not toggle enabled without rebuild")
+	mustErrIf(t, st.record(appMenuSelection{paneKey: "p1", actionID: "save"}), "disabled menu accepted selection")
+	st.reset()
+}
+
+func TestLinuxInlineAppMenuBar(t *testing.T) {
+	h := menuScreens(t, func(work func() func()) { work()() })
+	on := true
+	h.w.inlineAppMenu = &on
+	h.refresh()
+
+	rootMenu := h.node("appmenu-0").value.(Menu)
+	mustErrIf(t, rootMenu.Label != "File & notes" || len(rootMenu.Items) == 0 || rootMenu.Items[0].Disabled, "root inline menu = %+v", rootMenu)
+
+	h.w.controller.OpenRow(0, 0)
+	h.refresh()
+	h.node("pane1-field-body").value.(Field).Change("inline menu edit")
+	detailMenu := h.node("appmenu-0").value.(Menu)
+	mustErrIf(t, detailMenu.Label != "File" || len(detailMenu.Items) < 2 || detailMenu.Items[1].Disabled, "detail inline menu = %+v", detailMenu)
+
+	snap := accScene(t, h.view, image.Pt(1120, 700))
+	accMenu := accFind(t, snap, "appmenu-0", -1)
+	mustErrIf(t, accMenu.Role != accMenuButtonRole || !accMenu.Enabled || accMenu.Name != "File", "inline menu acc = %+v", accMenu)
+
+	detailMenu.Items[1].Action()
+	if len(h.f.Saved) != 1 || h.f.Saved[0]["body"] != "inline menu edit" {
+		t.Fatalf("inline menu saved %v", h.f.Saved)
+	}
+
+	h.w.alerts = []string{"Alert"}
+	h.refresh()
+	blockedMenu := h.node("appmenu-0").value.(Menu)
+	mustErrIf(t, !blockedMenu.Items[0].Disabled, "inline menu stayed enabled under alert")
+	h.w.alerts = nil
+
+	h.w.controller.OpenTab(1)
+	h.refresh()
+	mustErrIf(t, h.has("appmenu-0"), "inline menu stayed visible on tab without AppMenu")
 }

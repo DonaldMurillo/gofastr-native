@@ -389,11 +389,13 @@ func TestDarwinServiceWiring(t *testing.T) {
 		t.Fatalf("%s is not executable: mode=%v", macOpenPath, info.Mode())
 	}
 	services := platformServices(nil)
-	mustErrIf(t, services.ReadClipboardAsync == nil || services.WriteClipboardAsync == nil || services.OpenURLAsync == nil,
-		"darwin platformServices must wire async clipboard read/write and open-url")
+	mustErrIf(t, services.ReadClipboardAsync == nil || services.WriteClipboardAsync == nil || services.OpenURLAsync == nil ||
+		services.ShareText == nil || services.ShareFiles == nil,
+		"darwin platformServices must wire async clipboard read/write, open-url, and sharing")
 	mustErrIf(t, services.ReadClipboard != nil || services.WriteClipboard != nil || services.ReadClipboardImage != nil || services.WriteClipboardImage != nil ||
-		services.OpenURL != nil || services.ShareText != nil || services.ShareFiles != nil || services.PrintPDF != nil || services.RecognizeText != nil,
+		services.OpenURL != nil || services.ShareStreamFiles != nil || services.PrintPDF != nil || services.RecognizeText != nil,
 		"darwin platformServices advertised unexpected synchronous or unimplemented services")
+	mustErrIf(t, !platformFileDropsAvailable(), "darwin GPU must advertise single-file drops")
 	f := framefixture.NewServices(t)
 	var hello *nativeui.Hello
 	app := nativeframe.App{
@@ -408,11 +410,15 @@ func TestDarwinServiceWiring(t *testing.T) {
 			return f.Command(payload)
 		},
 	}
-	w := newScreens(app, t.TempDir(), func(work func() func()) { work()() }, nil, nil, nil)
+	w := newScreensWithFileDialogs(app, t.TempDir(), func(work func() func()) { work()() }, nil, platformFileDialogs(t.Context()), nil)
 	w.services = platformServices(w.post)
 	w.view()
 	defer w.controller.Shutdown()
 	mustErrIf(t, hello == nil || hello.Renderer != ScreensRenderer, "unexpected hello: %+v", hello)
+	if hello.Capabilities[nativeui.CapabilityFiles] != nativeui.SupportAvailable ||
+		!slices.Equal(hello.Operations[nativeui.CapabilityFiles], []string{nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation}) {
+		t.Fatalf("unexpected files advertisement on darwin gpu: caps=%v ops=%v", hello.Capabilities, hello.Operations)
+	}
 	if hello.Capabilities[nativeui.CapabilityClipboard] != nativeui.SupportAvailable ||
 		!slices.Equal(hello.Operations[nativeui.CapabilityClipboard], []string{sharing.ClipboardRead, sharing.ClipboardWrite}) {
 		t.Fatalf("unexpected clipboard advertisement on darwin gpu: caps=%v ops=%v", hello.Capabilities, hello.Operations)
@@ -420,7 +426,11 @@ func TestDarwinServiceWiring(t *testing.T) {
 	if hello.Capabilities[nativeui.CapabilityOpenURL] != nativeui.SupportAvailable || !slices.Equal(hello.Operations[nativeui.CapabilityOpenURL], []string{links.OpenOperation}) {
 		t.Fatalf("unexpected open-url advertisement on darwin gpu: caps=%v ops=%v", hello.Capabilities, hello.Operations)
 	}
-	for _, unexpected := range []nativeui.Capability{nativeui.CapabilitySharing, nativeui.CapabilityPrint, nativeui.CapabilityOCR} {
+	if hello.Capabilities[nativeui.CapabilitySharing] != nativeui.SupportAvailable ||
+		!slices.Equal(hello.Operations[nativeui.CapabilitySharing], []string{sharing.ShareText, sharing.ShareFiles}) {
+		t.Fatalf("unexpected sharing advertisement on darwin gpu: caps=%v ops=%v", hello.Capabilities, hello.Operations)
+	}
+	for _, unexpected := range []nativeui.Capability{nativeui.CapabilityPrint, nativeui.CapabilityOCR, nativeui.CapabilitySecondaryWindows} {
 		mustErrIf(t, hello.Capabilities[unexpected] == nativeui.SupportAvailable, "darwin gpu unexpectedly advertised %s", unexpected)
 	}
 }
@@ -553,4 +563,18 @@ func TestDarwinTitlebarNilWindowSafe(t *testing.T) {
 	if got := darwinTitlebarInsetsOnWindow(0, true); got != (nativeui.TitlebarInsets{}) {
 		t.Fatalf("nil window query = %+v", got)
 	}
+}
+
+func TestDarwinFilesShareAndMenuNilSafety(t *testing.T) {
+	if p, ok := darwinFileURLPath(0); ok || p != "" {
+		t.Fatalf("darwinFileURLPath(0) = (%q, %v)", p, ok)
+	}
+	if paths, status := darwinPanelURLs(0); len(paths) != 0 || status != nativeui.EffectFailed {
+		t.Fatalf("darwinPanelURLs(0) = (%v, %s)", paths, status)
+	}
+	anchor, edge := darwinShareAnchor(cgRect{Origin: cgPoint{X: 10, Y: 20}, Size: cgSize{W: 100, H: 40}}, false)
+	mustErrIf(t, anchor.Origin.X != 60 || anchor.Origin.Y != 60 || edge != nsRectEdgeMinY, "unflipped anchor = (%+v, %d)", anchor, edge)
+	anchor, edge = darwinShareAnchor(cgRect{Origin: cgPoint{X: 10, Y: 20}, Size: cgSize{W: 100, H: 40}}, true)
+	mustErrIf(t, anchor.Origin.X != 60 || anchor.Origin.Y != 20 || edge != nsRectEdgeMaxY, "flipped anchor = (%+v, %d)", anchor, edge)
+	applyDarwinPanelExtensions(0, []string{"txt"})
 }
