@@ -965,6 +965,67 @@ Interactive iOS Simulator and physical iPhone AirPlay/Bluetooth route-picker
 UI, physical Bluetooth/headset route switching, and VoiceOver checks are
 **NOT RUN**.
 
+## Named background jobs
+
+Opt-in native iOS builds (`--ios-background-jobs <name1,name2>`) declare named
+one-shot background jobs (`background-jobs/v1`) backed by public
+`BackgroundTasks` (`BGTaskScheduler`, `BGAppRefreshTaskRequest`, and
+`BGProcessingTaskRequest`). `GofastrServiceRunner.nativeCapabilities()`
+advertises `background-jobs/v1` as `available` only when `Info.plist` configures
+at least one valid job in `GofastrBackgroundJobs` whose task identifier is
+listed in `BGTaskSchedulerPermittedIdentifiers`, is disjoint from
+`GofastrBackgroundRefresh.identifier`, and has a compatible `UIBackgroundModes`
+entry (`fetch` and/or `processing`) outside Mac Catalyst. Hosted iOS WKWebView
+runners (`nativeServices: false`) never advertise `background-jobs/v1` and
+refuse requests as `unsupported`. Older Go runtimes that reject
+`background-jobs/v1` selectively downgrade during `hello`.
+
+`GofastrBackgroundJobs.swift` owns the Foundation-only request/state DTOs,
+strict validation, `MobileBackgroundJobConfiguration` collision filtering,
+`MobileBackgroundJobPlan` constraint mapping, atomic local metadata persistence
+(`Application Support/gofastr-jobs/<name>.json`, excluded from iCloud backup),
+and `MobileBackgroundJobCoordinator` lifecycle/generation fencing.
+`GofastrBackgroundTasks.swift` connects `GofastrNamedBackgroundJobs` to
+`BGTaskScheduler.shared` and `UIApplication.shared.backgroundRefreshStatus`
+(queried on the main thread only):
+
+- **Supported specs**: `OneShot` with optional `DelayMinutes`
+  (`earliestBeginDate`), `NetworkNone` (uses `BGAppRefreshTaskRequest` when
+  `fetch` is enabled, or `BGProcessingTaskRequest` when only `processing` is
+  enabled), `NetworkConnected` (`BGProcessingTaskRequest.requiresNetworkConnectivity`),
+  and `RequiresCharging` (`BGProcessingTaskRequest.requiresExternalPower`).
+- **Unsupported specs**: `Periodic` intervals return `unsupported` (use
+  `background-refresh/v1` for periodic app refresh), and `NetworkUnmetered`
+  returns `unsupported` because `BGTaskRequest` does not offer an unmetered-only
+  scheduling constraint.
+- **Graceful platform handling**: Mac Catalyst, iOS Simulator
+  (`BGTaskScheduler.Error.unavailable`), missing/unpermitted identifiers
+  (`BGTaskScheduler.Error.notPermitted`), and unconfigured builds settle cleanly
+  as `unsupported` without crashing. `BGTaskScheduler.Error.tooManyPendingTaskRequests`
+  and other submit failures settle as `failed` without overwriting prior job
+  records.
+- **Cross-launch reconciliation and reboot honesty**: `status` reconciles
+  pending OS task identifiers with local per-job records (including interrupted
+  `running` recovery and durable cancellation intent). A launch that iOS
+  delivers after a cancel, even in a later process, ends without running the
+  job. If iOS ends a launch before its work starts, `status` reports `failed`
+  with `interrupted` and does not count an attempt, because iOS has used up the
+  request. Android keeps such a job and reports it as `scheduled`. Because
+  `BGTaskScheduler`
+  does not guarantee schedule survival across device reboots, iOS reports
+  `persisted: false` (omitted) while retaining local run history across app
+  launches.
+- **Non-conflicting registration**: generated apps derive `<bundle id>.job.<name>`
+  and merge `BGTaskSchedulerPermittedIdentifiers` and `UIBackgroundModes` with
+  `--background-refresh` (`<bundle id>.refresh`); `GofastrNamedBackgroundJobs.register`
+  runs once per permitted identifier on the main thread during
+  `didFinishLaunching` and skips `GofastrBackgroundRefresh.identifier`.
+
+Physical-device iOS `BGTaskScheduler` delivery, expiration under real OS power
+budgets, and process-restart verification are **NOT RUN**
+(`real-device-required`).
+
+
 ## NFC NDEF tag reading and writing
 
 Opt-in native iOS builds (`--ios-nfc` with a plain, nonempty `--ios-nfc-usage`

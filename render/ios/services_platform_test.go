@@ -24,6 +24,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/handoff"
+	"github.com/DonaldMurillo/gofastr-native/device/jobs"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
@@ -2718,6 +2719,755 @@ enum WindowBrightnessChecks {
         var oldGo = MobileHelloNegotiation(capabilities: ["window-brightness/v1": "available"], operations: ["window-brightness/v1": ["set", "reset"]])
         precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "window-brightness/v1""#))
         precondition(oldGo.capabilities["window-brightness/v1"] == nil && oldGo.operations["window-brightness/v1"] == nil)
+    }
+}
+`
+
+func TestBackgroundJobsWiring(t *testing.T) {
+	assertNativeOnlyDispatch(t, "background-jobs/v1", "if let backgroundJob = request.backgroundJob")
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"background-jobs/v1": GofastrNamedBackgroundJobs.enabled ? "available" : "unavailable"`,
+			"|| request.backgroundJob != nil",
+			"GofastrNamedBackgroundJobs.perform(backgroundJob)",
+		},
+		"GofastrBackgroundTasks.swift": {
+			"public enum GofastrNamedBackgroundJobs",
+			"BGAppRefreshTaskRequest",
+			"BGProcessingTaskRequest",
+			"requiresNetworkConnectivity",
+			"requiresExternalPower",
+			"earliestBeginDate",
+			"GofastrBackgroundRefresh.identifier",
+			"targetEnvironment(macCatalyst)",
+			"BGTaskScheduler.Error.unavailable",
+			"BGTaskScheduler.Error.notPermitted",
+			"BGTaskScheduler.Error.tooManyPendingTaskRequests",
+			"ready: { work in DispatchQueue.main.async { ready(work) } }",
+		},
+		"GofastrBackgroundJobs.swift": {
+			"public struct GofastrBackgroundJobWork",
+			"MobileBackgroundJobConfiguration",
+			"MobileBackgroundJobPlan",
+			"MobileBackgroundJobStore",
+			"MobileBackgroundJobCoordinator",
+			"isExcludedFromBackup",
+			".completeFileProtectionUntilFirstUserAuthentication",
+		},
+		"GofastrComponents.swift": {`"background-jobs/v1"`},
+	}, "%s is missing background-jobs wiring")
+}
+
+func TestBackgroundJobsSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	oneShotReq := nativeui.ServiceRequest{ID: "jobs-oneshot", BackgroundJob: &jobs.Request{Operation: jobs.Schedule, Name: "sync", Spec: &jobs.Spec{Kind: jobs.OneShot}}}
+	procReq := nativeui.ServiceRequest{ID: "jobs-proc", BackgroundJob: &jobs.Request{Operation: jobs.Schedule, Name: "sync", Spec: &jobs.Spec{Kind: jobs.OneShot, DelayMinutes: 30, Network: jobs.NetworkConnected, RequiresCharging: true}}}
+	periodicReq := nativeui.ServiceRequest{ID: "jobs-periodic", BackgroundJob: &jobs.Request{Operation: jobs.Schedule, Name: "sync", Spec: &jobs.Spec{Kind: jobs.Periodic, IntervalMinutes: 60}}}
+	unmeteredReq := nativeui.ServiceRequest{ID: "jobs-unmetered", BackgroundJob: &jobs.Request{Operation: jobs.Schedule, Name: "sync", Spec: &jobs.Spec{Kind: jobs.OneShot, Network: jobs.NetworkUnmetered}}}
+	statusReq := nativeui.ServiceRequest{ID: "jobs-status", BackgroundJob: &jobs.Request{Operation: jobs.Status, Name: "sync"}}
+	cancelReq := nativeui.ServiceRequest{ID: "jobs-cancel", BackgroundJob: &jobs.Request{Operation: jobs.Cancel, Name: "sync"}}
+	outPath := filepath.Join(dir, "swift-results.json")
+
+	runFoundationChecks(t, "jobs-checks", "", backgroundJobsSwiftChecks, "background-jobs checks do not compile", "background-jobs contract regression", nil,
+		writeJSON(t, dir, "oneshot.json", oneShotReq),
+		writeJSON(t, dir, "proc.json", procReq),
+		writeJSON(t, dir, "periodic.json", periodicReq),
+		writeJSON(t, dir, "unmetered.json", unmeteredReq),
+		writeJSON(t, dir, "status.json", statusReq),
+		writeJSON(t, dir, "cancel.json", cancelReq),
+		outPath,
+	)
+
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read swift results: %v", err)
+	}
+	var results struct {
+		Schedule nativeui.ServiceResult `json:"schedule"`
+		Status   nativeui.ServiceResult `json:"status"`
+		Cancel   nativeui.ServiceResult `json:"cancel"`
+	}
+	if err := json.Unmarshal(raw, &results); err != nil {
+		t.Fatalf("decode swift results: %v\n%s", err, raw)
+	}
+	for _, tc := range []struct {
+		name string
+		req  *jobs.Request
+		res  nativeui.ServiceResult
+	}{
+		{"schedule", procReq.BackgroundJob, results.Schedule},
+		{"status", statusReq.BackgroundJob, results.Status},
+		{"cancel", cancelReq.BackgroundJob, results.Cancel},
+	} {
+		if tc.res.Status != nativeui.EffectCompleted || tc.res.BackgroundJob == nil {
+			t.Fatalf("%s returned unexpected result: %+v", tc.name, tc.res)
+		}
+		if err := tc.req.Accept(*tc.res.BackgroundJob); err != nil {
+			t.Fatalf("%s rejected by Go jobs.Request.Accept: %v (state=%+v)", tc.name, err, tc.res.BackgroundJob)
+		}
+		if tc.res.BackgroundJob.Persisted {
+			t.Fatalf("%s must report Persisted=false on iOS: %+v", tc.name, tc.res.BackgroundJob)
+		}
+	}
+	if results.Status.BackgroundJob.Phase != jobs.PhaseSucceeded || results.Status.BackgroundJob.AttemptCount != 1 || results.Status.BackgroundJob.Progress == nil || results.Status.BackgroundJob.Progress.Completed != 5 || results.Status.BackgroundJob.Progress.Total != 5 {
+		t.Fatalf("unexpected succeeded status state: %+v", results.Status.BackgroundJob)
+	}
+}
+
+const backgroundJobsSwiftChecks = `
+@main
+enum BackgroundJobsChecks {
+    final class FakeScheduler: MobileBackgroundJobScheduler {
+        let lock = NSLock()
+        var isSupportedPlatform: Bool = true
+        var submittedPlans: [MobileBackgroundJobPlan] = []
+        var cancelledIdentifiers: [String] = []
+        var pendingIdentifiers: Set<String> = []
+        var nextSubmitError: MobileBackgroundJobSubmitError? = nil
+        var holdNextPendingCallback = false
+        var heldPendingCallbacks: [() -> Void] = []
+        var heldPendingSem: DispatchSemaphore? = nil
+
+        func submit(_ plan: MobileBackgroundJobPlan) -> MobileBackgroundJobSubmitError? {
+            lock.lock()
+            defer { lock.unlock() }
+            if let nextSubmitError { return nextSubmitError }
+            submittedPlans.append(plan)
+            switch plan {
+            case .appRefresh(let id, _), .processing(let id, _, _, _):
+                pendingIdentifiers.insert(id)
+            case .unsupported:
+                return .unavailable
+            }
+            return nil
+        }
+
+        func cancel(identifier: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            cancelledIdentifiers.append(identifier)
+            pendingIdentifiers.remove(identifier)
+        }
+
+        func getPendingIdentifiers(completion: @escaping (Set<String>) -> Void) {
+            lock.lock()
+            let snapshot = pendingIdentifiers
+            if holdNextPendingCallback {
+                holdNextPendingCallback = false
+                let sem = heldPendingSem
+                heldPendingCallbacks.append { completion(snapshot) }
+                lock.unlock()
+                sem?.signal()
+                return
+            }
+            lock.unlock()
+            completion(snapshot)
+        }
+
+        func releaseHeldPendingCallbacks() {
+            lock.lock()
+            let callbacks = heldPendingCallbacks
+            heldPendingCallbacks.removeAll()
+            lock.unlock()
+            for cb in callbacks { cb() }
+        }
+    }
+
+    final class FailingFileManager: FileManager, @unchecked Sendable {
+        var savesLeft = Int.max
+        var failing: Bool {
+            get { savesLeft == 0 }
+            set { savesLeft = newValue ? 0 : Int.max }
+        }
+
+        override func createDirectory(at url: URL, withIntermediateDirectories createIntermediates: Bool, attributes: [FileAttributeKey: Any]? = nil) throws {
+            if failing { throw CocoaError(.fileWriteOutOfSpace) }
+            savesLeft -= 1
+            try super.createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
+        }
+    }
+
+    static func performSync(
+        _ coordinator: MobileBackgroundJobCoordinator,
+        _ request: MobileBackgroundJobRequest,
+        permission: MobileBackgroundJobPermission = .available
+    ) -> MobileServiceResult {
+        let sem = DispatchSemaphore(value: 0)
+        var captured: MobileServiceResult?
+        coordinator.perform(request, permission: permission) { result in
+            captured = result
+            sem.signal()
+        }
+        precondition(sem.wait(timeout: .now() + 5) == .success, "timed out waiting for perform")
+        return captured!
+    }
+
+    static func main() throws {
+        let oneShotReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let procReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        let periodicReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[3])))
+        let unmeteredReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[4])))
+        let statusReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[5])))
+        let cancelReq = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[6])))
+        let outURL = URL(fileURLWithPath: CommandLine.arguments[7])
+
+        for req in [oneShotReq, procReq, periodicReq, unmeteredReq, statusReq, cancelReq] {
+            try req.validate()
+        }
+
+        for bad in [
+            #"{"id":"j","backgroundJob":{"operation":"schedule","name":"BadName","spec":{"kind":"one-shot"}}}"#,
+            #"{"id":"j","backgroundJob":{"operation":"schedule","name":"sync"}}"#,
+            #"{"id":"j","backgroundJob":{"operation":"schedule","name":"sync","spec":{"kind":"one-shot","intervalMinutes":15}}}"#,
+            #"{"id":"j","backgroundJob":{"operation":"schedule","name":"sync","spec":{"kind":"one-shot","delayMinutes":10081}}}"#,
+            #"{"id":"j","backgroundJob":{"operation":"schedule","name":"sync","spec":{"kind":"periodic","intervalMinutes":14}}}"#,
+            #"{"id":"j","backgroundJob":{"operation":"schedule","name":"sync","spec":{"kind":"periodic","intervalMinutes":15,"delayMinutes":1}}}"#,
+            #"{"id":"j","backgroundJob":{"operation":"schedule","name":"sync","spec":{"kind":"one-shot","network":"cellular"}}}"#,
+            #"{"id":"j","backgroundJob":{"operation":"status","name":"sync","spec":{"kind":"one-shot"}}}"#,
+            #"{"id":"j","backgroundJob":{"operation":"cancel","name":"sync","spec":{"kind":"one-shot"}}}"#,
+            #"{"id":"j","backgroundJob":{"operation":"remove","name":"sync"}}"#
+        ] {
+            precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: Data(bad.utf8)).validate()) == nil, "expected rejection for \(bad)")
+        }
+        precondition(MobileBackgroundJobValidation.validProgressLabel("Syncing \u{1F469}\u{200D}\u{1F4BB}"))
+        precondition(!MobileBackgroundJobValidation.validProgressLabel("a\u{7}") && !MobileBackgroundJobValidation.validProgressLabel("a\u{85}"))
+
+        let cfg = MobileBackgroundJobConfiguration.parse(
+            jobsDict: [
+                "sync": "dev.gofastr.app.job.sync",
+                "upload": "dev.gofastr.app.job.upload",
+                "clash": "dev.gofastr.app.refresh",
+                "dup1": "dev.gofastr.app.job.dup",
+                "dup2": "dev.gofastr.app.job.dup",
+                "unlisted": "dev.gofastr.app.job.unlisted",
+                "BadName": "dev.gofastr.app.job.bad"
+            ],
+            permittedIdentifiers: [
+                "dev.gofastr.app.refresh",
+                "dev.gofastr.app.job.sync",
+                "dev.gofastr.app.job.upload",
+                "dev.gofastr.app.job.dup",
+                "dev.gofastr.app.job.bad"
+            ],
+            refreshIdentifier: "dev.gofastr.app.refresh",
+            backgroundModes: ["fetch", "processing"]
+        )
+        precondition(cfg.isEnabled)
+        precondition(cfg.jobsByName == ["sync": "dev.gofastr.app.job.sync", "upload": "dev.gofastr.app.job.upload"])
+
+        let noModesCfg = MobileBackgroundJobConfiguration.parse(
+            jobsDict: ["sync": "dev.gofastr.app.job.sync"],
+            permittedIdentifiers: ["dev.gofastr.app.job.sync"],
+            refreshIdentifier: nil,
+            backgroundModes: []
+        )
+        precondition(!noModesCfg.isEnabled)
+
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        precondition(MobileBackgroundJobPlan.resolve(identifier: "dev.gofastr.app.job.sync", spec: oneShotReq.backgroundJob!.spec!, configuration: cfg, now: fixedNow) == .appRefresh(identifier: "dev.gofastr.app.job.sync", earliestBeginDate: nil))
+        precondition(MobileBackgroundJobPlan.resolve(identifier: "dev.gofastr.app.job.sync", spec: procReq.backgroundJob!.spec!, configuration: cfg, now: fixedNow) == .processing(identifier: "dev.gofastr.app.job.sync", earliestBeginDate: fixedNow.addingTimeInterval(30 * 60), requiresNetworkConnectivity: true, requiresExternalPower: true))
+        if case .unsupported = MobileBackgroundJobPlan.resolve(identifier: "dev.gofastr.app.job.sync", spec: periodicReq.backgroundJob!.spec!, configuration: cfg, now: fixedNow) {} else {
+            preconditionFailure("periodic spec must be unsupported on iOS")
+        }
+        if case .unsupported = MobileBackgroundJobPlan.resolve(identifier: "dev.gofastr.app.job.sync", spec: unmeteredReq.backgroundJob!.spec!, configuration: cfg, now: fixedNow) {} else {
+            preconditionFailure("unmetered network spec must be unsupported on iOS")
+        }
+
+        let fetchOnlyCfg = MobileBackgroundJobConfiguration(jobsByName: ["sync": "dev.gofastr.app.job.sync"], allowsFetch: true, allowsProcessing: false)
+        if case .unsupported = MobileBackgroundJobPlan.resolve(identifier: "dev.gofastr.app.job.sync", spec: procReq.backgroundJob!.spec!, configuration: fetchOnlyCfg, now: fixedNow) {} else {
+            preconditionFailure("processing constraints without processing background mode must be unsupported")
+        }
+
+        let storeDir = FileManager.default.temporaryDirectory.appendingPathComponent("gofastr-jobs-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+        let scheduler = FakeScheduler()
+        var currentConfig = cfg
+        var clock = fixedNow
+        let completionQueue = DispatchQueue.global(qos: .userInitiated)
+        let makeCoordinator = {
+            MobileBackgroundJobCoordinator(
+                configuration: { currentConfig },
+                scheduler: scheduler,
+                store: MobileBackgroundJobStore(directory: storeDir),
+                now: { clock },
+                completionQueue: completionQueue
+            )
+        }
+        let coordinator = makeCoordinator()
+
+        scheduler.isSupportedPlatform = false
+        precondition(performSync(coordinator, oneShotReq.backgroundJob!).status == "unsupported")
+        scheduler.isSupportedPlatform = true
+
+        currentConfig = noModesCfg
+        precondition(performSync(coordinator, oneShotReq.backgroundJob!).status == "unsupported")
+        currentConfig = cfg
+
+        let undeclared = MobileBackgroundJobRequest(operation: "status", name: "missing")
+        precondition(performSync(coordinator, undeclared).status == "failed")
+
+        let denied = performSync(coordinator, oneShotReq.backgroundJob!, permission: .denied)
+        precondition(denied.status == "denied" && denied.permission == "denied")
+        let restricted = performSync(coordinator, oneShotReq.backgroundJob!, permission: .restricted)
+        precondition(restricted.status == "denied" && restricted.permission == "restricted")
+
+        scheduler.nextSubmitError = .unavailable
+        precondition(performSync(coordinator, oneShotReq.backgroundJob!).status == "unsupported")
+        scheduler.nextSubmitError = .notPermitted
+        precondition(performSync(coordinator, oneShotReq.backgroundJob!).status == "unsupported")
+        scheduler.nextSubmitError = .tooManyPendingTaskRequests
+        precondition(performSync(coordinator, oneShotReq.backgroundJob!).status == "failed")
+        scheduler.nextSubmitError = nil
+
+        let scheduledPlain = performSync(coordinator, oneShotReq.backgroundJob!)
+        precondition(scheduledPlain.status == "completed" && scheduledPlain.backgroundJob?.scheduled == true && scheduledPlain.backgroundJob?.phase == "scheduled" && scheduledPlain.backgroundJob?.persisted == nil)
+        precondition(scheduler.submittedPlans.last == .appRefresh(identifier: "dev.gofastr.app.job.sync", earliestBeginDate: nil))
+
+        let scheduledProc = performSync(coordinator, procReq.backgroundJob!)
+        precondition(scheduledProc.status == "completed" && scheduledProc.backgroundJob?.scheduled == true && scheduledProc.backgroundJob?.phase == "scheduled")
+        precondition(scheduler.submittedPlans.last == .processing(identifier: "dev.gofastr.app.job.sync", earliestBeginDate: fixedNow.addingTimeInterval(30 * 60), requiresNetworkConnectivity: true, requiresExternalPower: true))
+
+        precondition(performSync(coordinator, periodicReq.backgroundJob!).status == "unsupported")
+        precondition(performSync(coordinator, unmeteredReq.backgroundJob!).status == "unsupported")
+
+        let relaunched = makeCoordinator()
+        let relaunchedStatus = performSync(relaunched, statusReq.backgroundJob!)
+        precondition(relaunchedStatus.status == "completed" && relaunchedStatus.backgroundJob?.scheduled == true && relaunchedStatus.backgroundJob?.phase == "scheduled")
+
+        scheduler.pendingIdentifiers.remove("dev.gofastr.app.job.sync")
+        var taskDoneSuccess: Bool?
+        var taskDoneCount = 0
+        let taskDoneSem = DispatchSemaphore(value: 0)
+        let startedSem = DispatchSemaphore(value: 0)
+        let proceedSem = DispatchSemaphore(value: 0)
+        var capturedProgressSink: ((Int64, Int64, String) -> Bool)?
+
+        relaunched.handleLaunch(
+            name: "sync",
+            ready: { $0() },
+            prepare: { _, _ in
+                GofastrBackgroundJobWork(
+                    execute: {
+                        precondition(capturedProgressSink?(2, 5, "Syncing") == true)
+                        precondition(capturedProgressSink?(6, 5, "Overflow") == false)
+                        precondition(capturedProgressSink?(2, 5, "Bad\nLabel") == false)
+                        startedSem.signal()
+                        precondition(proceedSem.wait(timeout: .now() + 5) == .success)
+                        precondition(capturedProgressSink?(5, 5, "Done") == true)
+                    },
+                    cancel: {},
+                    setProgressListener: { capturedProgressSink = $0 },
+                    lastErrorCode: { "" }
+                )
+            },
+            installExpirationHandler: { _ in },
+            completeTask: { success in
+                taskDoneCount += 1
+                taskDoneSuccess = success
+                taskDoneSem.signal()
+            }
+        )
+        precondition(startedSem.wait(timeout: .now() + 5) == .success)
+        let runningStatus = performSync(relaunched, statusReq.backgroundJob!)
+        precondition(runningStatus.status == "completed" && runningStatus.backgroundJob?.phase == "running" && runningStatus.backgroundJob?.progress?.completed == 2)
+        clock = fixedNow.addingTimeInterval(5)
+        proceedSem.signal()
+        precondition(taskDoneSem.wait(timeout: .now() + 5) == .success)
+        precondition(taskDoneCount == 1 && taskDoneSuccess == true)
+
+        let postRunCoordinator = makeCoordinator()
+        let succeededStatus = performSync(postRunCoordinator, statusReq.backgroundJob!)
+        precondition(succeededStatus.status == "completed" && succeededStatus.backgroundJob?.scheduled == false && succeededStatus.backgroundJob?.phase == "succeeded" && succeededStatus.backgroundJob?.attemptCount == 1 && succeededStatus.backgroundJob?.progress?.completed == 5)
+
+        let failSem = DispatchSemaphore(value: 0)
+        var failSuccess: Bool?
+        postRunCoordinator.handleLaunch(
+            name: "sync",
+            ready: { $0() },
+            prepare: { _, _ in
+                GofastrBackgroundJobWork(
+                    execute: { throw NSError(domain: "test", code: 1) },
+                    cancel: {},
+                    lastErrorCode: { "network_unavailable" }
+                )
+            },
+            installExpirationHandler: { _ in },
+            completeTask: { success in
+                failSuccess = success
+                failSem.signal()
+            }
+        )
+        precondition(failSem.wait(timeout: .now() + 5) == .success && failSuccess == false)
+        let failedStatus = performSync(postRunCoordinator, statusReq.backgroundJob!)
+        precondition(failedStatus.backgroundJob?.phase == "failed" && failedStatus.backgroundJob?.lastErrorCode == "network_unavailable" && failedStatus.backgroundJob?.attemptCount == 2)
+
+        let expDoneSem = DispatchSemaphore(value: 0)
+        let expStartSem = DispatchSemaphore(value: 0)
+        let expCancelSem = DispatchSemaphore(value: 0)
+        let expWorkRelease = DispatchSemaphore(value: 0)
+        var expireCallback: (() -> Void)?
+        var expFinishCount = 0
+        postRunCoordinator.handleLaunch(
+            name: "sync",
+            ready: { $0() },
+            prepare: { _, _ in
+                GofastrBackgroundJobWork(
+                    execute: {
+                        expStartSem.signal()
+                        _ = expWorkRelease.wait(timeout: .now() + 5)
+                    },
+                    cancel: {
+                        expCancelSem.signal()
+                        expWorkRelease.signal()
+                    }
+                )
+            },
+            installExpirationHandler: { expireCallback = $0 },
+            completeTask: { _ in
+                expFinishCount += 1
+                expDoneSem.signal()
+            }
+        )
+        precondition(expStartSem.wait(timeout: .now() + 5) == .success)
+        expireCallback?()
+        precondition(expDoneSem.wait(timeout: .now() + 5) == .success)
+        precondition(expCancelSem.wait(timeout: .now() + 5) == .success)
+        precondition(expFinishCount == 1)
+        let expiredStatus = performSync(postRunCoordinator, statusReq.backgroundJob!)
+        precondition(expiredStatus.backgroundJob?.phase == "failed" && expiredStatus.backgroundJob?.lastErrorCode == "interrupted")
+
+        var crashedRecord = MobileBackgroundJobStore(directory: storeDir).loadOrNew(name: "sync")
+        crashedRecord.phase = "running"
+        crashedRecord.lastErrorCode = ""
+        precondition(MobileBackgroundJobStore(directory: storeDir).save(crashedRecord))
+        let crashRecovered = performSync(makeCoordinator(), statusReq.backgroundJob!)
+        precondition(crashRecovered.backgroundJob?.phase == "failed" && crashRecovered.backgroundJob?.lastErrorCode == "interrupted")
+
+        _ = performSync(postRunCoordinator, oneShotReq.backgroundJob!)
+        let cancelled = performSync(postRunCoordinator, cancelReq.backgroundJob!, permission: .denied)
+        precondition(cancelled.status == "completed" && cancelled.backgroundJob?.scheduled == false && cancelled.backgroundJob?.phase == "cancelled")
+        precondition(scheduler.cancelledIdentifiers.contains("dev.gofastr.app.job.sync"))
+
+        let holdSemA = DispatchSemaphore(value: 0)
+        let statusDoneA = DispatchSemaphore(value: 0)
+        var statusResultA: MobileServiceResult?
+        scheduler.lock.lock()
+        scheduler.holdNextPendingCallback = true
+        scheduler.heldPendingSem = holdSemA
+        scheduler.lock.unlock()
+        postRunCoordinator.perform(statusReq.backgroundJob!) { result in
+            statusResultA = result
+            statusDoneA.signal()
+        }
+        precondition(holdSemA.wait(timeout: .now() + 5) == .success)
+        let scheduledDuringStatus = performSync(postRunCoordinator, oneShotReq.backgroundJob!)
+        precondition(scheduledDuringStatus.backgroundJob?.scheduled == true && scheduledDuringStatus.backgroundJob?.phase == "scheduled")
+        scheduler.releaseHeldPendingCallbacks()
+        precondition(statusDoneA.wait(timeout: .now() + 5) == .success)
+        precondition(statusResultA?.backgroundJob?.scheduled == true && statusResultA?.backgroundJob?.phase == "scheduled")
+        let storedAfterRaceA = MobileBackgroundJobStore(directory: storeDir).load(name: "sync")
+        precondition(storedAfterRaceA?.phase == "scheduled" && !(storedAfterRaceA?.generation ?? "").isEmpty)
+
+        let holdSemB = DispatchSemaphore(value: 0)
+        let statusDoneB = DispatchSemaphore(value: 0)
+        var statusResultB: MobileServiceResult?
+        scheduler.lock.lock()
+        scheduler.holdNextPendingCallback = true
+        scheduler.heldPendingSem = holdSemB
+        scheduler.lock.unlock()
+        postRunCoordinator.perform(statusReq.backgroundJob!) { result in
+            statusResultB = result
+            statusDoneB.signal()
+        }
+        precondition(holdSemB.wait(timeout: .now() + 5) == .success)
+        let cancelledDuringStatus = performSync(postRunCoordinator, cancelReq.backgroundJob!)
+        precondition(cancelledDuringStatus.backgroundJob?.scheduled == false && cancelledDuringStatus.backgroundJob?.phase == "cancelled")
+        scheduler.releaseHeldPendingCallbacks()
+        precondition(statusDoneB.wait(timeout: .now() + 5) == .success)
+        precondition(statusResultB?.backgroundJob?.scheduled == false && statusResultB?.backgroundJob?.phase == "cancelled")
+        let storedAfterRaceB = MobileBackgroundJobStore(directory: storeDir).load(name: "sync")
+        precondition(storedAfterRaceB?.phase == "cancelled")
+
+        let files = FailingFileManager()
+        func lateLaunch(afterRelaunch: Bool, beforeReady: (MobileBackgroundJobCoordinator) -> Void = { _ in }, _ setUp: (MobileBackgroundJobCoordinator) -> Void) -> (ran: Bool, phase: String?, cancelPending: Bool) {
+            let make = { MobileBackgroundJobCoordinator(configuration: { cfg }, scheduler: scheduler, store: MobileBackgroundJobStore(directory: storeDir, fileManager: files), now: { clock }, completionQueue: completionQueue) }
+            var target = make()
+            setUp(target)
+            scheduler.pendingIdentifiers.removeAll()
+            if afterRelaunch { target = make() }
+            let done = DispatchSemaphore(value: 0)
+            var start: (() -> Void)?
+            var ran = false, success = false, completions = 0
+            target.handleLaunch(
+                name: "sync",
+                ready: { start = $0 },
+                prepare: { _, _ in GofastrBackgroundJobWork(execute: { ran = true }, cancel: {}) },
+                installExpirationHandler: { _ in },
+                completeTask: { success = $0; completions += 1; done.signal() }
+            )
+            beforeReady(target)
+            start?()
+            precondition(done.wait(timeout: .now() + 5) == .success && completions == 1 && success == ran)
+            let record = MobileBackgroundJobStore(directory: storeDir).load(name: "sync")
+            return (ran, record?.phase, record?.cancelPending ?? false)
+        }
+        let scheduleJob: (MobileBackgroundJobCoordinator) -> Void = { _ = performSync($0, oneShotReq.backgroundJob!) }
+        let cancelJob: (MobileBackgroundJobCoordinator) -> Void = { _ = performSync($0, cancelReq.backgroundJob!) }
+        for afterRelaunch in [false, true] {
+            precondition(lateLaunch(afterRelaunch: afterRelaunch) { scheduleJob($0); cancelJob($0) } == (false, "cancelled", false), "a launch after a cancel must not run")
+            precondition(lateLaunch(afterRelaunch: afterRelaunch) { scheduleJob($0); cancelJob($0); scheduleJob($0) } == (true, "succeeded", false), "a new schedule must run")
+        }
+        precondition(lateLaunch(afterRelaunch: true) {
+            scheduleJob($0)
+            var interrupted = MobileBackgroundJobStore(directory: storeDir).loadOrNew(name: "sync")
+            interrupted.cancelPending = true
+            precondition(MobileBackgroundJobStore(directory: storeDir).save(interrupted))
+        } == (false, "cancelled", false), "a saved cancel intent must survive until the launch")
+        precondition(lateLaunch(afterRelaunch: false, beforeReady: cancelJob, scheduleJob) == (false, "cancelled", false))
+        let unsavedSchedule: (MobileBackgroundJobCoordinator) -> Void = {
+            scheduleJob($0)
+            cancelJob($0)
+            files.failing = true
+            precondition(performSync($0, oneShotReq.backgroundJob!).status == "failed")
+            files.failing = false
+        }
+        precondition(lateLaunch(afterRelaunch: false, unsavedSchedule) == (true, "succeeded", false), "iOS accepted this schedule, so it must run")
+        precondition(lateLaunch(afterRelaunch: false) { unsavedSchedule($0); cancelJob($0) } == (false, "cancelled", false))
+
+        enum ExpireAt { case ready, prepare, beforeExecute }
+        func expiredLaunch(_ point: ExpireAt, expire: Bool = true, then change: @escaping (MobileBackgroundJobCoordinator) -> Void = { _ in }, _ setUp: (MobileBackgroundJobCoordinator) -> Void) -> MobileBackgroundJobState {
+            let target = MobileBackgroundJobCoordinator(configuration: { cfg }, scheduler: scheduler, store: MobileBackgroundJobStore(directory: storeDir, fileManager: files), now: { clock }, completionQueue: completionQueue)
+            setUp(target)
+            scheduler.pendingIdentifiers.removeAll()
+            let done = DispatchSemaphore(value: 0), released = DispatchSemaphore(value: 0), stopped = DispatchSemaphore(value: 0)
+            var expiration: (() -> Void)?
+            var start: (() -> Void)?
+            var ran = false, success = false, completions = 0, workCancelled = false
+            let interrupt = {
+                change(target)
+                if expire { expiration?() }
+            }
+            target.handleLaunch(
+                name: "sync",
+                ready: { start = $0 },
+                prepare: { _, _ in
+                    if point == .prepare { interrupt() }
+                    return GofastrBackgroundJobWork(
+                        // Like Go's Run, a cancel before execute skips the handler.
+                        execute: {
+                            defer { released.signal() }
+                            if workCancelled { throw CancellationError() }
+                            ran = true
+                        },
+                        cancel: {
+                            workCancelled = true
+                            stopped.signal()
+                            if point == .prepare { released.signal() }
+                        },
+                        setProgressListener: { listener in
+                            guard point == .beforeExecute, listener != nil else { return }
+                            interrupt()
+                            precondition(stopped.wait(timeout: .now() + 5) == .success)
+                        }
+                    )
+                },
+                installExpirationHandler: { expiration = $0 },
+                completeTask: { success = $0; completions += 1; done.signal() }
+            )
+            if point == .ready { interrupt() }
+            start?()
+            precondition(done.wait(timeout: .now() + 5) == .success)
+            if point != .ready { precondition(released.wait(timeout: .now() + 5) == .success) }
+            precondition(!ran && !success && completions == 1)
+            return performSync(target, statusReq.backgroundJob!).backgroundJob!
+        }
+        let attempts = MobileBackgroundJobStore(directory: storeDir).loadOrNew(name: "sync").attemptCount
+        for (index, point) in [ExpireAt.ready, .prepare].enumerated() {
+            let expired = expiredLaunch(point, scheduleJob)
+            precondition(expired.phase == "failed" && expired.lastErrorCode == "interrupted" && !expired.scheduled && expired.attemptCount ?? 0 == attempts, "expiry before running must be reported: \(index) \(expired)")
+            precondition(expiredLaunch(point, unsavedSchedule).lastErrorCode == "interrupted")
+            precondition(expiredLaunch(point) { scheduleJob($0); scheduler.pendingIdentifiers.removeAll(); _ = performSync($0, statusReq.backgroundJob!) }.lastErrorCode == "interrupted")
+            let replaced = expiredLaunch(point, then: scheduleJob, scheduleJob)
+            precondition(replaced.phase == "scheduled" && replaced.scheduled && replaced.lastErrorCode == nil, "expiry must not change a replacement: \(replaced)")
+            precondition(expiredLaunch(point, then: cancelJob, scheduleJob).phase == "cancelled")
+            let repeated = expiredLaunch(point) { _ in
+                var earlier = MobileBackgroundJobStore(directory: storeDir).loadOrNew(name: "sync")
+                earlier.phase = "succeeded"
+                earlier.progress = MobileBackgroundJobProgress(completed: 5, total: 5)
+                precondition(MobileBackgroundJobStore(directory: storeDir).save(earlier))
+            }
+            precondition(repeated.lastErrorCode == "interrupted" && repeated.progress == nil)
+        }
+        precondition(expiredLaunch(.beforeExecute, scheduleJob).lastErrorCode == "interrupted")
+        precondition(expiredLaunch(.beforeExecute, expire: false, then: cancelJob, scheduleJob).phase == "cancelled")
+
+        let jobID = "dev.gofastr.app.job.sync"
+        let plainStore = MobileBackgroundJobStore(directory: storeDir)
+        let failingCoordinator = { MobileBackgroundJobCoordinator(configuration: { cfg }, scheduler: scheduler, store: MobileBackgroundJobStore(directory: storeDir, fileManager: files), now: { clock }, completionQueue: completionQueue) }
+        func saveCancelIntent(phase: String = "scheduled") {
+            var record = plainStore.loadOrNew(name: "sync")
+            record.phase = phase
+            record.cancelPending = true
+            precondition(plainStore.save(record))
+            scheduler.cancelledIdentifiers.removeAll()
+        }
+        for phase in ["scheduled", "running"] {
+            scheduleJob(postRunCoordinator)
+            saveCancelIntent(phase: phase)
+            let full = failingCoordinator()
+            files.failing = true
+            precondition(performSync(full, statusReq.backgroundJob!).status == "failed")
+            precondition(plainStore.load(name: "sync")?.cancelPending == true, "a cancel that was not saved must stay pending")
+            precondition(performSync(full, statusReq.backgroundJob!).backgroundJob?.phase == "cancelled", "the cancel did happen")
+            files.failing = false
+            let restarted = failingCoordinator()
+            scheduler.pendingIdentifiers = [jobID]
+            scheduler.cancelledIdentifiers.removeAll()
+            let finished = performSync(restarted, statusReq.backgroundJob!).backgroundJob!
+            precondition(finished.phase == "cancelled" && !finished.scheduled, "status must finish a saved cancel: \(finished)")
+            precondition(scheduler.cancelledIdentifiers == [jobID] && scheduler.pendingIdentifiers.isEmpty)
+            precondition(lateLaunch(afterRelaunch: false) { _ in } == (false, "cancelled", false))
+        }
+
+        // A cancel whose last save failed, then a schedule whose save failed.
+        let staleIntent: (MobileBackgroundJobCoordinator) -> Void = {
+            scheduleJob($0)
+            files.savesLeft = 1
+            precondition(performSync($0, cancelReq.backgroundJob!).status == "failed" && performSync($0, oneShotReq.backgroundJob!).status == "failed")
+            files.failing = false
+            precondition(plainStore.load(name: "sync")?.cancelPending == true)
+            scheduler.cancelledIdentifiers.removeAll()
+        }
+        let newer = failingCoordinator()
+        staleIntent(newer)
+        let kept = performSync(newer, statusReq.backgroundJob!).backgroundJob!
+        precondition(kept.phase == "scheduled" && kept.scheduled && scheduler.cancelledIdentifiers.isEmpty && plainStore.load(name: "sync")?.cancelPending == false)
+        precondition(lateLaunch(afterRelaunch: false, staleIntent) == (true, "succeeded", false), "a newer schedule must run")
+        precondition(expiredLaunch(.ready, staleIntent).phase == "failed", "an old cancel intent must not hide the expiry of a newer schedule")
+        for setUp in [staleIntent, unsavedSchedule] {
+            precondition(lateLaunch(afterRelaunch: false, beforeReady: { precondition(performSync($0, statusReq.backgroundJob!).backgroundJob?.phase == "running") }, setUp) == (true, "succeeded", false))
+        }
+
+        scheduleJob(postRunCoordinator)
+        let busy = failingCoordinator()
+        let held = DispatchSemaphore(value: 0), busyDone = DispatchSemaphore(value: 0)
+        var busyResult: MobileServiceResult?
+        scheduler.heldPendingSem = held
+        scheduler.holdNextPendingCallback = true
+        busy.perform(statusReq.backgroundJob!) { busyResult = $0; busyDone.signal() }
+        for attempt in 0..<4 {
+            precondition(held.wait(timeout: .now() + 5) == .success)
+            files.failing = true
+            precondition(performSync(busy, cancelReq.backgroundJob!).status == "failed")
+            files.failing = false
+            if attempt == 3 { saveCancelIntent() } else { scheduler.holdNextPendingCallback = true }
+            scheduler.releaseHeldPendingCallbacks()
+        }
+        precondition(busyDone.wait(timeout: .now() + 5) == .success)
+        precondition(busyResult?.backgroundJob?.phase == "cancelled" && busyResult?.backgroundJob?.scheduled == false && scheduler.cancelledIdentifiers == [jobID], "a status out of retries must finish a saved cancel")
+
+        enum Ending: CaseIterable { case success, failure, expiry, prepareFailure, notStarted, expiryInPrepare }
+        for ending in Ending.allCases {
+            let target = failingCoordinator()
+            scheduleJob(target)
+            scheduler.pendingIdentifiers.removeAll()
+            let done = DispatchSemaphore(value: 0)
+            var expiration: (() -> Void)?
+            var success = false, ran = false
+            target.handleLaunch(
+                name: "sync",
+                ready: { $0() },
+                prepare: { _, _ in
+                    if ending == .notStarted || ending == .prepareFailure || ending == .expiryInPrepare { files.failing = true }
+                    if ending == .prepareFailure { throw CancellationError() }
+                    if ending == .expiryInPrepare { expiration?() }
+                    return GofastrBackgroundJobWork(
+                        execute: {
+                            ran = true
+                            files.failing = true
+                            if ending == .expiry { expiration?() }
+                            if ending == .failure { throw CancellationError() }
+                        },
+                        cancel: {},
+                        lastErrorCode: { "network_unavailable" }
+                    )
+                },
+                installExpirationHandler: { expiration = $0 },
+                completeTask: { success = $0; done.signal() }
+            )
+            precondition(done.wait(timeout: .now() + 5) == .success)
+            precondition(success == (ending == .success) && ran == [.success, .failure, .expiry].contains(ending))
+            let code: String?
+            switch ending {
+            case .success: code = nil
+            case .failure: code = "network_unavailable"
+            case .expiry, .expiryInPrepare: code = "interrupted"
+            case .prepareFailure, .notStarted: code = "failed"
+            }
+            let phase = ending == .success ? "succeeded" : "failed"
+            for storageWorks in [false, true] {
+                files.failing = !storageWorks
+                let state = performSync(target, statusReq.backgroundJob!).backgroundJob
+                precondition(state?.phase == phase && state?.lastErrorCode == code && state?.scheduled == false, "\(ending), storage works: \(storageWorks): \(String(describing: state))")
+            }
+            let saved = plainStore.load(name: "sync")
+            precondition(saved?.phase == phase && saved?.lastErrorCode == code ?? "", "\(ending) was not saved after storage recovered")
+        }
+
+        scheduleJob(postRunCoordinator)
+        saveCancelIntent()
+        let refusing = failingCoordinator()
+        scheduler.pendingIdentifiers.removeAll()
+        files.failing = true
+        refusing.handleLaunch(name: "sync", ready: { $0() }, prepare: { _, _ in preconditionFailure("a cancelled job must not be prepared") }, installExpirationHandler: { _ in }, completeTask: { precondition(!$0) })
+        precondition(performSync(refusing, statusReq.backgroundJob!).backgroundJob?.phase == "cancelled")
+        files.failing = false
+
+        scheduleJob(newer)
+        files.failing = true
+        precondition(performSync(newer, cancelReq.backgroundJob!).status == "failed")
+        precondition(performSync(newer, statusReq.backgroundJob!).backgroundJob?.phase == "scheduled", "a cancel that was refused must not be remembered")
+        files.failing = false
+
+        for _ in 0..<200 {
+            scheduleJob(postRunCoordinator)
+            scheduler.pendingIdentifiers.removeAll()
+            let done = DispatchSemaphore(value: 0), statusDone = DispatchSemaphore(value: 0), expiryDone = DispatchSemaphore(value: 0)
+            var expiration: (() -> Void)?
+            var success = false, completions = 0
+            var during: MobileServiceResult?
+            postRunCoordinator.handleLaunch(
+                name: "sync",
+                ready: { $0() },
+                prepare: { _, _ in
+                    GofastrBackgroundJobWork(execute: {
+                        DispatchQueue.global().async(execute: DispatchWorkItem { expiration?(); expiryDone.signal() })
+                        postRunCoordinator.perform(statusReq.backgroundJob!) { during = $0; statusDone.signal() }
+                    }, cancel: {})
+                },
+                installExpirationHandler: { expiration = $0 },
+                completeTask: { success = $0; completions += 1; done.signal() }
+            )
+            for finished in [done, statusDone, expiryDone] { precondition(finished.wait(timeout: .now() + 5) == .success) }
+            let final = performSync(postRunCoordinator, statusReq.backgroundJob!).backgroundJob!
+            precondition(completions == 1 && final.phase == (success ? "succeeded" : "failed") && final.lastErrorCode == (success ? nil : "interrupted"), "iOS was told success=\(success), status says \(final)")
+            precondition(["running", "succeeded", "failed"].contains(during?.backgroundJob?.phase) && during?.backgroundJob?.scheduled == false)
+        }
+
+        var legacy = MobileHelloNegotiation(capabilities: ["background-jobs/v1": "available"], operations: [:])
+        precondition(legacy.downgrade(commandError: "nativeui: invalid command"))
+        precondition(legacy.capabilities["background-jobs/v1"] == nil)
+        var oldGo = MobileHelloNegotiation(capabilities: ["background-jobs/v1": "available"], operations: [:])
+        precondition(oldGo.downgradeForErrorMessage(#"nativeui: invalid capability "background-jobs/v1""#))
+        precondition(oldGo.capabilities["background-jobs/v1"] == nil)
+
+        let payload: [String: Any] = [
+            "schedule": scheduledProc.wire,
+            "status": succeededStatus.wire,
+            "cancel": cancelled.wire
+        ]
+        try JSONSerialization.data(withJSONObject: payload).write(to: outURL)
     }
 }
 `

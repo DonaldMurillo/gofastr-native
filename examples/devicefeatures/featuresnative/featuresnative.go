@@ -22,6 +22,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/authentication"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/jobs"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
@@ -57,17 +58,50 @@ var background = refresh.NewRunner(func(ctx context.Context) error {
 	return os.WriteFile(filepath.Join(directory, "last-refresh"), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
 })
 
+var backgroundJobs = func() *jobs.Runner {
+	runner, err := jobs.NewRunner(map[jobs.Name]func(context.Context) error{
+		"sync": func(ctx context.Context) error {
+			lifecycle.RLock()
+			directory := stateDir
+			lifecycle.RUnlock()
+			if directory == "" {
+				return errors.New("featuresnative: not started")
+			}
+			if err := jobs.UpdateProgress(ctx, jobs.Progress{Completed: 1, Total: 2, Label: "Syncing"}); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(directory, "last-job-sync"), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
+				return err
+			}
+			return jobs.UpdateProgress(ctx, jobs.Progress{Completed: 2, Total: 2, Label: "Synced"})
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return runner
+}()
+
 // BackgroundRefresh runs one refresh when iOS or Android wakes the app.
 func BackgroundRefresh(timeoutMillis int64) error { return background.Run(timeoutMillis) }
 
 // CancelBackgroundRefresh stops a running refresh when the OS ends the task.
 func CancelBackgroundRefresh() { background.Cancel() }
 
+// PrepareBackgroundJob prepares a named background job when iOS or Android wakes the app.
+func PrepareBackgroundJob(name string, timeoutMillis int64) (*jobs.Run, error) {
+	return backgroundJobs.Prepare(jobs.Name(name), timeoutMillis)
+}
+
 func lastRefresh() string {
+	return lastTimestamp("last-refresh")
+}
+
+func lastTimestamp(filename string) string {
 	lifecycle.RLock()
 	directory := stateDir
 	lifecycle.RUnlock()
-	stamp, err := os.ReadFile(filepath.Join(directory, "last-refresh"))
+	stamp, err := os.ReadFile(filepath.Join(directory, filename))
 	if directory == "" || err != nil {
 		return "never"
 	}
@@ -261,6 +295,15 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 				message = fmt.Sprintf("Widget snapshot published: %t.", result.Widget.Published)
 			case result.Refresh != nil:
 				message = fmt.Sprintf("Background refresh scheduled: %t.", result.Refresh.Scheduled)
+			case result.BackgroundJob != nil:
+				phase := string(result.BackgroundJob.Phase)
+				if phase == "" {
+					phase = "unspecified"
+				}
+				message = fmt.Sprintf("Background job %s: scheduled=%t, phase=%s, attempts=%d.", result.BackgroundJob.Name, result.BackgroundJob.Scheduled, phase, result.BackgroundJob.AttemptCount)
+				if result.BackgroundJob.LastErrorCode != "" {
+					message += fmt.Sprintf(" Last error: %s.", result.BackgroundJob.LastErrorCode)
+				}
 			case result.Push != nil:
 				inboxMu.Lock()
 				pushed = result.Push.Message
@@ -399,6 +442,7 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 			{ID: "location", Title: "Location", Destination: "/features/location"},
 			{ID: "sign-in", Title: "Native sign-in", Destination: "/features/sign-in"},
 			{ID: "refresh", Title: "Background refresh", Destination: "/features/refresh"},
+			{ID: "jobs", Title: "Background jobs", Destination: "/features/jobs"},
 			{ID: "push", Title: "Push notifications", Destination: "/features/push"},
 			{ID: "send-file", Title: "Send a file to a device", Destination: sendFilePath},
 		}
@@ -532,6 +576,15 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 			"schedule": service(nativeui.ServiceRequest{Refresh: &refresh.Request{Operation: refresh.Schedule, IntervalMinutes: 60}}),
 			"status":   service(nativeui.ServiceRequest{Refresh: &refresh.Request{Operation: refresh.Status}}),
 			"cancel":   service(nativeui.ServiceRequest{Refresh: &refresh.Request{Operation: refresh.Cancel}}),
+		}, Services: map[string]nativeui.ServiceRespond{"device": respond}},
+		nativeui.Route{Path: "/features/jobs", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Background jobs", LargeTitle: true, Text: "Schedule the named one-shot sync job with network connectivity. On iOS, BackgroundTasks runs one-shot jobs only (periodic intervals and unmetered-only constraints report unsupported). Last sync job run: " + lastTimestamp("last-job-sync") + ".", Actions: []nativeui.Action{
+				{ID: "schedule", Label: "Schedule sync", Primary: true}, {ID: "status", Label: "Job status"}, {ID: "cancel", Label: "Cancel sync"},
+			}}, nil
+		}, Actions: map[string]nativeui.Handle{
+			"schedule": service(nativeui.ServiceRequest{BackgroundJob: &jobs.Request{Operation: jobs.Schedule, Name: "sync", Spec: &jobs.Spec{Kind: jobs.OneShot, DelayMinutes: 15, Network: jobs.NetworkConnected}}}),
+			"status":   service(nativeui.ServiceRequest{BackgroundJob: &jobs.Request{Operation: jobs.Status, Name: "sync"}}),
+			"cancel":   service(nativeui.ServiceRequest{BackgroundJob: &jobs.Request{Operation: jobs.Cancel, Name: "sync"}}),
 		}, Services: map[string]nativeui.ServiceRespond{"device": respond}},
 		nativeui.Route{
 			Path: "/features/links",

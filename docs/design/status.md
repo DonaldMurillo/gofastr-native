@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- UIKit supports [named background jobs](../../render/ios/docs/services.md#named-background-jobs)
+  through `background-jobs/v1` (`schedule`, `cancel`, `status`) via opt-in
+  `--ios-background-jobs` and public `BackgroundTasks` (`BGTaskScheduler`,
+  `BGAppRefreshTaskRequest` for unconstrained one-shots, and
+  `BGProcessingTaskRequest` for `NetworkConnected` via
+  `requiresNetworkConnectivity` and/or `RequiresCharging` via
+  `requiresExternalPower`, with `DelayMinutes` mapped to `earliestBeginDate`).
+  Task identifiers use `<bundle id>.job.<name>` and exclude
+  `GofastrBackgroundRefresh.identifier` so `background-jobs/v1` and
+  `background-refresh/v1` share `BGTaskSchedulerPermittedIdentifiers` without
+  conflicts. Unlike Android `JobScheduler`, iOS reports `unsupported` for
+  `Periodic` intervals (use `background-refresh/v1` for periodic app refresh)
+  and `NetworkUnmetered` constraints, returns `unsupported` cleanly on Mac
+  Catalyst / iOS Simulator / unconfigured builds without crashing, persists
+  per-job status metadata atomically across app launches, and reports
+  `Persisted: false` because `BGTaskScheduler` schedules are not guaranteed to
+  survive device reboots. The iOS WebView bridge remains isolated. Go tests,
+  CLI inspection profile checks, and macOS Swift contract/compile checks cover
+  the implementation; physical-device `BGTaskScheduler` scheduling, OS power
+  budgets, and process restart verification are NOT RUN (`real-device-required`).
 - UIKit supports [foreground Bluetooth LE discovery and bounded GATT operations](../../render/ios/docs/services.md#bluetooth-le)
   through `bluetooth-le/v1` and `bluetooth-le-gatt/v1` (`scan`, `connect`,
   `disconnect`, `read`, `write`, `read-notifications`) using CoreBluetooth

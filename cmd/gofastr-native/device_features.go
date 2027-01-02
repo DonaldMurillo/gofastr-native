@@ -65,6 +65,7 @@ func validateDeviceFeatures(a app, platform string) error {
 		cmdflags.CheckRule{Bad: a.SignInWithApple && notIOSNative, Msg: "--sign-in-with-apple requires the native iOS renderer"},
 		cmdflags.CheckRule{Bad: a.iosMotionUsageNeedsIOS(notIOSNative), Msg: "--ios-motion-usage requires iOS and --renderer native"},
 		cmdflags.CheckRule{Bad: len(a.IOSPasskeysRPIDs) > 0 && notIOSNative, Msg: "--ios-passkeys-rp-id requires the native iOS renderer"},
+		cmdflags.CheckRule{Bad: a.iosBackgroundJobsNeedsIOS(notIOSNative), Msg: "--ios-background-jobs requires the native iOS renderer"},
 		cmdflags.CheckRule{Bad: a.iosNFCNeedsNative(notIOSNative), Msg: "--ios-nfc requires the native iOS renderer"},
 		cmdflags.CheckRule{Bad: a.iosNFCUsageWithoutFlag(), Msg: "--ios-nfc-usage requires --ios-nfc"},
 		cmdflags.CheckRule{Bad: a.iosNFCUsageInvalid(), Msg: "--ios-nfc-usage must be at most 512 UTF-8 bytes without control characters"},
@@ -99,6 +100,10 @@ func (a app) bluetoothLECheckRules(isIOS, isAndroid bool) []cmdflags.CheckRule {
 }
 
 func (a app) hasIOSWidgetExtension() bool { return a.Widgets || a.LiveActivities || a.IOSControls }
+
+func (a app) iosBackgroundJobsNeedsIOS(notIOSNative bool) bool {
+	return len(a.IOSBackgroundJobs) > 0 && notIOSNative
+}
 
 func (a app) iosMotionUsageNeedsIOS(notIOSNative bool) bool {
 	return a.IOSMotionUsage != "" && notIOSNative

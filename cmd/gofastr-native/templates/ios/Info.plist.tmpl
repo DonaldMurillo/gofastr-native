@@ -104,14 +104,20 @@
 	<key>GofastrLiveActivities</key><true/>
 	<key>GofastrLiveActivityScheme</key><string>{{xml .URLScheme}}</string>
 {{end}}{{if .BackgroundRefresh}}	<key>GofastrBackgroundRefresh</key><string>{{xml .ID}}.refresh</string>
-	<key>BGTaskSchedulerPermittedIdentifiers</key>
+{{end}}{{if .IOSBackgroundJobs}}	<key>GofastrBackgroundJobs</key>
+	<dict>
+{{range .IOSBackgroundJobs}}		<key>{{xml .Name}}</key><string>{{xml .Identifier}}</string>
+{{end}}	</dict>
+{{end}}{{if or .BackgroundRefresh .IOSBackgroundJobs}}	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>{{xml .ID}}.refresh</string>
-	</array>
+{{if .BackgroundRefresh}}		<string>{{xml .ID}}.refresh</string>
+{{end}}{{range .IOSBackgroundJobs}}		<string>{{xml .Identifier}}</string>
+{{end}}	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>
-	</array>
+{{if .IOSBackgroundJobs}}		<string>processing</string>
+{{end}}	</array>
 {{end}}{{if .AppGroup}}	<key>GofastrAppGroup</key><string>{{xml .AppGroup}}</string>
 {{end}}{{if .IOSDevice}}	<key>UIRequiredDeviceCapabilities</key>
 	<array>

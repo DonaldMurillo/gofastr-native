@@ -130,6 +130,7 @@ type app struct {
 	// CancelBackgroundRefresh().
 	BackgroundRefresh     bool
 	AndroidBackgroundJobs []androidcfg.AndroidJobDeclaration
+	IOSBackgroundJobs     []iosBackgroundJobDeclaration
 	Extensions            []compiledExtension
 	// NotificationAreaIcon enables the Windows or Linux GTK host's tray icon.
 	NotificationAreaIcon bool

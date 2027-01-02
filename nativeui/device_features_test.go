@@ -64,9 +64,9 @@ func TestDeviceFeatureOutcomesSettleOnce(t *testing.T) {
 	}
 }
 
-func TestBackgroundJobRequiresAndroid(t *testing.T) {
+func TestBackgroundJobRequiresNativeMobile(t *testing.T) {
 	def := &ServiceRequest{ID: "device", BackgroundJob: &jobs.Request{Operation: jobs.Status, Name: "sync"}}
-	for _, renderer := range []string{"uikit", "webview"} {
+	for _, renderer := range []string{"webview", "appkit"} {
 		t.Run(renderer, func(t *testing.T) {
 			rt, cmd := serviceFixtureForRenderer(t, def, func(context.Context, Request, ServiceResult) (Result, error) {
 				t.Error("unsupported renderer invoked the job continuation")
@@ -74,6 +74,21 @@ func TestBackgroundJobRequiresAndroid(t *testing.T) {
 			}, nil, renderer)
 			if r := runStartService(t, rt, cmd); r.Error == nil || r.Error.Code != "unsupported" || r.ServiceID != "" {
 				t.Fatalf("named job service was admitted: %+v", r)
+			}
+		})
+	}
+	for _, renderer := range []string{"android", "uikit"} {
+		t.Run(renderer, func(t *testing.T) {
+			var observed *jobs.State
+			rt, cmd := serviceFixtureForRenderer(t, def, func(_ context.Context, _ Request, result ServiceResult) (Result, error) {
+				observed = result.BackgroundJob
+				return Result{}, nil
+			}, nil, renderer)
+			shown := admitService(t, rt, cmd)
+			want := jobs.State{Name: "sync", Scheduled: false, Phase: jobs.PhaseIdle}
+			cmd.Kind, cmd.RequestID, cmd.ServiceID, cmd.ServiceResult = "service-result", "status-"+renderer, shown.ServiceID, &ServiceResult{Status: EffectCompleted, BackgroundJob: &want}
+			if reply := serviceCommand(t, context.Background(), rt, cmd); reply.Error != nil || !reflect.DeepEqual(observed, &want) {
+				t.Fatalf("%s status round-trip failed: reply=%+v observed=%+v", renderer, reply, observed)
 			}
 		})
 	}
