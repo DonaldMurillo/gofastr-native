@@ -2916,6 +2916,8 @@ enum BackgroundJobsChecks {
         ] {
             precondition((try? JSONDecoder().decode(MobileServiceRequest.self, from: Data(bad.utf8)).validate()) == nil, "expected rejection for \(bad)")
         }
+        precondition(MobileBackgroundJobValidation.validProgressLabel("Syncing \u{1F469}\u{200D}\u{1F4BB}"))
+        precondition(!MobileBackgroundJobValidation.validProgressLabel("a\u{7}") && !MobileBackgroundJobValidation.validProgressLabel("a\u{85}"))
 
         let cfg = MobileBackgroundJobConfiguration.parse(
             jobsDict: [

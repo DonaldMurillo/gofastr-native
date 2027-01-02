@@ -64,7 +64,7 @@ enum MobileBackgroundJobValidation {
 
     static func validProgressLabel(_ value: String) -> Bool {
         value.utf8.count <= maxProgressLabelBytes &&
-            !value.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+            !value.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
 
     static func validTaskIdentifier(_ value: String) -> Bool {
