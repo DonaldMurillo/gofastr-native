@@ -82,9 +82,54 @@ func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
 	}
 }
 
+var (
+	sharedChromeOnce  sync.Once
+	sharedChromeCtx   context.Context
+	sharedChromeClose func()
+	sharedChromeErr   error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedChromeClose != nil {
+		sharedChromeClose()
+	}
+	owner.SetExtractor(nil)
+	os.Exit(code)
+}
+
+func sharedPhoneBrowser(t *testing.T) context.Context {
+	t.Helper()
+	exe := phoneBrowser()
+	if exe == "" {
+		t.Skip("no Chromium found; set SIM_CHROME")
+	}
+	sharedChromeOnce.Do(func() {
+		allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:],
+			chromedp.ExecPath(exe), chromedp.NoSandbox, chromedp.Headless,
+			chromedp.ProxyServer("http://127.0.0.1:9"),
+		)...)
+		browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
+		if err := chromedp.Do(browserCtx); err != nil {
+			cancelBrowser()
+			cancelAlloc()
+			sharedChromeErr = err
+			return
+		}
+		sharedChromeCtx = browserCtx
+		sharedChromeClose = func() {
+			cancelBrowser()
+			cancelAlloc()
+		}
+	})
+	if sharedChromeErr != nil {
+		t.Fatalf("start shared Chromium: %v", sharedChromeErr)
+	}
+	return sharedChromeCtx
+}
+
 func screensHost(t *testing.T, platform mobileui.Platform) (*framework.App, string, *mobilehost.Host) {
 	t.Helper()
-	t.Cleanup(func() { owner.SetExtractor(nil) })
 	directory := t.TempDir()
 	app, host, err := notesapp.BuildScreensWithPlatform(directory, origin, platform)
 	mustErr(t, err)
@@ -227,6 +272,7 @@ func retiredInterception(err error) bool {
 }
 
 func TestRetiredInterceptionDoesNotHideOtherProtocolFailures(t *testing.T) {
+	t.Parallel()
 	mustErrIf(t, !retiredInterception(fmt.Errorf("response: %w", &cdproto.Error{Code: -32602, Message: "Invalid InterceptionId."})),
 		"cancelled navigation was treated as a bridge failure")
 	for _, err := range []error{errors.New("Invalid InterceptionId."), &cdproto.Error{Code: -32000, Message: "Invalid InterceptionId."}, &cdproto.Error{Code: -32602, Message: "Invalid response headers"}} {
@@ -294,6 +340,7 @@ func retiredBridgeContext(err error) bool {
 }
 
 func TestBridgeReplyStaysInSendingDocument(t *testing.T) {
+	t.Parallel()
 	_, _, host := screensHost(t, mobileui.IOS)
 	ctx, _ := mobileScreensBrowser(t, host, false)
 	contexts := make(chan cdpruntime.ExecutionContextID, 1)
@@ -325,6 +372,7 @@ func TestBridgeReplyStaysInSendingDocument(t *testing.T) {
 }
 
 func TestRetiredBridgeContextDoesNotHideOtherFailures(t *testing.T) {
+	t.Parallel()
 	for _, message := range []string{"Cannot find context with specified id", "Inspected target navigated or closed"} {
 		mustErrIf(t, !retiredBridgeContext(fmt.Errorf("reply: %w", &cdproto.Error{Code: -32000, Message: message})), "destroyed context was treated as a bridge failure: %s", message)
 	}
@@ -358,16 +406,13 @@ func mustJSON(v any) []byte {
 }
 
 func TestPhoneWebView(t *testing.T) {
-	t.Run("ios", func(t *testing.T) { runPhone(t, false) })
-	t.Run("android", func(t *testing.T) { runPhone(t, true) })
+	t.Parallel()
+	t.Run("ios", func(t *testing.T) { t.Parallel(); runPhone(t, false) })
+	t.Run("android", func(t *testing.T) { t.Parallel(); runPhone(t, true) })
 }
 
 func runPhone(t *testing.T, android bool) {
-	exe := phoneBrowser()
-	if exe == "" {
-		t.Skip("no Chromium found; set SIM_CHROME")
-	}
-	t.Cleanup(func() { owner.SetExtractor(nil) })
+	browserCtx := sharedPhoneBrowser(t)
 	platform := mobileui.IOS
 	if android {
 		platform = mobileui.Android
@@ -399,17 +444,12 @@ func runPhone(t *testing.T, android bool) {
 		defer cancel()
 		_ = h.Stop(ctx)
 	}()
-	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.ExecPath(exe), chromedp.NoSandbox, chromedp.Headless,
-		chromedp.ProxyServer("http://127.0.0.1:9"),
-	)...)
-	defer cancelAlloc()
 	st := &stats{shown: map[string]mobilehost.BridgeReply{}}
 	// The listener runs in the tab's message loop, so anything that sends
 	// a command moves to its own goroutine. It is added before the first
 	// command so it sees the first paused request.
 	var ctx context.Context
-	ctx, cancel := chromedp.NewContext(allocCtx, chromedp.WithListener(func(ev any) {
+	ctx, cancel := chromedp.NewContext(browserCtx, chromedp.WithNewBrowserContext(), chromedp.WithListener(func(ev any) {
 		switch e := ev.(type) {
 		case *fetch.EventRequestPaused:
 			go serve(ctx, h, st, android, e)
@@ -615,6 +655,7 @@ func phoneBrowser() string {
 }
 
 func TestPortableNotesFlowsInBrowser(t *testing.T) {
+	t.Parallel()
 	app, directory, host := screensHost(t, mobileui.Android)
 	user, err := localapp.LoadOrMint(directory)
 	mustErr(t, err)
@@ -631,7 +672,7 @@ func TestPortableNotesFlowsInBrowser(t *testing.T) {
 	if err = os.WriteFile(input, backup.Data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, traffic := mobileScreensBrowser(t, host, true)
+	ctx, traffic := mobileScreensBrowser(t, host, true, chromedp.NoSandbox)
 	check := func(actions ...chromedp.Action[chromedp.Void]) {
 		t.Helper()
 		stage, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -705,8 +746,10 @@ func TestPortableNotesFlowsInBrowser(t *testing.T) {
 }
 
 func TestNotesVisualHierarchyWebView(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []mobileui.Platform{mobileui.IOS, mobileui.Android} {
 		t.Run(string(platform), func(t *testing.T) {
+			t.Parallel()
 			app, directory, host := screensHost(t, platform)
 			photo := image.NewRGBA(image.Rect(0, 0, 800, 480))
 			draw.Draw(photo, photo.Bounds(), &image.Uniform{C: color.RGBA{R: 165, G: 188, B: 187, A: 255}}, image.Point{}, draw.Src)
@@ -799,6 +842,7 @@ func TestNotesVisualHierarchyWebView(t *testing.T) {
 }
 
 func TestWebViewReducedMotionFadeOutWaitsForDelay(t *testing.T) {
+	t.Parallel()
 	executable := phoneBrowser()
 	if executable == "" {
 		t.Skip("no Chromium found; set SIM_CHROME")
