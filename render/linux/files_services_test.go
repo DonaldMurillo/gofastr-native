@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
@@ -568,47 +569,52 @@ func TestStreamCancelViaProgressWindowCloseAndSheetCloseJoinsWorkers(t *testing.
 		}
 	})
 	t.Run("window close cancels worker joins goroutine and discards late result", func(t *testing.T) {
-		privateDir, dest := t.TempDir(), filepath.Join(t.TempDir(), "out.bin")
-		mustWriteFile(t, dest, []byte("original"))
-		id, readStarted := t.Name(), make(chan struct{})
-		var workerExited atomic.Bool
-		var sourceClosed atomic.Int32
-		filebridge.ClaimExport(id, func(ctx context.Context) (io.ReadCloser, error) {
-			return &blockingSource{ctx: ctx, started: readStarted, closed: &sourceClosed}, nil
+		synctest.Test(t, func(t *testing.T) {
+			privateDir, dest := t.TempDir(), filepath.Join(t.TempDir(), "out.bin")
+			mustWriteFile(t, dest, []byte("original"))
+			id, readStarted := t.Name(), make(chan struct{})
+			var workerFinished atomic.Bool
+			var sourceClosed atomic.Int32
+			filebridge.ClaimExport(id, func(ctx context.Context) (io.ReadCloser, error) {
+				return &blockingSource{ctx: ctx, started: readStarted, closed: &sourceClosed, cancelled: func() {
+					time.Sleep(time.Second)
+					workerFinished.Store(true)
+				}}, nil
+			})
+			defer filebridge.Release(id)
+			var posted []func()
+			var postMu sync.Mutex
+			mgr := newFileManager(fileHost{
+				dir:         privateDir,
+				activeOwner: func() (fileOwner, bool) { return fileOwner{id: 1}, true },
+				openDialog: func(_ fileOwner, _ fileDialogSpec, done func(string, nativeui.EffectStatus)) fileDialogHandle {
+					done(dest, nativeui.EffectCompleted)
+					return &fakeDialogHandle{}
+				},
+				showProgress: func(_ fileOwner, _ string, onCancel func()) fileProgressHandle {
+					return &fakeProgressHandle{onCancel: onCancel}
+				},
+				post: func(fn func()) { postMu.Lock(); posted = append(posted, fn); postMu.Unlock() },
+			})
+			defer mgr.wait()
+			var answered atomic.Int32
+			mgr.StreamFile(id, nativeui.FileRequest{ID: "export", StreamExport: &files.StreamExport{Name: "out.bin", MediaType: "application/octet-stream"}}, func(nativeui.FileResult) { answered.Add(1) })
+			<-readStarted
+			mgr.closeAll()
+			mustErrIf(t, !workerFinished.Load(), "closeAll returned before background worker finished")
+			postMu.Lock()
+			callbacks := slices.Clone(posted)
+			postMu.Unlock()
+			for _, fn := range callbacks {
+				fn()
+			}
+			if answered.Load() != 0 || sourceClosed.Load() != 1 || filebridge.Check(id) == nil {
+				t.Fatalf("after closeAll: answered=%d closed=%d bridgeLive=%t", answered.Load(), sourceClosed.Load(), filebridge.Check(id) == nil)
+			}
+			if data, err := os.ReadFile(dest); err != nil || string(data) != "original" {
+				t.Fatalf("destination changed after window close: %q %v", data, err)
+			}
 		})
-		defer filebridge.Release(id)
-		var posted []func()
-		var postMu sync.Mutex
-		mgr := newFileManager(fileHost{
-			dir:         privateDir,
-			activeOwner: func() (fileOwner, bool) { return fileOwner{id: 1}, true },
-			openDialog: func(_ fileOwner, _ fileDialogSpec, done func(string, nativeui.EffectStatus)) fileDialogHandle {
-				done(dest, nativeui.EffectCompleted)
-				return &fakeDialogHandle{}
-			},
-			showProgress: func(_ fileOwner, _ string, onCancel func()) fileProgressHandle {
-				return &fakeProgressHandle{onCancel: onCancel}
-			},
-			post: func(fn func()) { postMu.Lock(); posted = append(posted, fn); postMu.Unlock() },
-			run:  func(fn func()) { go func() { defer workerExited.Store(true); fn() }() },
-		})
-		var answered atomic.Int32
-		mgr.StreamFile(id, nativeui.FileRequest{ID: "export", StreamExport: &files.StreamExport{Name: "out.bin", MediaType: "application/octet-stream"}}, func(nativeui.FileResult) { answered.Add(1) })
-		<-readStarted
-		mgr.closeAll()
-		mustErrIf(t, !workerExited.Load(), "closeAll returned before background worker exited")
-		postMu.Lock()
-		callbacks := slices.Clone(posted)
-		postMu.Unlock()
-		for _, fn := range callbacks {
-			fn()
-		}
-		if answered.Load() != 0 || sourceClosed.Load() != 1 || filebridge.Check(id) == nil {
-			t.Fatalf("after closeAll: answered=%d closed=%d bridgeLive=%t", answered.Load(), sourceClosed.Load(), filebridge.Check(id) == nil)
-		}
-		if data, err := os.ReadFile(dest); err != nil || string(data) != "original" {
-			t.Fatalf("destination changed after window close: %q %v", data, err)
-		}
 	})
 }
 
@@ -673,11 +679,16 @@ type blockingSource struct {
 	started chan struct{}
 	once    sync.Once
 	closed  *atomic.Int32
+	// cancelled runs on the reading worker once its context is cancelled.
+	cancelled func()
 }
 
 func (s *blockingSource) Read([]byte) (int, error) {
 	s.once.Do(func() { close(s.started) })
 	<-s.ctx.Done()
+	if s.cancelled != nil {
+		s.cancelled()
+	}
 	return 0, s.ctx.Err()
 }
 
