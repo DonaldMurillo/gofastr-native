@@ -1362,6 +1362,14 @@ public final class GofastrNativeRenderer {
             self.host.releaseAllScreenOverrides(in: self.window)
             self.host.mediaControls.handleDidEnterBackground()
         })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
+            self.host.mediaControls.handleWillEnterForeground()
+        })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
+            self.host.mediaControls.handleWillEnterForeground()
+        })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let scene = self.window?.windowScene, (notification.object as? UIScene) === scene else { return }
             self.host.releaseAllScreenOverrides(in: self.window)

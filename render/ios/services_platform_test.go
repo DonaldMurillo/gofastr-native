@@ -2735,6 +2735,8 @@ func TestMediaControlsWiring(t *testing.T) {
 			"host.mediaControls.handleDidEnterBackground()",
 			"host.mediaControls.handleWillEnterForeground()",
 			"host.mediaControls.handleSceneDidDisconnect()",
+			"UIScene.willEnterForegroundNotification",
+			"UIScene.didActivateNotification",
 			"var mediaControlsController: MobileMediaControlsController { host.mediaControls }",
 		},
 		"GofastrMediaControls.swift": {
