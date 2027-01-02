@@ -146,69 +146,74 @@ type childKey struct {
 	pos  int // position among unkeyed siblings; -1 when keyed
 }
 
+func hasDuplicateElementKeys(elements []Element, kinds []reflect.Type) bool {
+	if len(elements) <= 16 {
+		for i := range elements {
+			if elements[i].Key == "" {
+				continue
+			}
+			for j := i + 1; j < len(elements); j++ {
+				if elements[j].Key == elements[i].Key && kinds[j] == kinds[i] {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	seen := make(map[childKey]struct{}, len(elements))
+	for i := range elements {
+		if elements[i].Key == "" {
+			continue
+		}
+		ck := childKey{kinds[i], elements[i].Key, -1}
+		if _, dup := seen[ck]; dup {
+			return true
+		}
+		seen[ck] = struct{}{}
+	}
+	return false
+}
+
+func (t *Tree) tryReconcileChildrenInPlace(n *Node, elements []Element) bool {
+	if len(n.children) != len(elements) {
+		return false
+	}
+	var kindsBuf [16]reflect.Type
+	kinds := kindsBuf[:0]
+	if len(elements) > len(kindsBuf) {
+		kinds = make([]reflect.Type, 0, len(elements))
+	}
+	hasKey := false
+	for i := range elements {
+		_, kind := resolveWidget(elements[i].Widget)
+		kinds = append(kinds, kind)
+		c := n.children[i]
+		if c.kind != kind || c.key != elements[i].Key {
+			return false
+		}
+		if elements[i].Key != "" {
+			hasKey = true
+		}
+	}
+	if hasKey && hasDuplicateElementKeys(elements, kinds) {
+		return false
+	}
+	for i, e := range elements {
+		w := e.Widget
+		if w == nil {
+			w = emptyWidget{}
+		}
+		n.children[i] = t.reconcileWithKind(n, n.children[i], e, w, kinds[i])
+	}
+	return true
+}
+
 func (t *Tree) reconcileChildren(n *Node, elements []Element) {
 	if len(n.children) == 0 && len(elements) == 0 {
 		return
 	}
-	// Fast path: same count, matching (kind, key) in place, and no duplicate keys.
-	if len(n.children) == len(elements) {
-		var kindsBuf [16]reflect.Type
-		kinds := kindsBuf[:0]
-		if len(elements) > len(kindsBuf) {
-			kinds = make([]reflect.Type, 0, len(elements))
-		}
-		same := true
-		hasKey := false
-		for i := range elements {
-			_, kind := resolveWidget(elements[i].Widget)
-			kinds = append(kinds, kind)
-			c := n.children[i]
-			if c.kind != kind || c.key != elements[i].Key {
-				same = false
-				break
-			}
-			if elements[i].Key != "" {
-				hasKey = true
-			}
-		}
-		if same && hasKey {
-			if len(elements) <= 16 {
-				for i := 0; i < len(elements) && same; i++ {
-					if elements[i].Key == "" {
-						continue
-					}
-					for j := i + 1; j < len(elements); j++ {
-						if elements[j].Key == elements[i].Key && kinds[j] == kinds[i] {
-							same = false
-							break
-						}
-					}
-				}
-			} else {
-				seen := make(map[childKey]struct{}, len(elements))
-				for i := range elements {
-					if elements[i].Key == "" {
-						continue
-					}
-					ck := childKey{kinds[i], elements[i].Key, -1}
-					if _, dup := seen[ck]; dup {
-						same = false
-						break
-					}
-					seen[ck] = struct{}{}
-				}
-			}
-		}
-		if same {
-			for i, e := range elements {
-				w := e.Widget
-				if w == nil {
-					w = emptyWidget{}
-				}
-				n.children[i] = t.reconcileWithKind(n, n.children[i], e, w, kinds[i])
-			}
-			return
-		}
+	if t.tryReconcileChildrenInPlace(n, elements) {
+		return
 	}
 
 	old := make(map[childKey]*Node, len(n.children))

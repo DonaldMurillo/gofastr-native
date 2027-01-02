@@ -766,6 +766,30 @@ test('Android Go transport includes the committed document proof only on protoco
   assert.deepEqual(messages.map(message => message.androidSnapshotDocument), [proof, undefined, undefined, undefined]);
 });
 
+test('bridge textBody preserves non-UTF-8 bytes via base64 and keeps UTF-8 BOM', async () => {
+  const origin = 'https://appassets.androidplatform.net';
+  const messages = [];
+  const fixture = harness({ setup({ context }) {
+    Object.assign(context, { Request, Response, TextDecoder, location: new URL(origin) });
+  } });
+  fixture.load('../../mobilehost/bridge.js');
+  const port = { postMessage(raw) {
+    const message = JSON.parse(raw);
+    messages.push(message);
+    this.onmessage({ data: JSON.stringify({ id: message.id, status: 200, url: message.url }) });
+  } };
+  fixture.window.dispatchEvent({ type: 'message', data: 'gofastr-mobile-bridge', ports: [port] });
+  const send = fixture.window.__gofastr_transport;
+  await send(origin + '/latin1', { method: 'POST', headers: { 'Content-Type': 'text/plain; charset=iso-8859-1' }, body: new Uint8Array([0xe9]) });
+  await send(origin + '/bom', { method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: new Uint8Array([0xef, 0xbb, 0xbf, 0x61]) });
+  await send(origin + '/json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"ok":true}' });
+  assert.equal(messages[0].textBody, undefined);
+  assert.equal(messages[0].body, Buffer.from([0xe9]).toString('base64'));
+  assert.equal(messages[1].body, undefined);
+  assert.equal(messages[1].textBody, '\uFEFFa');
+  assert.equal(messages[2].textBody, '{"ok":true}');
+});
+
 test('service extensions run their compiled adapter once and settle a JSON result', async () => {
   const calls = [];
   const fixture = harness({ setup({ window }) {

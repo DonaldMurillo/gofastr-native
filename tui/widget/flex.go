@@ -100,10 +100,7 @@ func (f Flex) constraints(mainMin, mainMax, crossMin, crossMax int) layout.Const
 	return layout.Constraints{MinW: crossMin, MaxW: crossMax, MinH: mainMin, MaxH: mainMax}
 }
 
-func (f Flex) Layout(n *view.Node, c layout.Constraints) layout.Size {
-	mainMax, crossMax := f.axis(c.Max())
-	_, crossMin := f.axis(layout.Size{W: c.MinW, H: c.MinH})
-	fixedCross := crossMin == crossMax
+func (f Flex) collectItems(n *view.Node) ([]layout.Sizing, []layout.Align) {
 	count := n.Len()
 	items := make([]layout.Sizing, count)
 	aligns := make([]layout.Align, count)
@@ -116,6 +113,49 @@ func (f Flex) Layout(n *view.Node, c layout.Constraints) layout.Size {
 			}
 		}
 	}
+	return items, aligns
+}
+
+func (f Flex) resolveCrossSizes(
+	n *view.Node,
+	sizes []int,
+	aligns []layout.Align,
+	pass1Measured []bool,
+	pass1Main, pass1Cross []int,
+	crossMin, crossMax int,
+	fixedCross bool,
+) ([]int, int) {
+	crossSize := crossMin
+	childCross := make([]int, len(sizes))
+	for i, s := range sizes {
+		cMin := 0
+		if fixedCross && aligns[i] == layout.Stretch {
+			cMin = crossMax
+		}
+		if pass1Measured[i] && pass1Main[i] == s {
+			childCross[i] = pass1Cross[i]
+		} else {
+			_, childCross[i] = f.axis(n.LayoutChild(i, f.constraints(s, s, cMin, crossMax)))
+		}
+		crossSize = max(crossSize, childCross[i])
+	}
+	if fixedCross {
+		return childCross, crossMax
+	}
+	for i, s := range sizes {
+		if aligns[i] == layout.Stretch && childCross[i] != crossSize {
+			_, childCross[i] = f.axis(n.LayoutChild(i, f.constraints(s, s, crossSize, crossSize)))
+		}
+	}
+	return childCross, crossSize
+}
+
+func (f Flex) Layout(n *view.Node, c layout.Constraints) layout.Size {
+	mainMax, crossMax := f.axis(c.Max())
+	_, crossMin := f.axis(layout.Size{W: c.MinW, H: c.MinH})
+	fixedCross := crossMin == crossMax
+	items, aligns := f.collectItems(n)
+	count := len(items)
 	pass1Measured := make([]bool, count)
 	pass1Main := make([]int, count)
 	pass1Cross := make([]int, count)
@@ -144,29 +184,7 @@ func (f Flex) Layout(n *view.Node, c layout.Constraints) layout.Size {
 	pos := f.Justify.Offset(main, used)
 	// The flex is as thick as its thickest child, or all it may be when its
 	// cross axis is fixed. Stretched children then fill that.
-	crossSize := crossMin
-	childCross := make([]int, len(sizes))
-	for i, s := range sizes {
-		cMin := 0
-		if fixedCross && aligns[i] == layout.Stretch {
-			cMin = crossMax
-		}
-		if pass1Measured[i] && pass1Main[i] == s {
-			childCross[i] = pass1Cross[i]
-		} else {
-			_, childCross[i] = f.axis(n.LayoutChild(i, f.constraints(s, s, cMin, crossMax)))
-		}
-		crossSize = max(crossSize, childCross[i])
-	}
-	if fixedCross {
-		crossSize = crossMax
-	} else {
-		for i, s := range sizes {
-			if aligns[i] == layout.Stretch && childCross[i] != crossSize {
-				_, childCross[i] = f.axis(n.LayoutChild(i, f.constraints(s, s, crossSize, crossSize)))
-			}
-		}
-	}
+	childCross, crossSize := f.resolveCrossSizes(n, sizes, aligns, pass1Measured, pass1Main, pass1Cross, crossMin, crossMax, fixedCross)
 	for i, s := range sizes {
 		off := aligns[i].Offset(crossSize, childCross[i])
 		if f.Dir == Horizontal {

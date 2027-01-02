@@ -1103,6 +1103,7 @@ test('view/v1 text inputs, sliders, pickers, images and overlays build, dispatch
         accessibilityLabel: 'Details', style: { background: { solidHex: '#FFFFFF' } },
         children: [{ kind: 'button', id: 'ok', label: 'OK', action: 'close' }] },
       { kind: 'grid', id: 'tiles', columns: 2, spacing: 6, children: [{ kind: 'text', id: 't1', text: 'A' }] },
+      { kind: 'image', id: 'badge', imageSource: 'asset:old.png', tintHex: '#FF0000', contentMode: 'contain' },
     ],
   };
   const actions = [];
@@ -1255,6 +1256,16 @@ test('view/v1 text inputs, sliders, pickers, images and overlays build, dispatch
   assert.strictEqual(byId('pic'), pic);
   assert.equal(pic.getAttribute('data-gfw-image-fit'), 'fill');
   assert.equal(pic.children[0].getAttribute('src'), 'assets/avatar.png');
+
+  // Direct set-image patch on a tinted image hydrates the host's own mask-image.
+  const badge = byId('badge');
+  assert.equal(badge.children[0].style['mask-image'], 'url("assets/old.png")');
+  patches.push({ op: 'set-image', path: [7], imageSource: 'asset:new.png', contentMode: 'contain' });
+  segments[1].click();
+  await settle();
+  assert.strictEqual(byId('badge'), badge);
+  assert.equal(badge.getAttribute('data-gfw-image-mask'), 'assets/new.png');
+  assert.equal(badge.children[0].style['mask-image'], 'url("assets/new.png")');
 
   // set-open closes the overlay in place and returns focus to what opened it.
   const ok = byId('ok');

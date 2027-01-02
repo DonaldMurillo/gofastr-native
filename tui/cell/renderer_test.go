@@ -658,3 +658,31 @@ func TestImageSteadyAllocations(t *testing.T) {
 		}
 	}
 }
+
+func TestImageRasterClampsFractionalBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		srcW, srcH, w, h int
+	}{
+		{"tall_21_to_19", 1, 21, 1, 19},
+		{"wide_21_to_19", 21, 1, 19, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nrgba := image.NewNRGBA(image.Rect(0, 0, tc.srcW, tc.srcH))
+			rgba := image.NewRGBA(image.Rect(0, 0, tc.srcW, tc.srcH))
+			for i := 0; i < len(nrgba.Pix); i += 4 {
+				nrgba.Pix[i], nrgba.Pix[i+1], nrgba.Pix[i+2], nrgba.Pix[i+3] = 200, 100, 50, 255
+				rgba.Pix[i], rgba.Pix[i+1], rgba.Pix[i+2], rgba.Pix[i+3] = 200, 100, 50, 255
+			}
+			for _, src := range []image.Image{nrgba, rgba} {
+				out := cell.NewImage(src).Raster(src.Bounds(), tc.w, tc.h)
+				if out.Bounds().Dx() != tc.w || out.Bounds().Dy() != tc.h {
+					t.Fatalf("bounds %v, want %dx%d", out.Bounds(), tc.w, tc.h)
+				}
+				if got := out.NRGBAAt(tc.w-1, tc.h-1); got.A != 255 || got.R != 200 {
+					t.Fatalf("last pixel = %+v", got)
+				}
+			}
+		})
+	}
+}

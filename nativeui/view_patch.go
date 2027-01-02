@@ -196,6 +196,12 @@ func diffViewNode(prev, next *View, path []int, ops *[]ViewPatchOp, tooLarge *bo
 }
 
 func diffViewNodeProps(prev, next *View, path []int, ops *[]ViewPatchOp) {
+	diffViewNodeBasicProps(prev, next, path, ops)
+	diffViewNodeInteractionProps(prev, next, path, ops)
+	diffViewNodeControlProps(prev, next, path, ops)
+}
+
+func diffViewNodeBasicProps(prev, next *View, path []int, ops *[]ViewPatchOp) {
 	if prev.Text != next.Text {
 		*ops = append(*ops, ViewPatchOp{Op: "set-text", Path: clonePath(path), Text: next.Text})
 	}
@@ -239,6 +245,9 @@ func diffViewNodeProps(prev, next *View, path []int, ops *[]ViewPatchOp) {
 			Thickness: next.Thickness,
 		})
 	}
+}
+
+func diffViewNodeInteractionProps(prev, next *View, path []int, ops *[]ViewPatchOp) {
 	if !viewGesturesEqual(prev.Gestures, next.Gestures) || prev.Action != next.Action ||
 		prev.Destination != next.Destination || !maps.Equal(prev.Values, next.Values) ||
 		!localMutationEqual(prev.LocalMutation, next.LocalMutation) {
@@ -284,6 +293,9 @@ func diffViewNodeProps(prev, next *View, path []int, ops *[]ViewPatchOp) {
 			AccessibilityID:    next.AccessibilityID,
 		})
 	}
+}
+
+func diffViewNodeControlProps(prev, next *View, path []int, ops *[]ViewPatchOp) {
 	if prev.ImageSource != next.ImageSource || prev.ContentMode != next.ContentMode || prev.PlaceholderHex != next.PlaceholderHex {
 		*ops = append(*ops, ViewPatchOp{
 			Op:             "set-image",
@@ -356,38 +368,43 @@ func uniqueNonEmptyKeys(children []View) bool {
 	return true
 }
 
+func sameChildIDsInOrder(prev, next []View) bool {
+	if len(prev) != len(next) {
+		return false
+	}
+	for i := range prev {
+		if prev[i].ID != next[i].ID {
+			return false
+		}
+	}
+	return true
+}
+
+func diffChildPairs(prev, next []View, count int, path []int, ops *[]ViewPatchOp, tooLarge *bool) {
+	for i := 0; i < count; i++ {
+		path = append(path, i)
+		diffViewNode(&prev[i], &next[i], path, ops, tooLarge)
+		path = path[:len(path)-1]
+		if *tooLarge {
+			return
+		}
+	}
+}
+
 func diffChildren(prev, next []View, path []int, ops *[]ViewPatchOp, tooLarge *bool) {
 	if *tooLarge || (len(prev) == 0 && len(next) == 0) {
 		return
 	}
 	// Fast path: equal length and identical IDs in place — recurse without maps or copies.
-	if len(prev) == len(next) {
-		sameOrder := true
-		for i := range prev {
-			if prev[i].ID != next[i].ID {
-				sameOrder = false
-				break
-			}
-		}
-		if sameOrder {
-			for i := range prev {
-				path = append(path, i)
-				diffViewNode(&prev[i], &next[i], path, ops, tooLarge)
-				path = path[:len(path)-1]
-				if *tooLarge {
-					return
-				}
-			}
-			return
-		}
+	if sameChildIDsInOrder(prev, next) {
+		diffChildPairs(prev, next, len(prev), path, ops, tooLarge)
+		return
 	}
-
 	// Keyed child reconciliation when both lists have unique non-empty IDs.
 	if uniqueNonEmptyKeys(prev) && uniqueNonEmptyKeys(next) {
 		diffKeyedChildren(prev, next, path, ops, tooLarge)
 		return
 	}
-
 	// Positional child diffing when children are not all uniquely keyed.
 	common := min(len(prev), len(next))
 	for i := len(prev) - 1; i >= common; i-- {
@@ -401,14 +418,38 @@ func diffChildren(prev, next []View, path []int, ops *[]ViewPatchOp, tooLarge *b
 		*tooLarge = true
 		return
 	}
-	for i := 0; i < common; i++ {
-		path = append(path, i)
-		diffViewNode(&prev[i], &next[i], path, ops, tooLarge)
-		path = path[:len(path)-1]
-		if *tooLarge {
-			return
-		}
+	diffChildPairs(prev, next, common, path, ops, tooLarge)
+}
+
+func reorderKeptChildren(kept []*View, next []View, path []int, ops *[]ViewPatchOp) []*View {
+	if len(kept) <= 1 {
+		return kept
 	}
+	keptIndex := make(map[string]int, len(kept))
+	for i, c := range kept {
+		keptIndex[c.ID] = i
+	}
+	order := make([]int, 0, len(kept))
+	needReorder := false
+	for i := range next {
+		oldIdx, ok := keptIndex[next[i].ID]
+		if !ok {
+			continue
+		}
+		if oldIdx != len(order) {
+			needReorder = true
+		}
+		order = append(order, oldIdx)
+	}
+	if !needReorder {
+		return kept
+	}
+	*ops = append(*ops, ViewPatchOp{Op: "reorder", Path: clonePath(path), Order: order})
+	reordered := make([]*View, len(kept))
+	for newIdx, oldIdx := range order {
+		reordered[newIdx] = kept[oldIdx]
+	}
+	return reordered
 }
 
 func diffKeyedChildren(prev, next []View, path []int, ops *[]ViewPatchOp, tooLarge *bool) {
@@ -429,30 +470,7 @@ func diffKeyedChildren(prev, next []View, path []int, ops *[]ViewPatchOp, tooLar
 		}
 	}
 	// 2. Reorder kept children if their relative order changed.
-	if len(kept) > 1 {
-		keptIndex := make(map[string]int, len(kept))
-		for i, c := range kept {
-			keptIndex[c.ID] = i
-		}
-		order := make([]int, 0, len(kept))
-		needReorder := false
-		for i := range next {
-			if oldIdx, ok := keptIndex[next[i].ID]; ok {
-				if oldIdx != len(order) {
-					needReorder = true
-				}
-				order = append(order, oldIdx)
-			}
-		}
-		if needReorder {
-			*ops = append(*ops, ViewPatchOp{Op: "reorder", Path: clonePath(path), Order: order})
-			reordered := make([]*View, len(kept))
-			for newIdx, oldIdx := range order {
-				reordered[newIdx] = kept[oldIdx]
-			}
-			kept = reordered
-		}
-	}
+	kept = reorderKeptChildren(kept, next, path, ops)
 	// 3. Insert newly added children at their final indices.
 	keptByID := make(map[string]*View, len(kept))
 	for _, c := range kept {
@@ -560,22 +578,62 @@ func ApplyViewPatch(base *View, patch *ViewPatch) (*View, error) {
 	return &root, nil
 }
 
-func applyViewPatchOp(target *View, op *ViewPatchOp, i int, owned *ownedChildSlices) error {
+func applyViewPatchInsert(target *View, op *ViewPatchOp, i int, owned *ownedChildSlices) error {
+	if op.Node == nil || op.Index == nil || *op.Index < 0 || *op.Index > len(target.Children) {
+		return fmt.Errorf("nativeui: patch op %d invalid insert index", i)
+	}
+	cp := cloneViewPtr(op.Node)
+	idx := *op.Index
+	if owned.has(target.Children) {
+		target.Children = slices.Insert(target.Children, idx, cp)
+	} else {
+		next := make([]View, len(target.Children)+1)
+		copy(next[:idx], target.Children[:idx])
+		next[idx] = cp
+		copy(next[idx+1:], target.Children[idx:])
+		target.Children = next
+	}
+	owned.add(target.Children)
+	return nil
+}
+
+func applyViewPatchRemove(target *View, op *ViewPatchOp, i int, owned *ownedChildSlices) error {
+	if op.Index == nil || *op.Index < 0 || *op.Index >= len(target.Children) {
+		return fmt.Errorf("nativeui: patch op %d invalid remove index", i)
+	}
+	idx := *op.Index
+	if owned.has(target.Children) {
+		target.Children = slices.Delete(target.Children, idx, idx+1)
+		return nil
+	}
+	next := make([]View, len(target.Children)-1)
+	copy(next[:idx], target.Children[:idx])
+	copy(next[idx:], target.Children[idx+1:])
+	target.Children = next
+	owned.add(target.Children)
+	return nil
+}
+
+func applyViewPatchReorder(target *View, op *ViewPatchOp, i int, owned *ownedChildSlices) error {
+	if len(op.Order) != len(target.Children) {
+		return fmt.Errorf("nativeui: patch op %d reorder length mismatch", i)
+	}
+	seen := make([]bool, len(op.Order))
+	next := make([]View, len(op.Order))
+	for newIdx, oldIdx := range op.Order {
+		if oldIdx < 0 || oldIdx >= len(target.Children) || seen[oldIdx] {
+			return fmt.Errorf("nativeui: patch op %d invalid reorder permutation", i)
+		}
+		seen[oldIdx] = true
+		next[newIdx] = target.Children[oldIdx]
+	}
+	target.Children = next
+	owned.add(target.Children)
+	return nil
+}
+
+func applyViewPatchStyleOrInteraction(target *View, op *ViewPatchOp) bool {
 	switch op.Op {
-	case "set-text":
-		target.Text = op.Text
-	case "set-label":
-		target.Label = op.Label
-	case "set-checked":
-		if op.Checked == nil {
-			return fmt.Errorf("nativeui: patch op %d set-checked missing value", i)
-		}
-		target.Checked = *op.Checked
-	case "set-disabled":
-		if op.Disabled == nil {
-			return fmt.Errorf("nativeui: patch op %d set-disabled missing value", i)
-		}
-		target.Disabled = *op.Disabled
 	case "set-style":
 		if op.ClearStyle || op.Style == nil {
 			target.Style = nil
@@ -590,10 +648,6 @@ func applyViewPatchOp(target *View, op *ViewPatchOp, i int, owned *ownedChildSli
 			cp := cloneTextStyle(*op.Typography)
 			target.Typography = &cp
 		}
-	case "set-vector":
-		target.PathData = op.PathData
-		target.TintHex = op.TintHex
-		target.Thickness = op.Thickness
 	case "set-gestures":
 		target.Action = op.Action
 		target.Values = maps.Clone(op.Values)
@@ -618,6 +672,35 @@ func applyViewPatchOp(target *View, op *ViewPatchOp, i int, owned *ownedChildSli
 		}
 	case "set-bindings":
 		target.Bindings = cloneViewBindings(op.Bindings)
+	default:
+		return false
+	}
+	return true
+}
+
+func applyViewPatchOp(target *View, op *ViewPatchOp, i int, owned *ownedChildSlices) error {
+	if applyViewPatchStyleOrInteraction(target, op) {
+		return nil
+	}
+	switch op.Op {
+	case "set-text":
+		target.Text = op.Text
+	case "set-label":
+		target.Label = op.Label
+	case "set-checked":
+		if op.Checked == nil {
+			return fmt.Errorf("nativeui: patch op %d set-checked missing value", i)
+		}
+		target.Checked = *op.Checked
+	case "set-disabled":
+		if op.Disabled == nil {
+			return fmt.Errorf("nativeui: patch op %d set-disabled missing value", i)
+		}
+		target.Disabled = *op.Disabled
+	case "set-vector":
+		target.PathData = op.PathData
+		target.TintHex = op.TintHex
+		target.Thickness = op.Thickness
 	case "set-accessibility":
 		target.AccessibilityLabel = op.AccessibilityLabel
 		target.AccessibilityHint = op.AccessibilityHint
@@ -656,50 +739,11 @@ func applyViewPatchOp(target *View, op *ViewPatchOp, i int, owned *ownedChildSli
 		*target = cloneViewPtr(op.Node)
 		owned.add(target.Children)
 	case "insert":
-		if op.Node == nil || op.Index == nil || *op.Index < 0 || *op.Index > len(target.Children) {
-			return fmt.Errorf("nativeui: patch op %d invalid insert index", i)
-		}
-		cp := cloneViewPtr(op.Node)
-		idx := *op.Index
-		if owned.has(target.Children) {
-			target.Children = slices.Insert(target.Children, idx, cp)
-		} else {
-			next := make([]View, len(target.Children)+1)
-			copy(next[:idx], target.Children[:idx])
-			next[idx] = cp
-			copy(next[idx+1:], target.Children[idx:])
-			target.Children = next
-		}
-		owned.add(target.Children)
+		return applyViewPatchInsert(target, op, i, owned)
 	case "remove":
-		if op.Index == nil || *op.Index < 0 || *op.Index >= len(target.Children) {
-			return fmt.Errorf("nativeui: patch op %d invalid remove index", i)
-		}
-		idx := *op.Index
-		if owned.has(target.Children) {
-			target.Children = slices.Delete(target.Children, idx, idx+1)
-		} else {
-			next := make([]View, len(target.Children)-1)
-			copy(next[:idx], target.Children[:idx])
-			copy(next[idx:], target.Children[idx+1:])
-			target.Children = next
-			owned.add(target.Children)
-		}
+		return applyViewPatchRemove(target, op, i, owned)
 	case "reorder":
-		if len(op.Order) != len(target.Children) {
-			return fmt.Errorf("nativeui: patch op %d reorder length mismatch", i)
-		}
-		seen := make([]bool, len(op.Order))
-		next := make([]View, len(op.Order))
-		for newIdx, oldIdx := range op.Order {
-			if oldIdx < 0 || oldIdx >= len(target.Children) || seen[oldIdx] {
-				return fmt.Errorf("nativeui: patch op %d invalid reorder permutation", i)
-			}
-			seen[oldIdx] = true
-			next[newIdx] = target.Children[oldIdx]
-		}
-		target.Children = next
-		owned.add(target.Children)
+		return applyViewPatchReorder(target, op, i, owned)
 	default:
 		return fmt.Errorf("nativeui: unsupported view patch op %q", op.Op)
 	}

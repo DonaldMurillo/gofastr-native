@@ -115,7 +115,7 @@ nativeui/app.go NewWithExtensions 33
 nativeui/app_dispatch.go (*App).dispatch 81
 nativeui/app_dispatch.go (*App).result 149
 nativeui/app_events.go (*AppEvents).handle 27
-nativeui/app_render.go (*App).Render 126
+nativeui/app_render.go (*App).Render 120
 nativeui/components.go availableAction 149
 nativeui/components.go componentValues 51
 nativeui/components.go fieldValueError 47
@@ -151,9 +151,6 @@ nativeui/view_local.go validateLocalMutation 31
 nativeui/view_local.go validateLocalState 30
 nativeui/view_local.go validateViewLocal 48
 nativeui/view_motion.go validateViewMotion 61
-nativeui/view_patch.go ApplyViewPatch 69
-nativeui/view_patch.go diffChildren 53
-nativeui/view_patch.go diffViewNode 44
 nativeui/view_style_validation.go validateVectorPath 31
 nativeui/view_style_validation.go validateViewStyle 40
 render/android/streambind/share.go ReadShareChunk 47
@@ -282,7 +279,6 @@ render/windows/window_frame_windows.go (*window).layoutPane 30
 render/windows/window_frame_windows.go (*window).show 61
 render/windows/window_frame_windows.go (*window).updatePane 28
 tui/app/app.go (*App).run 43
-tui/cell/image_renderer.go (*Renderer).sixel 32
 tui/cmd/tui-demo/main.go run 40
 tui/layout/layout.go Distribute 42
 tui/probe/probe.go (*Result).detect 28
@@ -295,4 +291,3 @@ tui/vt/vt.go (*Screen).dispatchCSI 65
 tui/widget/input.go (Input).Handle 74
 tui/widget/list.go (List).Handle 27
 tui/widget/text.go lines 29
-tui/widget/textarea.go (TextArea).Handle 51

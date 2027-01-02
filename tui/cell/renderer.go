@@ -194,16 +194,44 @@ func (r *Renderer) repaintStart() {
 // minErase is the shortest blank run worth an erase sequence instead of spaces.
 const minErase = 6
 
+func (r *Renderer) tryEraseBlankRun(brow, frow []Cell, x, y int) (int, bool) {
+	bc := brow[x]
+	if bc.Text != " " {
+		return 0, false
+	}
+	run := blankRun(brow, x)
+	if run < minErase || !r.effective(bc.Style).erasable() {
+		return 0, false
+	}
+	r.moveTo(x, y, brow, frow)
+	r.setPen(bc.Style)
+	if x+run == len(brow) {
+		r.out = append(r.out, "\x1b[K"...)
+	} else {
+		r.out = append(r.out, "\x1b["...)
+		r.out = appendDec(r.out, run)
+		r.out = append(r.out, 'X')
+	}
+	copy(frow[x:x+run], brow[x:x+run])
+	return run, true
+}
+
+func (r *Renderer) shouldBreakCluster(x, y int, text string) bool {
+	if !r.cursorValid || r.x != x || r.y != y {
+		return false
+	}
+	if len(text) == 1 && text[0] < utf8.RuneSelf && len(r.last) > 0 && r.last[len(r.last)-1] < utf8.RuneSelf {
+		return false
+	}
+	return uni.Joins(r.last, text)
+}
+
 func (r *Renderer) renderRowRange(back *Buffer, y, minX, maxX int) {
 	w := back.width
 	brow := back.cells[y*w : (y+1)*w]
 	frow := r.front.cells[y*w : (y+1)*w]
-	if minX < 0 {
-		minX = 0
-	}
-	if maxX > w {
-		maxX = w
-	}
+	minX = max(minX, 0)
+	maxX = min(maxX, w)
 	for x := minX; x < maxX; {
 		bc := brow[x]
 		if bc.Reserved {
@@ -215,27 +243,13 @@ func (r *Renderer) renderRowRange(back *Buffer, y, minX, maxX int) {
 			x++
 			continue
 		}
-		if bc.Text == " " {
-			if run := blankRun(brow, x); run >= minErase && r.effective(bc.Style).erasable() {
-				r.moveTo(x, y, brow, frow)
-				r.setPen(bc.Style)
-				if x+run == w {
-					r.out = append(r.out, "\x1b[K"...)
-				} else {
-					r.out = append(r.out, "\x1b["...)
-					r.out = appendDec(r.out, run)
-					r.out = append(r.out, 'X')
-				}
-				copy(frow[x:x+run], brow[x:x+run])
-				x += run
-				continue
-			}
+		if run, ok := r.tryEraseBlankRun(brow, frow, x, y); ok {
+			x += run
+			continue
 		}
 		// Separate cells must not merge into one grapheme, as two lone
 		// regional indicators would. A cursor move ends the cluster.
-		if r.cursorValid && r.x == x && r.y == y &&
-			!(len(bc.Text) == 1 && bc.Text[0] < utf8.RuneSelf && len(r.last) > 0 && r.last[len(r.last)-1] < utf8.RuneSelf) &&
-			uni.Joins(r.last, bc.Text) {
+		if r.shouldBreakCluster(x, y, bc.Text) {
 			r.cursorValid = false
 		}
 		r.moveTo(x, y, brow, frow)

@@ -101,6 +101,8 @@
     return media === 'application/json' || media.startsWith('text/') || media.endsWith('+json') || media === 'application/x-www-form-urlencoded';
   };
 
+  const utf8Strict = typeof TextDecoder === 'function' ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }) : null;
+
   const toMessage = async (req, navigate) => {
     const msg = { method: req.method, url: req.url, headers: [...req.headers] };
     if (!navigate) msg.acceptTextBody = true;
@@ -110,12 +112,17 @@
       msg.androidSnapshotDocument = window.__gofastrAndroidSnapshotDocument;
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      if (!navigate && isTextContentType(req.headers.get('content-type'))) {
-        const text = await req.text();
-        if (text.length) msg.textBody = text;
-      } else {
-        const buf = new Uint8Array(await req.arrayBuffer());
-        if (buf.length) msg.body = enc(buf);
+      const buf = new Uint8Array(await req.arrayBuffer());
+      if (buf.length) {
+        if (!navigate && utf8Strict && isTextContentType(req.headers.get('content-type'))) {
+          try {
+            msg.textBody = utf8Strict.decode(buf);
+          } catch (_) {
+            msg.body = enc(buf);
+          }
+        } else {
+          msg.body = enc(buf);
+        }
       }
     }
     if (navigate) msg.navigate = true;

@@ -5569,7 +5569,9 @@
   // and back to what opened it when it closes.
   const hydrateViewControls = (scope) => {
     if (!scope || typeof scope.querySelectorAll !== 'function') return;
-    for (const el of scope.querySelectorAll('[data-gfw-image-mask]')) {
+    const masks = Array.from(scope.querySelectorAll('[data-gfw-image-mask]'));
+    if (scope.hasAttribute?.('data-gfw-image-mask')) masks.unshift(scope);
+    for (const el of masks) {
       const url = el.getAttribute('data-gfw-image-mask');
       const mask = el.children?.[0];
       if (!mask || el.dataset.gfwMaskApplied === url || /["\\\s]/.test(url)) continue;
@@ -5584,7 +5586,9 @@
       el.dataset.gfwMaskApplied = url;
       el.setAttribute('data-gfw-image-state', 'loaded');
     }
-    for (const overlay of scope.querySelectorAll('[data-gfw-overlay]')) {
+    const overlays = Array.from(scope.querySelectorAll('[data-gfw-overlay]'));
+    if (scope.hasAttribute?.('data-gfw-overlay')) overlays.unshift(scope);
+    for (const overlay of overlays) {
       const open = overlay.hasAttribute('data-gfw-open');
       const was = viewOverlayState.get(overlay) === true;
       viewOverlayState.set(overlay, open);

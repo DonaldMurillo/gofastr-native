@@ -163,6 +163,136 @@ func (t TextArea) Cursor(n *view.Node) (layout.Point, bool) {
 	return n.State().(*textAreaState).at, true
 }
 
+type textAreaEditCtx struct {
+	ta            TextArea
+	st            *textAreaState
+	method        uni.Method
+	value         string
+	cur           int
+	row           int
+	numLines      int
+	lineStart     int
+	lineEnd       int
+	curLine       textLine
+	curLineLoaded bool
+}
+
+func (c *textAreaEditCtx) loadCurLine() textLine {
+	if !c.curLineLoaded {
+		c.curLine = c.st.lineAt(c.method, c.value, c.row)
+		c.curLineLoaded = true
+	}
+	return c.curLine
+}
+
+func (c *textAreaEditCtx) edit(v string, at int) {
+	c.st.cursor, c.st.want = at, -1
+	if c.ta.OnChange != nil && v != c.value {
+		c.ta.OnChange(v)
+	}
+}
+
+func (c *textAreaEditCtx) insert(text string) {
+	if c.ta.OnChange != nil {
+		text = limitInsert(text, c.value, c.ta.MaxLength)
+		c.edit(c.value[:c.cur]+text+c.value[c.cur:], c.cur+len(text))
+	}
+}
+
+func (c *textAreaEditCtx) vertical(to int) {
+	if c.st.want < 0 {
+		c.st.want = colOf(c.loadCurLine(), c.cur)
+	}
+	to = min(max(to, 0), c.numLines-1)
+	c.st.cursor = offsetAt(c.st.lineAt(c.method, c.value, to), c.st.want)
+}
+
+func (c *textAreaEditCtx) prev() int {
+	line := c.loadCurLine()
+	for i := len(line.units) - 1; i >= 0; i-- {
+		if line.units[i].start < c.cur {
+			return line.units[i].start
+		}
+	}
+	return max(c.lineStart-1, 0) // join with the line above
+}
+
+func (c *textAreaEditCtx) next() int {
+	line := c.loadCurLine()
+	for _, u := range line.units {
+		if u.end > c.cur {
+			return u.end
+		}
+	}
+	return min(c.lineEnd+1, len(c.value))
+}
+
+func (c *textAreaEditCtx) handleVerticalKey(k input.Key) bool {
+	switch k.Code {
+	case input.KeyUp:
+		if c.row == 0 {
+			c.st.cursor, c.st.want = c.lineStart, -1
+		} else {
+			c.vertical(c.row - 1)
+		}
+		return true
+	case input.KeyDown:
+		if c.row == c.numLines-1 {
+			c.st.cursor, c.st.want = c.lineEnd, -1
+		} else {
+			c.vertical(c.row + 1)
+		}
+		return true
+	case input.KeyPageUp:
+		c.vertical(c.row - max(c.st.view-1, 1))
+		return true
+	case input.KeyPageDown:
+		c.vertical(c.row + max(c.st.view-1, 1))
+		return true
+	}
+	return false
+}
+
+func (c *textAreaEditCtx) handleKey(k input.Key) bool {
+	if c.handleVerticalKey(k) {
+		return true
+	}
+	c.st.want = -1
+	ctrl, alt := k.Mods&input.ModCtrl != 0, k.Mods&input.ModAlt != 0
+	switch {
+	case k.Code == input.KeyLeft, k.Code == input.KeyRune && ctrl && k.Rune == 'b':
+		c.st.cursor = c.prev()
+	case k.Code == input.KeyRight, k.Code == input.KeyRune && ctrl && k.Rune == 'f':
+		c.st.cursor = c.next()
+	case k.Code == input.KeyHome && ctrl:
+		c.st.cursor = 0
+	case k.Code == input.KeyEnd && ctrl:
+		c.st.cursor = len(c.value)
+	case k.Code == input.KeyHome, k.Code == input.KeyRune && ctrl && k.Rune == 'a':
+		c.st.cursor = c.lineStart
+	case k.Code == input.KeyEnd, k.Code == input.KeyRune && ctrl && k.Rune == 'e':
+		c.st.cursor = c.lineEnd
+	case k.Code == input.KeyBackspace:
+		at := c.prev()
+		c.edit(c.value[:at]+c.value[c.cur:], at)
+	case k.Code == input.KeyDelete, k.Code == input.KeyRune && ctrl && k.Rune == 'd':
+		c.edit(c.value[:c.cur]+c.value[c.next():], c.cur)
+	case k.Code == input.KeyRune && ctrl && k.Rune == 'k':
+		end := c.lineEnd
+		if c.cur == end {
+			end = c.next() // at the end of a line, join the next one
+		}
+		c.edit(c.value[:c.cur]+c.value[end:], c.cur)
+	case k.Code == input.KeyEnter && k.Mods == 0:
+		c.insert("\n")
+	case k.Code == input.KeyRune && !ctrl && !alt:
+		c.insert(string(k.Rune))
+	default:
+		return false
+	}
+	return true
+}
+
 func (t TextArea) Handle(n *view.Node, e view.Event) bool {
 	if paste, ok := e.(view.PasteEvent); ok && t.OnPaste != nil && t.OnPaste(paste.Text) {
 		return true
@@ -171,136 +301,34 @@ func (t TextArea) Handle(n *view.Node, e view.Event) bool {
 	value := t.Value
 	method := n.Tree().Method
 	st.ensureLines(value)
-	numLines := len(st.lineStarts)
 	st.cursor = min(st.cursor, len(value))
-	cur := st.cursor
-	row := st.rowOf(cur)
+	row := st.rowOf(st.cursor)
 	lineStart, lineEnd := st.lineBounds(value, row)
-
-	var curLine textLine
-	curLineLoaded := false
-	loadCurLine := func() textLine {
-		if !curLineLoaded {
-			curLine = st.lineAt(method, value, row)
-			curLineLoaded = true
-		}
-		return curLine
+	ctx := textAreaEditCtx{
+		ta: t, st: st, method: method, value: value,
+		cur: st.cursor, row: row, numLines: len(st.lineStarts),
+		lineStart: lineStart, lineEnd: lineEnd,
 	}
-
-	edit := func(v string, at int) {
-		st.cursor, st.want = at, -1
-		if t.OnChange != nil && v != value {
-			t.OnChange(v)
-		}
-	}
-	insert := func(text string) {
-		if t.OnChange != nil {
-			text = limitInsert(text, value, t.MaxLength)
-			edit(value[:cur]+text+value[cur:], cur+len(text))
-		}
-	}
-	vertical := func(to int) {
-		if st.want < 0 {
-			st.want = colOf(loadCurLine(), cur)
-		}
-		to = min(max(to, 0), numLines-1)
-		st.cursor = offsetAt(st.lineAt(method, value, to), st.want)
-	}
-	prev := func() int {
-		line := loadCurLine()
-		for i := len(line.units) - 1; i >= 0; i-- {
-			if line.units[i].start < cur {
-				return line.units[i].start
-			}
-		}
-		return max(lineStart-1, 0) // join with the line above
-	}
-	next := func() int {
-		line := loadCurLine()
-		for _, u := range line.units {
-			if u.end > cur {
-				return u.end
-			}
-		}
-		return min(lineEnd+1, len(value))
-	}
-
 	switch e := e.(type) {
 	case view.PasteEvent:
 		if t.OnChange == nil {
 			return false
 		}
-		insert(pasteText(e.Text, true))
+		ctx.insert(pasteText(e.Text, true))
 		return true
 	case *view.PointerEvent:
 		switch {
 		case e.Kind == view.Wheel:
 			st.by(wheel(e))
 		case (e.Kind == view.Press || e.Kind == view.Drag) && e.Button == input.ButtonLeft:
-			r := min(max(st.offset+e.Local.Y, 0), numLines-1)
+			r := min(max(st.offset+e.Local.Y, 0), ctx.numLines-1)
 			st.cursor, st.want = offsetAt(st.lineAt(method, value, r), e.Local.X+st.left), -1
 		default:
 			return e.Kind == view.Release
 		}
 		return true
 	case view.KeyEvent:
-		k := e.Key
-		ctrl, alt := k.Mods&input.ModCtrl != 0, k.Mods&input.ModAlt != 0
-		switch {
-		case k.Code == input.KeyUp:
-			if row == 0 {
-				st.cursor, st.want = lineStart, -1
-			} else {
-				vertical(row - 1)
-			}
-			return true
-		case k.Code == input.KeyDown:
-			if row == numLines-1 {
-				st.cursor, st.want = lineEnd, -1
-			} else {
-				vertical(row + 1)
-			}
-			return true
-		case k.Code == input.KeyPageUp:
-			vertical(row - max(st.view-1, 1))
-			return true
-		case k.Code == input.KeyPageDown:
-			vertical(row + max(st.view-1, 1))
-			return true
-		}
-		st.want = -1
-		switch {
-		case k.Code == input.KeyLeft, k.Code == input.KeyRune && ctrl && k.Rune == 'b':
-			st.cursor = prev()
-		case k.Code == input.KeyRight, k.Code == input.KeyRune && ctrl && k.Rune == 'f':
-			st.cursor = next()
-		case k.Code == input.KeyHome && ctrl:
-			st.cursor = 0
-		case k.Code == input.KeyEnd && ctrl:
-			st.cursor = len(value)
-		case k.Code == input.KeyHome, k.Code == input.KeyRune && ctrl && k.Rune == 'a':
-			st.cursor = lineStart
-		case k.Code == input.KeyEnd, k.Code == input.KeyRune && ctrl && k.Rune == 'e':
-			st.cursor = lineEnd
-		case k.Code == input.KeyBackspace:
-			at := prev()
-			edit(value[:at]+value[cur:], at)
-		case k.Code == input.KeyDelete, k.Code == input.KeyRune && ctrl && k.Rune == 'd':
-			edit(value[:cur]+value[next():], cur)
-		case k.Code == input.KeyRune && ctrl && k.Rune == 'k':
-			end := lineEnd
-			if cur == end {
-				end = next() // at the end of a line, join the next one
-			}
-			edit(value[:cur]+value[end:], cur)
-		case k.Code == input.KeyEnter && k.Mods == 0:
-			insert("\n")
-		case k.Code == input.KeyRune && !ctrl && !alt:
-			insert(string(k.Rune))
-		default:
-			return false
-		}
-		return true
+		return ctx.handleKey(e.Key)
 	}
 	return false
 }
