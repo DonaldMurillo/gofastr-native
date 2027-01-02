@@ -2737,6 +2737,7 @@ func TestBluetoothLEWiring(t *testing.T) {
 			"host.bluetoothLE.resume()",
 			"host.bluetoothLE.dispose()",
 			"host.bluetoothLE.ownerLost(",
+			"if service.bluetoothLE != nil { return result.bluetoothLE != nil }",
 			"var bluetoothLEController: MobileBluetoothLEController { host.bluetoothLE }",
 		},
 		"GofastrForeground.swift": {

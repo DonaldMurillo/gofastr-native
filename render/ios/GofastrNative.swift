@@ -749,12 +749,13 @@ final class MobileHost {
         error ?? NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn’t finish. Please try again."])
     }
 
-    // A system authentication prompt may briefly deactivate the scene. Only
-    // its successful result can restore navigation after that interruption.
+    // A system authentication or permission prompt may briefly deactivate the scene.
+    // Only its successful result can restore navigation after that interruption.
     func authenticatedReturn(_ identifier: String, service: MobileServiceRequest, result: MobileServiceResult, origin: Int) -> Bool {
         guard interruptedServiceID == identifier, foregroundGeneration == origin + 1, result.status == "completed" else { return false }
         if service.authentication != nil { return result.authentication != nil }
         if service.passkey != nil { return result.passkey != nil }
+        if service.bluetoothLE != nil { return result.bluetoothLE != nil }
         guard let storage = service.secureStorage, storage.protection == "biometric", let outcome = result.secureStorage else { return false }
         return storage.operation == "authenticate" || storage.operation == "put" || (storage.operation == "get" && outcome.found)
     }
