@@ -23,8 +23,15 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -50,6 +57,7 @@ final class OfflineMapsPolicy {
     static final int MAX_SWEPT_TEMP_COUNT = 1024;
     static final int CONNECT_TIMEOUT_MS = 5_000;
     static final int READ_TIMEOUT_MS = 5_000;
+    static final int DOWNLOAD_CONCURRENCY = 6;
     static final String OP_DOWNLOAD = "download";
     static final String OP_LIST = "list";
     static final String OP_STATUS = "status";
@@ -556,6 +564,7 @@ final class OfflineMapsPolicy {
         connection.setReadTimeout(READ_TIMEOUT_MS);
         connection.setRequestMethod("GET");
         connection.setUseCaches(false);
+        boolean keepAlive = false;
         try {
             if (cancelled.getAsBoolean()) {
                 throw new CancelledException();
@@ -572,7 +581,10 @@ final class OfflineMapsPolicy {
                 if (input == null) {
                     throw new PolicyMessageException("Tile response had no body.");
                 }
-                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                int initialCapacity = (declaredLength > 0 && declaredLength <= maxBytes)
+                        ? (int) declaredLength
+                        : 4096;
+                ByteArrayOutputStream output = new ByteArrayOutputStream(initialCapacity);
                 byte[] buffer = new byte[4096];
                 int total = 0;
                 int read;
@@ -586,10 +598,13 @@ final class OfflineMapsPolicy {
                     }
                     output.write(buffer, 0, read);
                 }
+                keepAlive = true;
                 return output.toByteArray();
             }
         } finally {
-            connection.disconnect();
+            if (!keepAlive) {
+                connection.disconnect();
+            }
         }
     }
 
@@ -727,41 +742,11 @@ final class OfflineMapsPolicy {
             }
             File tilesRoot = new File(tmpDir, "tiles");
             ensureDir(tilesRoot);
-            long bytesStored = 0;
+            AtomicLong bytesStored = new AtomicLong(0);
             long byteLimit = Math.min(request.maxBytes, MAX_PACK_BYTES);
-            for (TileCoord tile : tiles) {
-                if (task.isCancelled() || Thread.currentThread().isInterrupted()) {
-                    return Outcome.error("cancelled", "Offline map download cancelled.");
-                }
-                String url = expandTemplate(request.tileTemplate, tile);
-                byte[] data;
-                try {
-                    data = fetcher.fetch(url, MAX_TILE_BYTES, task::isCancelled);
-                } catch (CancelledException cancelled) {
-                    return Outcome.error("cancelled", "Offline map download cancelled.");
-                } catch (TileTooLargeException tooLarge) {
-                    return Outcome.error("failed", "Fetched tile exceeds the 256 KiB per-tile limit.");
-                }
-                if (task.isCancelled() || Thread.currentThread().isInterrupted()) {
-                    return Outcome.error("cancelled", "Offline map download cancelled.");
-                }
-                if (data == null || data.length == 0) {
-                    return Outcome.error("failed", "Tile provider returned an empty tile.");
-                }
-                if (data.length > MAX_TILE_BYTES) {
-                    return Outcome.error("failed", "Fetched tile exceeds the 256 KiB per-tile limit.");
-                }
-                String format = detectImageFormat(data);
-                if (format == null) {
-                    return Outcome.error("failed", "Tile provider returned invalid raster image data.");
-                }
-                if (bytesStored + data.length > byteLimit) {
-                    return Outcome.error("failed", "Offline map pack exceeded its maximum byte budget.");
-                }
-                File tileDir = new File(new File(tilesRoot, Integer.toString(tile.z)), Integer.toString(tile.x));
-                ensureDir(tileDir);
-                writeBytes(new File(tileDir, tile.y + "." + format), data);
-                bytesStored += data.length;
+            Outcome downloadError = downloadTiles(request, tiles, tilesRoot, byteLimit, bytesStored, task);
+            if (downloadError != null) {
+                return downloadError;
             }
             long createdAt = Math.max(1L, clock.nowMillis());
             PackMetadata metadata = new PackMetadata(
@@ -772,7 +757,7 @@ final class OfflineMapsPolicy {
                     request.minZoom,
                     request.maxZoom,
                     tiles.size(),
-                    bytesStored,
+                    bytesStored.get(),
                     true,
                     createdAt);
             writeMetadata(new File(tmpDir, META_FILE), metadata);
@@ -802,6 +787,143 @@ final class OfflineMapsPolicy {
                 deleteRecursively(tmpDir);
             }
         }
+    }
+
+    private Outcome downloadTiles(DownloadRequest request, List<TileCoord> tiles, File tilesRoot,
+            long byteLimit, AtomicLong bytesStored, ActiveTask task) throws IOException {
+        if (tiles.size() == 1) {
+            return downloadTile(request, tiles.get(0), tilesRoot, byteLimit, bytesStored,
+                    () -> task.isCancelled() || Thread.currentThread().isInterrupted());
+        }
+        int workerCount = Math.min(DOWNLOAD_CONCURRENCY, tiles.size());
+        AtomicInteger nextIndex = new AtomicInteger(0);
+        AtomicBoolean abort = new AtomicBoolean(false);
+        AtomicReference<Outcome> failureOutcome = new AtomicReference<>();
+        AtomicReference<IOException> failureIO = new AtomicReference<>();
+        AtomicReference<RuntimeException> failureRuntime = new AtomicReference<>();
+        CountDownLatch done = new CountDownLatch(workerCount);
+        ExecutorService pool = Executors.newFixedThreadPool(workerCount, runnable -> {
+            Thread thread = new Thread(runnable, "gofastr-offlinemaps-tile");
+            thread.setDaemon(true);
+            return thread;
+        });
+        BooleanSupplier workerCancelled = () -> abort.get() || task.isCancelled() || Thread.currentThread().isInterrupted();
+        try {
+            for (int w = 0; w < workerCount; w++) {
+                pool.execute(() -> {
+                    try {
+                        while (!workerCancelled.getAsBoolean()) {
+                            int idx = nextIndex.getAndIncrement();
+                            if (idx >= tiles.size()) {
+                                return;
+                            }
+                            Outcome error = downloadTile(request, tiles.get(idx), tilesRoot, byteLimit, bytesStored, workerCancelled);
+                            if (error != null) {
+                                if (!"cancelled".equals(error.status) || !abort.get()) {
+                                    failureOutcome.compareAndSet(null, error);
+                                    abort.set(true);
+                                }
+                                return;
+                            }
+                        }
+                    } catch (IOException error) {
+                        failureIO.compareAndSet(null, error);
+                        abort.set(true);
+                    } catch (RuntimeException error) {
+                        failureRuntime.compareAndSet(null, error);
+                        abort.set(true);
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+            boolean interrupted = false;
+            try {
+                done.await();
+            } catch (InterruptedException error) {
+                interrupted = true;
+                abort.set(true);
+                pool.shutdownNow();
+                boolean finished = false;
+                while (!finished) {
+                    try {
+                        done.await();
+                        finished = true;
+                    } catch (InterruptedException ignored) {
+                        interrupted = true;
+                    }
+                }
+            } finally {
+                if (interrupted && !task.isCancelled()) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+            try {
+                pool.awaitTermination(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                if (!task.isCancelled()) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+        if (task.isCancelled() || Thread.currentThread().isInterrupted()) {
+            return Outcome.error("cancelled", "Offline map download cancelled.");
+        }
+        if (failureOutcome.get() != null) {
+            return failureOutcome.get();
+        }
+        if (failureIO.get() != null) {
+            throw failureIO.get();
+        }
+        if (failureRuntime.get() != null) {
+            throw failureRuntime.get();
+        }
+        return null;
+    }
+
+    private Outcome downloadTile(DownloadRequest request, TileCoord tile, File tilesRoot,
+            long byteLimit, AtomicLong bytesStored, BooleanSupplier cancelled) throws IOException {
+        if (cancelled.getAsBoolean()) {
+            return Outcome.error("cancelled", "Offline map download cancelled.");
+        }
+        String url = expandTemplate(request.tileTemplate, tile);
+        byte[] data;
+        try {
+            data = fetcher.fetch(url, MAX_TILE_BYTES, cancelled);
+        } catch (CancelledException error) {
+            return Outcome.error("cancelled", "Offline map download cancelled.");
+        } catch (TileTooLargeException tooLarge) {
+            return Outcome.error("failed", "Fetched tile exceeds the 256 KiB per-tile limit.");
+        }
+        if (cancelled.getAsBoolean()) {
+            return Outcome.error("cancelled", "Offline map download cancelled.");
+        }
+        if (data == null || data.length == 0) {
+            return Outcome.error("failed", "Tile provider returned an empty tile.");
+        }
+        if (data.length > MAX_TILE_BYTES) {
+            return Outcome.error("failed", "Fetched tile exceeds the 256 KiB per-tile limit.");
+        }
+        String format = detectImageFormat(data);
+        if (format == null) {
+            return Outcome.error("failed", "Tile provider returned invalid raster image data.");
+        }
+        while (true) {
+            long prev = bytesStored.get();
+            long next = prev + data.length;
+            if (next > byteLimit) {
+                return Outcome.error("failed", "Offline map pack exceeded its maximum byte budget.");
+            }
+            if (bytesStored.compareAndSet(prev, next)) {
+                break;
+            }
+        }
+        File tileDir = new File(new File(tilesRoot, Integer.toString(tile.z)), Integer.toString(tile.x));
+        ensureDir(tileDir);
+        writeBytes(new File(tileDir, tile.y + "." + format), data);
+        return null;
     }
 
     private Outcome executeList() {
@@ -909,7 +1031,7 @@ final class OfflineMapsPolicy {
     }
 
     private static void ensureDir(File dir) throws IOException {
-        if (!dir.isDirectory() && !dir.mkdirs()) {
+        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
             throw new IOException("Could not create offline map storage directory.");
         }
     }

@@ -177,4 +177,41 @@ func TestEngineStaysInRangeUnderLoad(t *testing.T) {
 	if v := e.Voices(); v > maxPlucks {
 		t.Fatalf("%d voices, cap is %d", v, maxPlucks)
 	}
+	for i := -1000; i <= 1000; i++ {
+		x := float64(i) * 0.01
+		got := fastTanh(x)
+		if got < -1 || got > 1 || math.Abs(got-math.Tanh(x)) > 2e-3 {
+			t.Fatalf("fastTanh(%v) = %v, want %v", x, got, math.Tanh(x))
+		}
+	}
+	for i := 0; i <= 2000; i++ {
+		ph := float64(i) * 0.0025
+		got := fastSin(ph)
+		want := math.Sin(2 * math.Pi * ph)
+		if math.Abs(got-want) > 1e-6 {
+			t.Fatalf("fastSin(%v) = %v, want %v", ph, got, want)
+		}
+	}
+}
+
+func BenchmarkEngineRenderLoad(b *testing.B) {
+	e := NewEngine(rate)
+	p := e.Params()
+	p.Master, p.Chord, p.Harp, p.Rhythm, p.Playing, p.Pattern = 1, 1, 1, 1, true, 3
+	e.Set(p)
+	e.SetChord(Chord{Root: 7, Kind: Seventh}, true)
+	notes := StrumNotes(Chord{Root: 7, Kind: Seventh})
+	buf := make([]float32, 512)
+	for i := range 32 {
+		e.Pluck(notes[i%Zones], 0)
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		if e.Voices() < 16 {
+			for i := range 16 {
+				e.Pluck(notes[i%Zones], 0)
+			}
+		}
+		e.Render(buf)
+	}
 }

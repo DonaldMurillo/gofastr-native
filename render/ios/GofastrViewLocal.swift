@@ -242,11 +242,42 @@ final class MobileLocalStore {
                            source: mobileLocalSourcePath(parent: "", segment: ""))
     }
 
+    /// Stamps each node's localSourceKey once on a server tree so repeated
+    /// resolve(_:) calls keep shared copy-on-write Storage on unchanged subtrees.
+    func stampSourceKeys(_ root: MobileViewNode) -> MobileViewNode {
+        stampNode(root, source: mobileLocalSourcePath(parent: "", segment: ""))
+    }
+
+    private func stampNode(_ node: MobileViewNode, source: String) -> MobileViewNode {
+        var out = node
+        if out.localSourceKey != source { out.localSourceKey = source }
+        if let children = node.children {
+            var kids: [MobileViewNode] = []
+            kids.reserveCapacity(children.count)
+            var changed = false
+            var unkeyed = 0
+            for child in children {
+                let segment: String
+                if let id = child.id, !id.isEmpty {
+                    segment = "#" + id
+                } else {
+                    segment = "~\(unkeyed)"
+                    unkeyed += 1
+                }
+                let stamped = stampNode(child, source: mobileLocalSourcePath(parent: source, segment: segment))
+                if stamped != child { changed = true }
+                kids.append(stamped)
+            }
+            if changed { out.children = kids }
+        }
+        return out
+    }
+
     private func resolveNode(_ node: MobileViewNode, key: String, chain parent: [String], source: String) -> MobileViewNode? {
         var chain = parent
         if !(node.localState?.isEmpty ?? true) { chain.append(key) }
         var out = node
-        out.localSourceKey = source
+        if out.localSourceKey != source { out.localSourceKey = source }
         func scoped(_ m: MobileLocalMutation?) -> MobileLocalMutation? {
             guard var m else { return nil }
             m.scope = scope(of: m.key, in: chain)
@@ -258,24 +289,44 @@ final class MobileLocalStore {
             }
             if let template = b.textTemplate, !template.isEmpty {
                 let text = mobileExpandTemplate(template) { self.value($0, in: chain)?.text }
-                if node.kind == "text" { out.text = text } else { out.label = text }
+                if node.kind == "text" {
+                    if out.text != text { out.text = text }
+                } else {
+                    if out.label != text { out.label = text }
+                }
             }
-            if let k = b.checkedKey, let v = value(k, in: chain), v.type == "bool" { out.checked = v.bool ? true : nil }
-            if let k = b.selectedKey, let v = value(k, in: chain), v.type == "string" { out.selected = v.string }
-            if let k = b.openKey, let v = value(k, in: chain), v.type == "bool" { out.open = v.bool ? true : nil }
+            if let k = b.checkedKey, let v = value(k, in: chain), v.type == "bool" {
+                let next: Bool? = v.bool ? true : nil
+                if out.checked != next { out.checked = next }
+            }
+            if let k = b.selectedKey, let v = value(k, in: chain), v.type == "string" {
+                if out.selected != v.string { out.selected = v.string }
+            }
+            if let k = b.openKey, let v = value(k, in: chain), v.type == "bool" {
+                let next: Bool? = v.bool ? true : nil
+                if out.open != next { out.open = next }
+            }
             if let c = b.activeWhen, let v = value(c.key, in: chain), mobileLocalConditionHolds(c, v) {
-                if let s = b.activeStyle { out.style = mobileMergeStyle(node.style, s) }
-                if let t = b.activeTypography { out.typography = mobileMergeTextStyle(node.typography, t) }
+                if let s = b.activeStyle {
+                    let merged = mobileMergeStyle(node.style, s)
+                    if out.style != merged { out.style = merged }
+                }
+                if let t = b.activeTypography {
+                    let merged = mobileMergeTextStyle(node.typography, t)
+                    if out.typography != merged { out.typography = merged }
+                }
             }
         }
-        out.localMutation = scoped(node.localMutation)
-        out.dismissLocalMutation = scoped(node.dismissLocalMutation)
+        let nextMutation = scoped(node.localMutation)
+        if out.localMutation != nextMutation { out.localMutation = nextMutation }
+        let nextDismiss = scoped(node.dismissLocalMutation)
+        if out.dismissLocalMutation != nextDismiss { out.dismissLocalMutation = nextDismiss }
         if var g = node.gestures, g.onTap?.localMutation != nil || g.onHold?.localMutation != nil || g.onMultiTap?.localMutation != nil || g.onSwipe?.localMutation != nil {
             if var tap = g.onTap { tap.localMutation = scoped(tap.localMutation); g = MobileViewGestures(onTap: tap, onHold: g.onHold, onMultiTap: g.onMultiTap, onSwipe: g.onSwipe, onScrub: g.onScrub, onDraw: g.onDraw, draggable: g.draggable, dropTarget: g.dropTarget, motion: g.motion) }
             if var hold = g.onHold { hold.localMutation = scoped(hold.localMutation); g = MobileViewGestures(onTap: g.onTap, onHold: hold, onMultiTap: g.onMultiTap, onSwipe: g.onSwipe, onScrub: g.onScrub, onDraw: g.onDraw, draggable: g.draggable, dropTarget: g.dropTarget, motion: g.motion) }
             if var mt = g.onMultiTap { mt.localMutation = scoped(mt.localMutation); g = MobileViewGestures(onTap: g.onTap, onHold: g.onHold, onMultiTap: mt, onSwipe: g.onSwipe, onScrub: g.onScrub, onDraw: g.onDraw, draggable: g.draggable, dropTarget: g.dropTarget, motion: g.motion) }
             if var swipe = g.onSwipe { swipe.localMutation = scoped(swipe.localMutation); g = MobileViewGestures(onTap: g.onTap, onHold: g.onHold, onMultiTap: g.onMultiTap, onSwipe: swipe, onScrub: g.onScrub, onDraw: g.onDraw, draggable: g.draggable, dropTarget: g.dropTarget, motion: g.motion) }
-            out.gestures = g
+            if out.gestures != g { out.gestures = g }
         }
         if var a = node.animation, let steps = a.sequence, !steps.isEmpty {
             a.sequence = steps.map { step in
@@ -288,10 +339,12 @@ final class MobileLocalStore {
             if let trigger = a.triggerKey, !trigger.isEmpty {
                 a.triggerValue = value(trigger, in: chain).map { $0.type + ":" + $0.text } ?? ""
             }
-            out.animation = a
+            if out.animation != a { out.animation = a }
         }
         if let children = node.children {
             var kids: [MobileViewNode] = []
+            kids.reserveCapacity(children.count)
+            var childrenChanged = false
             var unkeyed = 0
             for (i, child) in children.enumerated() {
                 let segment: String
@@ -303,10 +356,17 @@ final class MobileLocalStore {
                 }
                 if let r = resolveNode(child, key: mobileLocalScopeKey(child, parent: key, index: i), chain: chain,
                                        source: mobileLocalSourcePath(parent: source, segment: segment)) {
+                    if r != child { childrenChanged = true }
                     kids.append(r)
+                } else {
+                    childrenChanged = true
                 }
             }
-            out.children = kids.isEmpty ? nil : kids
+            if kids.isEmpty {
+                if out.children != nil { out.children = nil }
+            } else if childrenChanged {
+                out.children = kids
+            }
         }
         return out
     }
