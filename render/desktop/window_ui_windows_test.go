@@ -1128,6 +1128,7 @@ var accTestWndProc = syscall.NewCallback(func(hwnd, msg, wparam, lparam uintptr)
 	return r
 })
 
+//go:uintptrescapes
 func accCallV(obj unsafe.Pointer, index int, args ...uintptr) (uintptr, syscall.Errno) {
 	vt := *(*unsafe.Pointer)(obj)
 	fn := (*[64]uintptr)(vt)[index]

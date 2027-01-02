@@ -784,6 +784,7 @@ const (
 
 var freeBSTR = windows.NewLazySystemDLL("oleaut32.dll").NewProc("SysFreeString")
 
+//go:uintptrescapes
 func (object *uiaObject) call(method int, args ...uintptr) error {
 	result := syscallN(object.vtable[method], append([]uintptr{uintptr(unsafe.Pointer(object))}, args...)...)
 	if method != uiaRelease && int32(result) < 0 {

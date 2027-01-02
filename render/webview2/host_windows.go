@@ -573,7 +573,6 @@ func (h *host) webViewReady(controller uintptr) {
 		release(settings)
 	}
 	var token int64
-	tok := uintptr(unsafe.Pointer(&token))
 	script := wide(documentScript())
 	call(h.webview, wvAddScriptOnCreated, uintptr(unsafe.Pointer(script)), newHandler(func(hr, _ uintptr) uintptr {
 		if failed(hr) {
@@ -585,16 +584,16 @@ func (h *host) webViewReady(controller uintptr) {
 	filter := wide(Origin + "/*")
 	call(h.webview, wvAddWebResourceFilter, uintptr(unsafe.Pointer(filter)), 0) // COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL
 	runtime.KeepAlive(filter)
-	call(h.webview, wvAddWebResourceRequest, newHandler(func(_, args uintptr) uintptr { h.resourceRequested(args); return 0 }), tok)
-	call(h.webview, wvAddWebMessageReceived, newHandler(func(_, args uintptr) uintptr { h.messageReceived(args); return 0 }), tok)
-	call(h.webview, wvAddNavigationStarting, newHandler(func(_, args uintptr) uintptr { h.navigationStarting(args); return 0 }), tok)
-	call(h.webview, wvAddNewWindowRequested, newHandler(func(_, args uintptr) uintptr { h.newWindowRequested(args); return 0 }), tok)
-	call(h.webview, wvAddTitleChanged, newHandler(func(_, _ uintptr) uintptr { h.titleChanged(); return 0 }), tok)
+	call(h.webview, wvAddWebResourceRequest, newHandler(func(_, args uintptr) uintptr { h.resourceRequested(args); return 0 }), uintptr(unsafe.Pointer(&token)))
+	call(h.webview, wvAddWebMessageReceived, newHandler(func(_, args uintptr) uintptr { h.messageReceived(args); return 0 }), uintptr(unsafe.Pointer(&token)))
+	call(h.webview, wvAddNavigationStarting, newHandler(func(_, args uintptr) uintptr { h.navigationStarting(args); return 0 }), uintptr(unsafe.Pointer(&token)))
+	call(h.webview, wvAddNewWindowRequested, newHandler(func(_, args uintptr) uintptr { h.newWindowRequested(args); return 0 }), uintptr(unsafe.Pointer(&token)))
+	call(h.webview, wvAddTitleChanged, newHandler(func(_, _ uintptr) uintptr { h.titleChanged(); return 0 }), uintptr(unsafe.Pointer(&token)))
 	call(h.webview, wvAddFullScreenChanged, newHandler(func(_, _ uintptr) uintptr {
 		h.setFullScreen(getInt(h.webview, wvGetContainsFullScreen) != 0)
 		return 0
-	}), tok)
-	call(controller, ctlAddAcceleratorKey, newHandler(func(_, args uintptr) uintptr { h.acceleratorKey(args); return 0 }), tok)
+	}), uintptr(unsafe.Pointer(&token)))
+	call(controller, ctlAddAcceleratorKey, newHandler(func(_, args uintptr) uintptr { h.acceleratorKey(args); return 0 }), uintptr(unsafe.Pointer(&token)))
 	h.applyTheme()
 	h.resize()
 	call(controller, ctlPutIsVisible, 1)
