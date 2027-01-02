@@ -518,8 +518,9 @@ final class MobileVideoPlaybackController {
 
     func suspend() {
         guard !disposed else { return }
+        let wasVisible = visible
         visible = false
-        pause()
+        pause(cancelAutoPlay: wasVisible)
     }
 
     func dispose() {
@@ -561,8 +562,11 @@ final class MobileVideoPlaybackController {
         emitState()
     }
 
-    func pause() {
+    func pause(cancelAutoPlay: Bool = true) {
         playRequested = false
+        if cancelAutoPlay && autoPlay {
+            autoPlayStarted = true
+        }
         pausedExternallyFromPlaying = false
         deactivateAudioSessionIfNeeded()
         guard !disposed else { return }

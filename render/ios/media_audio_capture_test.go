@@ -3068,16 +3068,31 @@ enum VideoFoundationChecks {
         precondition(controller.accessibilityLabel == "Opening frame")
         let token1 = backend.loads[0].token
 
-        // Prepare while offscreen must not start autoPlay or take audio session; pause while .ready still cancels buffered playback.
+        // Prepare while offscreen must not start autoPlay or take audio session.
         controller.handlePrepared(token: token1, durationMillis: 10_000)
         precondition(controller.state == .ready && controller.positionMillis == 1500 && backend.seeks == [1500] && backend.playCount == 0 && audio.activateCount == 0)
-        let readyPauseBefore = backend.pauseCount
-        controller.pause()
-        precondition(controller.state == .ready && backend.pauseCount == readyPauseBefore + 1)
 
-        // Becoming visible triggers one-shot autoPlay.
+        // Offscreen suspend before first reveal preserves one-shot autoPlay; becoming visible triggers it.
+        controller.suspend()
+        precondition(controller.state == .ready && backend.playCount == 0)
         controller.resume()
         precondition(controller.state == .playing && backend.playCount == 1 && audio.activateCount == 1 && controller.hasActiveAudioSession)
+
+        // Interruption while a new autoPlay source is still loading must cancel pending autoplay so delayed prepare stays .ready.
+        let interruptBackend = FakeVideoBackend()
+        let interruptAudio = FakeVideoAudioSession()
+        let interruptController = MobileVideoPlaybackController(appDataDirectory: appDir, backend: interruptBackend, audioSession: interruptAudio)
+        interruptController.resume()
+        interruptController.update(localPlayer)
+        precondition(interruptController.state == .loading && interruptBackend.loads.count == 1)
+        let interruptToken = interruptBackend.loads[0].token
+        interruptController.handleAudioInterruptionBegan()
+        interruptController.handlePrepared(token: interruptToken, durationMillis: 8_000)
+        precondition(interruptController.state == .ready && interruptBackend.playCount == 0 && interruptAudio.activateCount == 0)
+        let readyPauseBefore = interruptBackend.pauseCount
+        interruptController.pause()
+        precondition(interruptController.state == .ready && interruptBackend.pauseCount == readyPauseBefore + 1)
+        interruptController.dispose()
 
         // User unmutes manually; same-source refresh with unchanged model mute preserves user choice.
         controller.handleExternalMuteChange(token: token1, muted: false)
