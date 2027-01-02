@@ -73,6 +73,20 @@ func Command(payload string) (string, error) {
 	return runtime.CommandJSON(context.Background(), payload)
 }
 
+// Handle runs one renderer command directly without JSON marshaling.
+func Handle(ctx context.Context, command nativeui.Command) nativeui.Reply {
+	state.RLock()
+	runtime := state.runtime
+	state.RUnlock()
+	if runtime == nil {
+		return nativeui.Reply{
+			Version: nativeui.ProtocolVersion,
+			Error:   &nativeui.ActionError{Code: "not_started", Message: errNotStarted.Error()},
+		}
+	}
+	return runtime.Handle(ctx, command)
+}
+
 // Render draws one screen, for renderers without the command protocol.
 func Render(route, values string) (string, error) {
 	state.RLock()

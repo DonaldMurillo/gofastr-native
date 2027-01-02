@@ -847,12 +847,21 @@ private final class GofastrRTCScreenCapture {
 
     private let recorder = RPScreenRecorder.shared()
     private let context = CIContext()
+    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private static let highQualityOptions: [CIImageRepresentationOption: Any] = [
+        CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.6
+    ]
+    private static let lowQualityOptions: [CIImageRepresentationOption: Any] = [
+        CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.35
+    ]
     private let lock = NSLock()
     private var gate = GofastrRTCFrameGate()
     private var running = false
     private var generation = 0
     private var waiting: CMSampleBuffer?
     private var retryScheduled = false
+    private var preferLowQuality = false
+    private var lowQualityFrames = 0
     private let retryQueue = DispatchQueue(label: "gofastr.rtc.screen")
 
     static var isAvailable: Bool { RPScreenRecorder.shared().isAvailable }
@@ -862,6 +871,8 @@ private final class GofastrRTCScreenCapture {
         lock.lock()
         gate = GofastrRTCFrameGate()
         generation += 1
+        preferLowQuality = false
+        lowQualityFrames = 0
         let mine = generation
         lock.unlock()
         recorder.isMicrophoneEnabled = false
@@ -904,6 +915,8 @@ private final class GofastrRTCScreenCapture {
         running = false
         waiting = nil
         retryScheduled = false
+        preferLowQuality = false
+        lowQualityFrames = 0
         lock.unlock()
         // Only a capture this stage started. One that is still being asked
         // for is stopped when its answer arrives.
@@ -997,15 +1010,26 @@ private final class GofastrRTCScreenCapture {
         if scale < 1 {
             image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         }
-        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        for quality in [0.6, 0.35] {
-            let options: [CIImageRepresentationOption: Any] = [
-                CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality
-            ]
-            if let data = context.jpegRepresentation(of: image, colorSpace: space, options: options),
+        lock.lock()
+        let tryHighFirst = !preferLowQuality || lowQualityFrames >= 30
+        lock.unlock()
+        if tryHighFirst {
+            if let data = context.jpegRepresentation(of: image, colorSpace: colorSpace, options: Self.highQualityOptions),
                data.count <= GofastrRTCFrameGate.maximumFrameBytes {
+                lock.lock()
+                preferLowQuality = false
+                lowQualityFrames = 0
+                lock.unlock()
                 return data.base64EncodedString()
             }
+        }
+        if let data = context.jpegRepresentation(of: image, colorSpace: colorSpace, options: Self.lowQualityOptions),
+           data.count <= GofastrRTCFrameGate.maximumFrameBytes {
+            lock.lock()
+            preferLowQuality = true
+            lowQualityFrames = tryHighFirst ? 1 : (lowQualityFrames + 1)
+            lock.unlock()
+            return data.base64EncodedString()
         }
         return nil
     }
@@ -3209,18 +3233,32 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             if (typeof b64 !== 'string' || !b64 || b64.length > MAX_FRAME_CHARS) { frameDone(); return; }
             k.busy = true;
             try {
-              const bin = atob(b64);
-              const u = new Uint8Array(bin.length);
-              for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
-              const bmp = await createImageBitmap(new Blob([u], { type: 'image/jpeg' }));
-              try {
-                if (S.screen === k && bmp.width > 0 && bmp.height > 0 && bmp.width <= MAX_EDGE && bmp.height <= MAX_EDGE) {
-                  if (k.c.width !== bmp.width || k.c.height !== bmp.height) { k.c.width = bmp.width; k.c.height = bmp.height; }
-                  k.g.drawImage(bmp, 0, 0);
+              if (typeof Image === 'function') {
+                const img = new Image();
+                img.src = 'data:image/jpeg;base64,' + b64;
+                if (typeof img.decode === 'function') {
+                  await img.decode();
+                } else {
+                  await new Promise((res, rej) => { img.onload = res; img.onerror = rej; });
+                }
+                if (S.screen === k && img.naturalWidth > 0 && img.naturalHeight > 0 && img.naturalWidth <= MAX_EDGE && img.naturalHeight <= MAX_EDGE) {
+                  if (k.c.width !== img.naturalWidth || k.c.height !== img.naturalHeight) { k.c.width = img.naturalWidth; k.c.height = img.naturalHeight; }
+                  k.g.drawImage(img, 0, 0);
                   k.drawn = true;
                   k.emit();
                 }
-              } finally { bmp.close(); }
+              } else {
+                const u = typeof Uint8Array.fromBase64 === 'function' ? Uint8Array.fromBase64(b64) : Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+                const bmp = await createImageBitmap(new Blob([u], { type: 'image/jpeg' }));
+                try {
+                  if (S.screen === k && bmp.width > 0 && bmp.height > 0 && bmp.width <= MAX_EDGE && bmp.height <= MAX_EDGE) {
+                    if (k.c.width !== bmp.width || k.c.height !== bmp.height) { k.c.width = bmp.width; k.c.height = bmp.height; }
+                    k.g.drawImage(bmp, 0, 0);
+                    k.drawn = true;
+                    k.emit();
+                  }
+                } finally { bmp.close(); }
+              }
             } catch (_) {} finally {
               k.busy = false;
               frameDone();

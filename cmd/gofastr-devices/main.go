@@ -26,5 +26,6 @@ func main() {
 		Stop:    devicesnative.Stop,
 		Root:    devicesnative.Root,
 		Command: devicesnative.Command,
+		Handle:  devicesnative.Handle,
 	}))
 }

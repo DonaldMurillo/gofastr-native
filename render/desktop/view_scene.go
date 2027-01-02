@@ -29,7 +29,7 @@ func (s *scene) placeView(item placedNode) {
 	host.setSafeAreaTop(s.safeAreaTop)
 	host.update(content, viewSize{float64(box.Dx()), float64(box.Dy())}, slotSizes)
 	host.moved = false
-	s.items = append(s.items, item)
+	s.appendItem(item)
 	if !host.hasSlots() {
 		return
 	}

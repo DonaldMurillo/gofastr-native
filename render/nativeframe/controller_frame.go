@@ -104,6 +104,107 @@ func (c *Controller) mainLen() int {
 	return len(c.stack)
 }
 
+func buildRowMoves(level int, s *session) map[string]RowMoveTargets {
+	rows := s.screen.List.Rows
+	var moves map[string]RowMoveTargets
+	var seenNoMove map[string]struct{}
+	for i, row := range rows {
+		if row.ID == "" || row.Disabled {
+			continue
+		}
+		if _, dup := moves[row.ID]; dup {
+			continue
+		}
+		if _, dup := seenNoMove[row.ID]; dup {
+			continue
+		}
+		var up, down *RowMoveTarget
+		if i > 0 && !rows[i-1].Disabled && rows[i-1].ID != "" {
+			up = &RowMoveTarget{level: level, serial: s.serial, row: row.ID, neighbor: rows[i-1].ID, offset: -1}
+		}
+		if i+1 < len(rows) && !rows[i+1].Disabled && rows[i+1].ID != "" {
+			down = &RowMoveTarget{level: level, serial: s.serial, row: row.ID, neighbor: rows[i+1].ID, offset: 1}
+		}
+		if up != nil || down != nil {
+			if moves == nil {
+				moves = make(map[string]RowMoveTargets, len(rows))
+			}
+			moves[row.ID] = RowMoveTargets{Up: up, Down: down}
+		} else if len(rows) > 1 {
+			if seenNoMove == nil {
+				seenNoMove = make(map[string]struct{})
+			}
+			seenNoMove[row.ID] = struct{}{}
+		}
+	}
+	return moves
+}
+
+func (c *Controller) populatePaneList(level, selected int, s *session, list *ListView) {
+	if len(s.screen.List.Sections) != 0 {
+		list.Key = fmt.Sprint(s.listKey)
+	}
+	list.Selected = selected
+	list.Loading = s.loading
+	if list.Grid != nil {
+		list.Grid.Key = s.gridKey
+		list.Grid.Focused = s.gridFocus
+	}
+	if list.Reorder {
+		list.Selected = rowIndex(s.screen.List, s.selectedID)
+		if c.reorderList(level) == s {
+			list.MoveUp = s.moveTarget(level, -1)
+			list.MoveDown = s.moveTarget(level, 1)
+			if s.screen.List.ReorderAction != "" {
+				list.RowMoves = buildRowMoves(level, s)
+			}
+		}
+	}
+	// The query being typed shows instead of the opened one.
+	if list.Search != nil {
+		if value, ok := s.pending[list.Search.Key]; ok {
+			list.Search.Value = value
+		}
+	}
+	for i := range list.Filters {
+		if value, ok := s.pending[list.Filters[i].Key]; ok {
+			list.Filters[i].Value = value
+		}
+	}
+	if len(s.picked) > 0 {
+		picked := make(map[string]struct{}, len(s.picked))
+		for _, id := range s.picked {
+			picked[id] = struct{}{}
+		}
+		for i, row := range s.screen.List.OrderedRows() {
+			if _, ok := picked[row.ID]; ok {
+				list.Chosen = append(list.Chosen, i)
+			}
+		}
+	}
+}
+
+func populatePaneForm(s *session, pane *PaneView) {
+	pane.Form.Key = pane.Key
+	pane.Form.Version = s.version
+	editor := s.editor
+	if editor != nil && editor.Message != "" && s.revision > s.reported {
+		quiet := *editor
+		quiet.Message = ""
+		editor = &quiet
+	}
+	pane.Form.Status = formStatus(*s.screen.Form, editor, s.changed, s.message)
+	for i := range pane.Form.Fields {
+		field := &pane.Form.Fields[i]
+		if field.Kind == nativeui.FieldSecureText {
+			field.Value = s.secure[field.Key].value
+		} else if value, ok := s.values[field.Key]; ok {
+			field.Value = value
+		}
+		field.Error = s.errors[field.Key]
+	}
+}
+
 func (c *Controller) pane(level, selected int) PaneView {
 	s := c.stack[level]
 	pane := c.renderer.mapScreen(s.screen, s.media, s.tableOrder, s.picked)
@@ -117,68 +218,10 @@ func (c *Controller) pane(level, selected int) PaneView {
 		pane.FileDrop = &FileDropTarget{level: level, serial: s.serial, revision: s.revision, action: s.screen.FileDropAction}
 	}
 	if list := pane.List; list != nil {
-		if len(s.screen.List.Sections) != 0 {
-			list.Key = fmt.Sprint(s.listKey)
-		}
-		list.Selected = selected
-		list.Loading = s.loading
-		if list.Grid != nil {
-			list.Grid.Key = s.gridKey
-			list.Grid.Focused = s.gridFocus
-		}
-		if list.Reorder {
-			list.Selected = rowIndex(s.screen.List, s.selectedID)
-			if c.reorderList(level) == s {
-				list.MoveUp = s.moveTarget(level, -1)
-				list.MoveDown = s.moveTarget(level, 1)
-				for _, row := range s.screen.List.Rows {
-					up := s.moveTargetFor(level, row.ID, -1)
-					down := s.moveTargetFor(level, row.ID, 1)
-					if up != nil || down != nil {
-						if list.RowMoves == nil {
-							list.RowMoves = make(map[string]RowMoveTargets)
-						}
-						list.RowMoves[row.ID] = RowMoveTargets{Up: up, Down: down}
-					}
-				}
-			}
-		}
-		// The query being typed shows instead of the opened one.
-		if list.Search != nil {
-			if value, ok := s.pending[list.Search.Key]; ok {
-				list.Search.Value = value
-			}
-		}
-		for i := range list.Filters {
-			if value, ok := s.pending[list.Filters[i].Key]; ok {
-				list.Filters[i].Value = value
-			}
-		}
-		for i, row := range s.screen.List.OrderedRows() {
-			if slices.Contains(s.picked, row.ID) {
-				list.Chosen = append(list.Chosen, i)
-			}
-		}
+		c.populatePaneList(level, selected, s, list)
 	}
 	if pane.Form != nil {
-		pane.Form.Key = pane.Key
-		pane.Form.Version = s.version
-		editor := s.editor
-		if editor != nil && editor.Message != "" && s.revision > s.reported {
-			quiet := *editor
-			quiet.Message = ""
-			editor = &quiet
-		}
-		pane.Form.Status = formStatus(*s.screen.Form, editor, s.changed, s.message)
-		for i := range pane.Form.Fields {
-			field := &pane.Form.Fields[i]
-			if field.Kind == nativeui.FieldSecureText {
-				field.Value = s.secure[field.Key].value
-			} else if value, ok := s.values[field.Key]; ok {
-				field.Value = value
-			}
-			field.Error = s.errors[field.Key]
-		}
+		populatePaneForm(s, &pane)
 	}
 	return pane
 }

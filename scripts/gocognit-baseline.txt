@@ -179,7 +179,6 @@ render/desktop/gpu.go (*gpuWindow).handleKeys 44
 render/desktop/gpu.go (*gpuWindow).refresh 31
 render/desktop/icon.go appendPath 100
 render/desktop/icon.go parseIcon 29
-render/desktop/scene.go (*scene).layout 36
 render/desktop/scene.go (*scene).place 29
 render/desktop/scene.go (*scene).set 41
 render/desktop/screens_controls.go (*screens).bodyNodes 30
@@ -234,7 +233,6 @@ render/linux/sections.go buildListItems 38
 render/linux/window_linux.go makeHandlers 112
 render/nativeframe/controller_actions.go (*Controller).complete 120
 render/nativeframe/controller_actions.go (*Controller).runAction 28
-render/nativeframe/controller_frame.go (*Controller).pane 54
 render/nativeframe/controller_lifecycle.go (*Controller).sendHello 27
 render/nativeframe/controller_lifecycle.go omitLegacyOperation 28
 render/nativeframe/controller_presentation.go (*Controller).apply 51
@@ -266,15 +264,14 @@ render/windows/files_windows.go (*fileWindow).streamFile 31
 render/windows/form_windows.go (*window).createForm 30
 render/windows/form_windows.go (*window).formCommand 26
 render/windows/form_windows.go (*window).layoutForm 52
-render/windows/grid_windows.go (*window).updateGrid 45
 render/windows/media_windows.go (*window).updateMedia 29
 render/windows/media_windows.go mediaProc 27
 render/windows/present_windows.go (*window).checkDialog 26
 render/windows/shortcuts_windows.go (*window).shortcutPane 26
-render/windows/table_windows.go (*window).updateTable 42
+render/windows/table_windows.go (*window).updateTable 31
 render/windows/window_events_windows.go (*window).command 36
 render/windows/window_events_windows.go (*window).destroy 36
-render/windows/window_events_windows.go (*window).notify 58
+render/windows/window_events_windows.go (*window).notify 54
 render/windows/window_events_windows.go (*window).subclassed 36
 render/windows/window_events_windows.go (*window).translate 61
 render/windows/window_events_windows.go windowProc 54

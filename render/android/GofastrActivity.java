@@ -2316,7 +2316,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private boolean clipboardWindowFocused(Frame f) {
         return foreground && !destroyed && !isFinishing() && f == current && !f.retired
-            && !navigationPending && presentation == null && f.scroll.isAttachedToWindow() && f.scroll.hasWindowFocus();
+            && !navigationPending && presentation == null && f.displayRoot().isAttachedToWindow() && f.displayRoot().hasWindowFocus();
     }
     private ClipboardAccess.Owner clipboardOwner(Frame f) {
         if (!clipboardWindowFocused(f)) return null;
@@ -2564,8 +2564,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject update=response.optJSONObject("screen");
         if(update!=null) { f.screen=update; f.viewRevision=0; if(!f.screen.has("form"))f.values=JSON.values(update.optJSONObject("values")); f.update(); toolbar(); }
         Map<String,String> effects=JSON.values(reply.optJSONObject("effectIds"));
-        if(response.has("haptic")) { f.scroll.performHapticFeedback(android.os.Build.VERSION.SDK_INT>=30?android.view.HapticFeedbackConstants.CONFIRM:android.view.HapticFeedbackConstants.VIRTUAL_KEY); ack(reply,effects.get("haptic"),"haptics/v1","completed"); }
-        if(response.has("announcement")) { f.status(response.optString("announcement"));f.scroll.announceForAccessibility(response.optString("announcement")); ack(reply,effects.get("announcement"),"announcement/v1","completed"); }
+        if(response.has("haptic")) { f.displayRoot().performHapticFeedback(android.os.Build.VERSION.SDK_INT>=30?android.view.HapticFeedbackConstants.CONFIRM:android.view.HapticFeedbackConstants.VIRTUAL_KEY); ack(reply,effects.get("haptic"),"haptics/v1","completed"); }
+        if(response.has("announcement")) { f.status(response.optString("announcement"));f.displayRoot().announceForAccessibility(response.optString("announcement")); ack(reply,effects.get("announcement"),"announcement/v1","completed"); }
         if (response.has("composerInsert") && composerGeneration == f.composerGeneration
                 && f.instance.equals(reply.optString("instance", f.instance))) f.insertIntoComposer(response.optJSONObject("composerInsert"));
         if(response.has("share")) services.shareText(response.optString("share"),result->ack(reply,effects.get("share"),"share/v1",result.optString("status")));
@@ -3340,6 +3340,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         boolean composerSending, didInitialAutoScroll, composerAutoScrollPending, composerCardMode, composerMultilineMode;
         View displayRoot() {
             if (composerHost != null) return composerHost;
+            if (virtualListHost != null) return virtualListHost;
             return fullBleedHost != null ? fullBleedHost : scroll;
         }
         final RichText richText=new RichText();
@@ -3358,6 +3359,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         FormControls.ProgressControl progressControl;
         final Map<String,ComponentSlot> components=new LinkedHashMap<>();
         final SectionedLists listRenderer=new SectionedLists();
+        LinearLayout virtualListHost, virtualListTop, virtualFooterBox;
+        ListView virtualListView;
+        TextView virtualListHeader;
+        VirtualListAdapter virtualListAdapter;
         MediaContent legacy;
         Tables tableView;
         VideoPlayer video;
@@ -3886,7 +3891,538 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 @Override public void styleIcon(TextView view, String iconName, boolean disabled) { view.setCompoundDrawables(appearance.icon(iconName, disabled ? muted() : accent(), 22), null, null, null); }
             };
         }
-        private void renderList(JSONObject list) {
+        private static final int VIRTUAL_LIST_THRESHOLD = 40;
+
+        private boolean isVirtualListScreen(JSONObject list) {
+            if (list == null || list.optJSONObject("grid") != null || screen == null) return false;
+            if (screen.optJSONObject("form") != null || screen.optJSONObject("table") != null
+                    || screen.optJSONObject("view") != null || screen.optJSONObject("composer") != null
+                    || screen.has("loadEarlier") || screen.has("scrollTo")) return false;
+            if (!screen.optString("text").isEmpty()) return false;
+            JSONArray rich = screen.optJSONArray("richText");
+            if (rich != null && rich.length() > 0) return false;
+            if (JSON.array(screen, "media").length() > 0 || JSON.array(screen, "components").length() > 0) return false;
+            return virtualListHost != null || SectionedLists.totalRowCount(list) >= VIRTUAL_LIST_THRESHOLD;
+        }
+
+        void syncVirtualListInteractive(boolean interactive) {
+            if (virtualListAdapter != null && virtualListAdapter.setInteractive(interactive)) {
+                virtualListAdapter.notifyDataSetChanged();
+            }
+        }
+
+        private void ensureVirtualListHost() {
+            if (virtualListHost != null) return;
+            virtualListHost = column();
+            virtualListHost.setPadding(dp(20), dp(12), dp(20), 0);
+            identify(virtualListHost, "native.screen");
+
+            virtualListTop = column();
+            // Reparent existing top chrome (heading, prompt, status, search, filters, tools) above ListView
+            // so EditText search retains focus and cursor state without nesting ListView in ScrollView.
+            int rowsIndex = content.indexOfChild(rows);
+            int moveCount = rowsIndex >= 0 ? rowsIndex : content.getChildCount();
+            List<View> headerChildren = new ArrayList<>(moveCount);
+            for (int i = 0; i < moveCount; i++) {
+                headerChildren.add(content.getChildAt(i));
+            }
+            for (View child : headerChildren) {
+                content.removeView(child);
+                virtualListTop.addView(child);
+            }
+            VirtualListControls controls = new VirtualListControls();
+            controls.addView(virtualListTop, new FrameLayout.LayoutParams(-1, -2));
+            virtualListHost.addView(controls, new LinearLayout.LayoutParams(-1, -2));
+
+            virtualListView = new ListView(GofastrActivity.this);
+            virtualListView.setDivider(null);
+            virtualListView.setDividerHeight(0);
+            virtualListView.setSelector(new ColorDrawable(Color.TRANSPARENT));
+            virtualListView.setClipToPadding(false);
+            virtualListView.setPadding(0, 0, 0, dp(28));
+            virtualListView.setItemsCanFocus(true);
+
+            virtualFooterBox = column();
+            virtualListView.addFooterView(virtualFooterBox, null, false);
+
+            virtualListAdapter = new VirtualListAdapter();
+            virtualListView.setAdapter(virtualListAdapter);
+            virtualListHost.addView(virtualListView, new LinearLayout.LayoutParams(-1, 0, 1f));
+            listRenderer.setInteractiveListener(this::syncVirtualListInteractive);
+        }
+
+        private void teardownVirtualListHost() {
+            if (virtualListHost == null) return;
+            listRenderer.setInteractiveListener(null);
+            if (virtualListHeader != null && virtualListHeader.getParent() == virtualListTop) {
+                virtualListTop.removeView(virtualListHeader);
+            }
+            if (virtualListTop != null) {
+                int insertAt = content.indexOfChild(rows);
+                if (insertAt < 0) insertAt = content.getChildCount();
+                int count = virtualListTop.getChildCount();
+                List<View> children = new ArrayList<>(count);
+                for (int i = 0; i < count; i++) children.add(virtualListTop.getChildAt(i));
+                virtualListTop.removeAllViews();
+                for (View child : children) {
+                    content.addView(child, insertAt++);
+                }
+            }
+            virtualListHost.removeAllViews();
+            virtualListHost = null;
+            virtualListTop = null;
+            virtualFooterBox = null;
+            virtualListView = null;
+            virtualListHeader = null;
+            virtualListAdapter = null;
+        }
+
+        /** The controls above a virtual list. They scroll by themselves past half the height, so the rows stay in reach. */
+        private final class VirtualListControls extends ScrollView {
+            VirtualListControls() { super(GofastrActivity.this); }
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                super.onMeasure(widthSpec, View.MeasureSpec.getMode(heightSpec) == View.MeasureSpec.UNSPECIFIED ? heightSpec
+                        : View.MeasureSpec.makeMeasureSpec(View.MeasureSpec.getSize(heightSpec) / 2, View.MeasureSpec.AT_MOST));
+            }
+        }
+
+        /** Like captureReadingPlace, for a list whose rows out of view have no view. */
+        ReadingPlace captureVirtualPlace() {
+            ListView area = virtualListView;
+            if (area == null || !area.isLaidOut() || area.getChildCount() == 0) return null;
+            int first = area.getFirstVisiblePosition(), edge = area.getPaddingTop();
+            if (first == 0 && area.getChildAt(0).getTop() >= edge) return null;
+            List<SectionedLists.FlatItem> items = virtualListAdapter.items;
+            String[] ids = virtualRowIds(items);
+            int[] tops = new int[ids.length], heights = new int[ids.length];
+            for (int i = 0, at = 0; i < items.size(); i++) {
+                if (items.get(i).kind != SectionedLists.FlatItem.KIND_ROW) continue;
+                View child = i < first ? null : area.getChildAt(i - first);
+                if (child != null) {
+                    tops[at] = child.getTop() - edge;
+                    heights[at] = child.getHeight();
+                }
+                at++;
+            }
+            int viewport = area.getHeight() - edge - area.getPaddingBottom();
+            int anchor = DragBoard.anchorIndex(tops, heights, viewport);
+            return anchor < 0 ? null : new ReadingPlace(ids, tops, heights, viewport, anchor);
+        }
+        String[] virtualRowIds(List<SectionedLists.FlatItem> items) {
+            List<String> ids = new ArrayList<>();
+            for (SectionedLists.FlatItem item : items) if (item.kind == SectionedLists.FlatItem.KIND_ROW) ids.add(item.rowId);
+            return ids.toArray(new String[0]);
+        }
+        int virtualPosition(List<SectionedLists.FlatItem> items, String rowId) {
+            for (int i = 0; i < items.size(); i++) {
+                if (items.get(i).kind == SectionedLists.FlatItem.KIND_ROW && rowId.equals(items.get(i).rowId)) return i;
+            }
+            return -1;
+        }
+        /** Keeps the anchor row in place. ListView alone keeps the position, which another row may hold after a refresh. */
+        void restoreVirtualPlace(ReadingPlace place, List<SectionedLists.FlatItem> before, List<SectionedLists.FlatItem> after) {
+            if (place == null) return;
+            String[] now = virtualRowIds(after);
+            Set<String> there = new HashSet<>(Arrays.asList(now));
+            boolean[] present = new boolean[place.ids.length];
+            for (int i = 0; i < present.length; i++) present[i] = there.contains(place.ids[i]);
+            int anchor = DragBoard.keptAnchorIndex(place.ids, place.tops, place.heights, place.viewport, now, present);
+            if (anchor < 0) return;
+            int position = virtualPosition(after, place.ids[anchor]);
+            if (position != virtualPosition(before, place.ids[anchor])) virtualListView.setSelectionFromTop(position, place.tops[anchor]);
+        }
+
+        private void renderVirtualList(JSONObject list, ReadingPlace place) {
+            ensureVirtualListHost();
+            rows.removeAllViews();
+            rowViews.clear();
+
+            String headerText = list.optString("header");
+            if (!headerText.isEmpty()) {
+                if (virtualListHeader == null) {
+                    virtualListHeader = sectionLabel(headerText);
+                    virtualListHeader.setPadding(dp(4), dp(12), dp(4), dp(12));
+                    virtualListTop.addView(virtualListHeader);
+                } else {
+                    virtualListHeader.setText(headerText);
+                    virtualListHeader.setVisibility(View.VISIBLE);
+                }
+            } else if (virtualListHeader != null) {
+                virtualListHeader.setVisibility(View.GONE);
+            }
+
+            List<JSONObject> orderedRows = new ArrayList<>();
+            List<SectionedLists.FlatItem> flatItems = SectionedLists.flattenItems(list, orderedRows);
+            JSONObject selection = list.optJSONObject("selection");
+            LinkedHashSet<String> selected = SectionedLists.reconcileSelection(selection, orderedRows, values);
+            String selectionKey = selection == null ? "" : selection.optString("key");
+            boolean showSelection = selection != null && (selectionMode || !selected.isEmpty());
+            String reorderAction = JSON.array(list, "sections").length() > 0 ? "" : list.optString("reorderAction");
+
+            virtualFooterBox.removeAllViews();
+            if (orderedRows.isEmpty() && !list.optString("empty").isEmpty()) {
+                LinearLayout empty = column();
+                appearance.apply(empty, Appearance.Tone.SURFACE);
+                empty.setGravity(Gravity.CENTER);
+                empty.setPadding(dp(24), dp(36), dp(24), dp(36));
+                TextView symbol = text("", 24);
+                symbol.setCompoundDrawables(null, appearance.icon("notes", accent(), 32), null, null);
+                symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                empty.addView(symbol);
+                String[] message = list.optString("empty").split("\n", 2);
+                TextView heading = text(message[0], 18);
+                heading.setTypeface(null, Typeface.BOLD);
+                heading.setGravity(Gravity.CENTER);
+                empty.addView(heading);
+                if (message.length > 1) {
+                    TextView hint = text(message[1], 14);
+                    appearance.apply(hint, Appearance.Tone.SECONDARY);
+                    hint.setGravity(Gravity.CENTER);
+                    empty.addView(hint);
+                }
+                virtualFooterBox.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+            }
+
+            String footerText = list.optString("footer");
+            if (!footerText.isEmpty()) {
+                TextView footer = text(footerText, 12);
+                appearance.apply(footer, Appearance.Tone.SECONDARY);
+                footer.setPadding(dp(4), dp(16), dp(4), dp(8));
+                virtualFooterBox.addView(footer);
+            }
+            JSONObject paging = list.optJSONObject("paging");
+            if (paging != null && !paging.optString("next").isEmpty()) {
+                String pagingKey = paging.optString("key");
+                String next = paging.optString("next");
+                virtualFooterBox.addView(button(paging.optString("label"), "native.paging", v -> {
+                    values.put(pagingKey, next);
+                    revision++;
+                    refresh(Frame.this);
+                }));
+            }
+
+            List<SectionedLists.FlatItem> before = virtualListAdapter.items;
+            virtualListAdapter.update(flatItems, showSelection, selectionKey, selected, reorderAction, GofastrActivity.this.canAct(Frame.this));
+            restoreVirtualPlace(place, before, flatItems);
+        }
+
+        private final class VirtualRowHolder {
+            final FrameLayout container;
+            final LinearLayout line;
+            final CheckBox checkBox;
+            final TextView icon;
+            final LinearLayout labels;
+            final TextView title;
+            final TextView subtitle;
+            final TextView metadata;
+            final Button moveUp;
+            final Button moveDown;
+            final Button more;
+            final TextView chevron;
+            boolean bindingCheck;
+            String rowId = "";
+            boolean enabled = true;
+
+            VirtualRowHolder(boolean withSwipe) {
+                container = new FrameLayout(GofastrActivity.this);
+                container.setPadding(0, 0, 0, dp(8));
+                line = row();
+                line.setMinimumHeight(dp(80));
+                line.setPadding(dp(12), dp(4), dp(4), dp(4));
+
+                checkBox = new CheckBox(GofastrActivity.this);
+                appearance.apply(checkBox, Appearance.Tone.BODY);
+                line.addView(checkBox);
+
+                icon = text("", 18);
+                icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                icon.setPadding(0, 0, dp(12), 0);
+                line.addView(icon);
+
+                labels = column();
+                title = text("", 17);
+                title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                title.setPadding(dp(4), dp(4), dp(4), dp(3));
+                labels.addView(title);
+
+                subtitle = text("", 14);
+                appearance.apply(subtitle, Appearance.Tone.SECONDARY);
+                subtitle.setMaxLines(2);
+                subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                subtitle.setPadding(dp(4), dp(2), dp(4), dp(2));
+                labels.addView(subtitle);
+
+                metadata = text("", 12);
+                appearance.apply(metadata, Appearance.Tone.SECONDARY);
+                metadata.setPadding(dp(4), dp(5), dp(4), dp(2));
+                labels.addView(metadata);
+
+                labels.setPadding(dp(4), dp(8), dp(4), dp(10));
+                line.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+
+                moveUp = button("Move up", "", v -> {});
+                line.addView(moveUp);
+                moveDown = button("Move down", "", v -> {});
+                line.addView(moveDown);
+
+                more = iconButton("Actions", "more", "", v -> {});
+                line.addView(more);
+
+                chevron = text("", 16);
+                chevron.setCompoundDrawables(appearance.icon("chevron", muted(), 18), null, null, null);
+                chevron.setPadding(dp(8), 0, dp(12), 0);
+                chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                line.addView(chevron);
+
+                if (!withSwipe) {
+                    container.addView(line, new FrameLayout.LayoutParams(-1, -2));
+                }
+            }
+        }
+
+        private void restoreVirtualListFocus(SectionedLists.FocusTarget keyboardFocus,
+                                             SectionedLists.FocusTarget accessibilityFocus) {
+            if (virtualListView == null) return;
+            restoreVirtualListTarget(keyboardFocus, false);
+            restoreVirtualListTarget(accessibilityFocus, true);
+        }
+
+        private void restoreVirtualListTarget(SectionedLists.FocusTarget target, boolean accessibility) {
+            if (target == null || virtualListView == null) return;
+            int count = virtualListView.getChildCount();
+            for (int i = 0; i < count; i++) {
+                View child = virtualListView.getChildAt(i);
+                if (child == null || !(child.getTag() instanceof VirtualRowHolder)) continue;
+                VirtualRowHolder holder = (VirtualRowHolder) child.getTag();
+                if (!target.rowId.equals(holder.rowId)) continue;
+                SectionedLists.restoreTarget(
+                        holder.labels, holder.checkBox, holder.more, holder.moveUp, holder.moveDown,
+                        holder.enabled, target, accessibility);
+                return;
+            }
+        }
+
+        private final class VirtualListAdapter extends BaseAdapter {
+            private static final int TYPE_SECTION = 0;
+            private static final int TYPE_ROW = 1;
+            private static final int TYPE_SWIPE_ROW = 2;
+
+            private List<SectionedLists.FlatItem> items = Collections.emptyList();
+            private boolean showSelection;
+            private String selectionKey = "";
+            private LinkedHashSet<String> selected = new LinkedHashSet<>();
+            private String reorderAction = "";
+            private boolean interactive = true;
+
+            void update(List<SectionedLists.FlatItem> nextItems, boolean showSelection,
+                        String selectionKey, LinkedHashSet<String> selected,
+                        String reorderAction, boolean interactive) {
+                SectionedLists.FocusTarget keyboardFocus = listRenderer.captureKeyboardFocus(virtualListView);
+                SectionedLists.FocusTarget accessibilityFocus = listRenderer.captureAccessibilityFocus(virtualListView);
+                this.items = nextItems;
+                this.showSelection = showSelection;
+                this.selectionKey = selectionKey;
+                this.selected = selected;
+                this.reorderAction = reorderAction == null ? "" : reorderAction;
+                this.interactive = interactive;
+                notifyDataSetChanged();
+                if (virtualListView != null && (keyboardFocus != null || accessibilityFocus != null)) {
+                    virtualListView.post(() -> restoreVirtualListFocus(keyboardFocus, accessibilityFocus));
+                }
+            }
+
+            boolean setInteractive(boolean next) {
+                if (this.interactive == next) return false;
+                this.interactive = next;
+                return true;
+            }
+
+            @Override public int getCount() { return items.size(); }
+            @Override public Object getItem(int position) { return items.get(position); }
+            @Override public long getItemId(int position) { return position; }
+            @Override public int getViewTypeCount() { return 3; }
+
+            @Override public int getItemViewType(int position) {
+                SectionedLists.FlatItem entry = items.get(position);
+                if (entry.kind == SectionedLists.FlatItem.KIND_SECTION) return TYPE_SECTION;
+                JSONArray trailing = JSON.array(entry.row, "trailingActions");
+                JSONArray leading = JSON.array(entry.row, "leadingActions");
+                return (trailing.length() + leading.length() > 0) ? TYPE_SWIPE_ROW : TYPE_ROW;
+            }
+
+            @Override public View getView(int position, View convertView, ViewGroup parent) {
+                SectionedLists.FlatItem entry = items.get(position);
+                int type = getItemViewType(position);
+                if (type == TYPE_SECTION) {
+                    TextView heading;
+                    if (convertView instanceof TextView) {
+                        heading = (TextView) convertView;
+                    } else {
+                        heading = sectionLabel("");
+                        heading.setPadding(dp(4), dp(16), dp(4), dp(8));
+                        SectionedLists.markAccessibilityHeading(heading);
+                    }
+                    heading.setText(entry.sectionHeader);
+                    identify(heading, "native.section." + entry.sectionId);
+                    return heading;
+                }
+
+                JSONObject item = entry.row;
+                String id = entry.rowId;
+                String titleText = item.optString("title");
+                boolean disabled = item.optBoolean("disabled");
+                boolean withSwipe = (type == TYPE_SWIPE_ROW);
+
+                VirtualRowHolder holder;
+                if (convertView != null && convertView.getTag() instanceof VirtualRowHolder) {
+                    holder = (VirtualRowHolder) convertView.getTag();
+                } else {
+                    holder = new VirtualRowHolder(withSwipe);
+                    holder.container.setTag(holder);
+                }
+                holder.rowId = id;
+                holder.enabled = !disabled;
+
+                appearance.apply(holder.line, Appearance.Tone.SURFACE);
+
+                if (showSelection) {
+                    holder.checkBox.setVisibility(View.VISIBLE);
+                    holder.bindingCheck = true;
+                    holder.checkBox.setOnCheckedChangeListener(null);
+                    holder.checkBox.setChecked(selected.contains(id));
+                    holder.checkBox.setEnabled(!disabled);
+                    holder.checkBox.setContentDescription("Select " + titleText);
+                    identify(holder.checkBox, "native.selection." + id);
+                    holder.bindingCheck = false;
+                    holder.checkBox.setOnCheckedChangeListener((view, checked) -> {
+                        if (holder.bindingCheck) return;
+                        if (checked) selected.add(id);
+                        else selected.remove(id);
+                        values.put(selectionKey, SectionedLists.encodeSelection(selected));
+                        revision++;
+                    });
+                } else {
+                    holder.checkBox.setVisibility(View.GONE);
+                    holder.checkBox.setOnCheckedChangeListener(null);
+                }
+
+                String iconName = item.optString("icon");
+                if (!iconName.isEmpty()) {
+                    holder.icon.setVisibility(View.VISIBLE);
+                    holder.icon.setCompoundDrawables(appearance.icon(iconName, accent(), 24), null, null, null);
+                } else {
+                    holder.icon.setVisibility(View.GONE);
+                    holder.icon.setCompoundDrawables(null, null, null, null);
+                }
+
+                holder.title.setText(titleText);
+                String subtitleText = item.optString("subtitle");
+                if (!subtitleText.isEmpty()) {
+                    holder.subtitle.setVisibility(View.VISIBLE);
+                    holder.subtitle.setText(subtitleText);
+                } else {
+                    holder.subtitle.setVisibility(View.GONE);
+                }
+                String metadataText = item.optString("metadata");
+                if (!metadataText.isEmpty()) {
+                    holder.metadata.setVisibility(View.VISIBLE);
+                    holder.metadata.setText(metadataText);
+                } else {
+                    holder.metadata.setVisibility(View.GONE);
+                }
+
+                holder.labels.setEnabled(!disabled);
+                holder.labels.setFocusable(!disabled);
+                identify(holder.labels, "native.row." + id);
+                String destination = item.optString("destination");
+                holder.labels.setOnClickListener(v -> {
+                    if (!disabled) navigate(destination);
+                });
+
+                boolean reorderable = !reorderAction.isEmpty();
+                if (reorderable) {
+                    boolean canUp = !entry.upNeighbor.isEmpty();
+                    boolean canDown = !entry.downNeighbor.isEmpty();
+                    holder.moveUp.setVisibility(View.VISIBLE);
+                    holder.moveUp.setContentDescription("Move " + titleText + " up");
+                    identify(holder.moveUp, "native.row.moveUp." + id);
+                    holder.moveUp.setEnabled(interactive && canUp);
+                    holder.moveUp.setOnClickListener(v -> {
+                        if (!GofastrActivity.this.canAct(Frame.this) || !canUp) return;
+                        if (v.isFocused()) listRenderer.rememberRowFocus(id);
+                        Map<String, String> extra = new LinkedHashMap<>();
+                        extra.put("row", id);
+                        extra.put("moveBefore", entry.upNeighbor);
+                        action(Frame.this, reorderAction, extra, listRenderer::clearPendingFocus);
+                    });
+
+                    holder.moveDown.setVisibility(View.VISIBLE);
+                    holder.moveDown.setContentDescription("Move " + titleText + " down");
+                    identify(holder.moveDown, "native.row.moveDown." + id);
+                    holder.moveDown.setEnabled(interactive && canDown);
+                    holder.moveDown.setOnClickListener(v -> {
+                        if (!GofastrActivity.this.canAct(Frame.this) || !canDown) return;
+                        if (v.isFocused()) listRenderer.rememberRowFocus(id);
+                        Map<String, String> extra = new LinkedHashMap<>();
+                        extra.put("row", id);
+                        extra.put("moveAfter", entry.downNeighbor);
+                        action(Frame.this, reorderAction, extra, listRenderer::clearPendingFocus);
+                    });
+                } else {
+                    holder.moveUp.setVisibility(View.GONE);
+                    holder.moveDown.setVisibility(View.GONE);
+                }
+
+                if (withSwipe) {
+                    JSONArray trailing = JSON.array(item, "trailingActions");
+                    JSONArray leading = JSON.array(item, "leadingActions");
+                    ArrayList<JSONObject> menuActions = new ArrayList<>(leading.length() + trailing.length());
+                    for (int j = 0; j < leading.length(); j++) menuActions.add(leading.optJSONObject(j));
+                    for (int j = 0; j < trailing.length(); j++) menuActions.add(trailing.optJSONObject(j));
+                    if (holder.line.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) holder.line.getParent()).removeView(holder.line);
+                    }
+                    holder.container.removeAllViews();
+                    SwipeRow swipe = new SwipeRow(GofastrActivity.this, holder.line, id, leading, trailing,
+                            () -> GofastrActivity.this.canAct(Frame.this) && !selectionMode && !disabled,
+                            selectedAction -> {
+                                listRenderer.rememberRowFocus(id);
+                                action(Frame.this, selectedAction.optString("id"), Collections.singletonMap("row", id), listRenderer::clearPendingFocus);
+                            },
+                            opened -> {
+                                if (revealedRow != null && revealedRow != opened) revealedRow.close();
+                                revealedRow = opened;
+                            });
+                    holder.more.setVisibility(View.VISIBLE);
+                    holder.more.setContentDescription("Actions for " + titleText);
+                    identify(holder.more, "native.row.actions." + id);
+                    holder.more.setEnabled(!disabled && !selectionMode);
+                    holder.more.setOnClickListener(v -> {
+                        swipe.close();
+                        showActionMenu(v, menuActions, Collections.singletonMap("row", id), () -> GofastrActivity.this.canAct(Frame.this), a -> {
+                            if (GofastrActivity.this.canAct(Frame.this) && !disabled) {
+                                listRenderer.rememberRowFocus(id);
+                                action(Frame.this, a.optString("id"), Collections.singletonMap("row", id), listRenderer::clearPendingFocus);
+                            }
+                        });
+                    });
+                    holder.chevron.setVisibility(View.GONE);
+                    holder.container.addView(swipe, new FrameLayout.LayoutParams(-1, -2));
+                } else {
+                    holder.more.setVisibility(View.GONE);
+                    holder.chevron.setVisibility(reorderable ? View.GONE : View.VISIBLE);
+                }
+
+                return holder.container;
+            }
+        }
+
+        private void renderList(JSONObject list, ReadingPlace place) {
+            if (isVirtualListScreen(list)) {
+                renderVirtualList(list, place);
+                return;
+            }
+            teardownVirtualListHost();
             rowViews.clear();
             SectionedLists.RenderResult rendered=listRenderer.render(rows,list,values,new SectionedLists.Host() {
                 @Override public boolean canAct(){return GofastrActivity.this.canAct(Frame.this);}
@@ -4019,6 +4555,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         /** Null when there is no place to keep: at the very top, or at the end of an AutoScroll screen. */
         ReadingPlace captureReadingPlace() {
+            if(virtualListHost!=null) return this!=current || retired?null:captureVirtualPlace();
             ScrollView area=activeComposerScrollView();
             if(this!=current || retired || area==null || !area.isLaidOut() || screen==null) return null;
             JSONObject composer=screen.optJSONObject("composer");
@@ -4143,7 +4680,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 releaseComposerSettle();
             } else if(consumeInitialComposerAutoScroll()) {
                 scrollContentToBottom();
-            } else if(fullBleedHost==null) {
+            } else if(fullBleedHost==null && virtualListHost==null) {
                 scroll.scrollTo(0,scrollY);
             }
             restoreFocus();
@@ -4206,13 +4743,17 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             JSONObject list=screen.optJSONObject("list"),table=screen.optJSONObject("table");
             boolean keepTable=table!=null && list==null && screen.optString("text").isEmpty()
                     && tableView!=null && rows.getChildCount()==1 && rows.getChildAt(0)==tableView.view();
+            // Another list host moves the search box to another parent, which takes its focus.
+            boolean movesControls=this==current && (virtualListHost!=null)!=(!keepTable && isVirtualListScreen(list));
+            if(movesControls) rememberFocus();
+            if(virtualListHost!=null && (keepTable || !isVirtualListScreen(list))) teardownVirtualListHost();
             if(list!=null && list.optJSONObject("grid")!=null) {
                 Grids.render(gridHost(),rows,list,values,selectionMode,gridState);
                 JSONObject paging=list.optJSONObject("paging");
                 if(paging!=null && !paging.optString("next").isEmpty())rows.addView(button(paging.optString("label"),"native.paging",v->{if(!interactionsAllowed(this))return;values.put(paging.optString("key"),paging.optString("next"));revision++;refresh(this);}));
             } else {
                 gridState.clear();
-                if(!keepTable) renderList(list);
+                if(!keepTable) renderList(list,readingPlace);
             }
             if(table!=null) {
                 if(tableView==null) tableView=new Tables(GofastrActivity.this);
@@ -4299,6 +4840,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 scrollContentToBottom();
             }
             if(editor!=null && editor.optBoolean("restored")) { JSONObject form=screen.optJSONObject("form"),draft=form==null?null:form.optJSONObject("draft");if(draft!=null)status(draft.optString("restored")); }
+            if(movesControls) restoreFocus();
             settleReadingPlace(readingPlace);
         }
         boolean consumeInitialComposerAutoScroll() {
@@ -4310,7 +4852,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             return false;
         }
         ScrollView activeComposerScrollView() {
-            ScrollView outer = fullBleedHost == null ? scroll : null;
+            ScrollView outer = (fullBleedHost == null && virtualListHost == null) ? scroll : null;
             ScrollView inner = viewTree == null ? null : viewTree.primaryVerticalScrollView();
             if (inner == null || outer == null) return inner != null ? inner : outer;
             View innerChild = inner.getChildAt(0), outerChild = outer.getChildAt(0);
@@ -4412,7 +4954,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 pinComposerScroll(activeComposerScrollView());
             };
             ScrollView inner = viewTree == null ? null : viewTree.primaryVerticalScrollView();
-            for (ScrollView candidate : new ScrollView[]{target, fullBleedHost == null ? scroll : null, inner}) {
+            for (ScrollView candidate : new ScrollView[]{target, (fullBleedHost == null && virtualListHost == null) ? scroll : null, inner}) {
                 if (candidate == null) continue;
                 for (View watched : new View[]{candidate, candidate.getChildAt(0)}) {
                     if (watched == null || composerSettleViews.contains(watched)) continue;
@@ -4703,7 +5245,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     });
         }
         void syncComposerBar(JSONObject composer) {
-            View primary = fullBleedHost != null ? fullBleedHost : scroll;
+            View primary = virtualListHost != null ? virtualListHost : (fullBleedHost != null ? fullBleedHost : scroll);
             if (resetComposerDraft(composer)) {
                 composerAutoScrollPending = false;
                 dismissComposerTriggerUI(false);

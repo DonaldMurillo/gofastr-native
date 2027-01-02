@@ -44,15 +44,16 @@ type placedNode struct {
 }
 
 type scene struct {
-	root     Node
-	states   map[string]*controlState
-	items    []placedNode
-	dialogs  []placedNode
-	size     image.Point
-	dirty    bool
-	focus    string
-	restore  map[string]string // dialog key to the focus to bring back on close
-	inDialog string
+	root      Node
+	states    map[string]*controlState
+	items     []placedNode
+	itemIndex map[string]int
+	dialogs   []placedNode
+	size      image.Point
+	dirty     bool
+	focus     string
+	restore   map[string]string // dialog key to the focus to bring back on close
+	inDialog  string
 	// inScroll and scrollClip describe the scroll area being placed.
 	inScroll   string
 	scrollClip image.Rectangle
@@ -207,25 +208,13 @@ func (s *scene) reveal(key string) {
 	s.scrollTo(item.scroll, offset)
 }
 
-func (s *scene) layout(size image.Point) {
-	if s.size == size && !s.dirty {
-		return
-	}
-	previous, _ := s.find(s.focus)
-	wasRowVisible := previous.node.listRow && previous.box.Overlaps(previous.clip)
-	s.size, s.dirty = size, false
-	clear(s.items)
-	s.items = s.items[:0]
-	clear(s.fileDrops)
-	s.fileDrops = s.fileDrops[:0]
-	window := image.Rectangle{Max: size}
-	s.place(s.root, window)
+func (s *scene) placeDialogs(window image.Rectangle) {
 	for i := 0; i < len(s.dialogs); i++ {
 		item := s.dialogs[i]
 		item.box, item.split = window, dialogPanelBox(window, item.node)
 		// A dialog in a scroll area still covers the whole window.
 		item.scroll, item.clip = "", image.Rectangle{}
-		s.items = append(s.items, item)
+		s.appendItem(item)
 		// Only the top modal panel can receive a file while a dialog is open.
 		clear(s.fileDrops)
 		s.fileDrops = s.fileDrops[:0]
@@ -238,6 +227,9 @@ func (s *scene) layout(size image.Point) {
 	s.inDialog = ""
 	clear(s.dialogs)
 	s.dialogs = s.dialogs[:0]
+}
+
+func (s *scene) restoreLayoutFocus(previous placedNode, wasRowVisible bool) {
 	// While a dialog is open, the focus stays inside it.
 	layer := ""
 	if dialog, ok := s.topDialog(); ok {
@@ -256,26 +248,47 @@ func (s *scene) layout(size image.Point) {
 	if visible && wasRowVisible && focused.node.listRow && !focused.box.Overlaps(focused.clip) {
 		s.reveal(s.focus)
 	}
-	if !visible {
-		s.focus = ""
-		if dialog, ok := s.topDialog(); ok {
-			if key := dialog.node.value.(Dialog).Focus; key != "" {
-				if item, found := s.find(key); found && item.dialog == layer && item.focusable() {
-					s.focus = key
-					s.reveal(key)
-					return
-				}
-			}
-		}
-		for _, item := range s.items {
-			if item.node.kind == tableNode && item.focusable() && item.dialog == layer {
-				s.focus = item.node.key
-				s.reveal(s.focus)
+	if visible {
+		return
+	}
+	s.focus = ""
+	if dialog, ok := s.topDialog(); ok {
+		if key := dialog.node.value.(Dialog).Focus; key != "" {
+			if item, found := s.find(key); found && item.dialog == layer && item.focusable() {
+				s.focus = key
+				s.reveal(key)
 				return
 			}
 		}
-		s.tab(false)
 	}
+	for _, item := range s.items {
+		if item.node.kind == tableNode && item.focusable() && item.dialog == layer {
+			s.focus = item.node.key
+			s.reveal(s.focus)
+			return
+		}
+	}
+	s.tab(false)
+}
+
+func (s *scene) layout(size image.Point) {
+	if s.size == size && !s.dirty {
+		return
+	}
+	previous, _ := s.find(s.focus)
+	wasRowVisible := previous.node.listRow && previous.box.Overlaps(previous.clip)
+	s.size, s.dirty = size, false
+	clear(s.items)
+	s.items = s.items[:0]
+	if s.itemIndex != nil {
+		clear(s.itemIndex)
+	}
+	clear(s.fileDrops)
+	s.fileDrops = s.fileDrops[:0]
+	window := image.Rectangle{Max: size}
+	s.place(s.root, window)
+	s.placeDialogs(window)
+	s.restoreLayoutFocus(previous, wasRowVisible)
 }
 
 // topDialog reports the topmost open dialog, the last one placed.
@@ -324,13 +337,13 @@ func (s *scene) place(node Node, box image.Rectangle) {
 		x := box.Min.X + (box.Dx()-gap)*item.state.split/100
 		item.box, item.split = image.Rect(x, box.Min.Y, x+gap, box.Max.Y), box
 		s.place(node.children[0], image.Rect(box.Min.X, box.Min.Y, x, box.Max.Y))
-		s.items = append(s.items, item)
+		s.appendItem(item)
 		s.place(node.children[1], image.Rect(x+gap, box.Min.Y, box.Max.X, box.Max.Y))
 	case panelNode:
-		s.items = append(s.items, item)
+		s.appendItem(item)
 		s.place(node.children[0], box)
 	case tabsNode:
-		s.items = append(s.items, item)
+		s.appendItem(item)
 		header := tabsHeader(item)
 		s.place(node.children[0], image.Rect(box.Min.X, header.Max.Y, box.Max.X, box.Max.Y))
 	case dialogNode:
@@ -362,7 +375,7 @@ func (s *scene) place(node Node, box image.Rectangle) {
 			}
 			item.state.edit.sync(node.value.(Field).Value, node.kind == areaNode)
 		}
-		s.items = append(s.items, item)
+		s.appendItem(item)
 	}
 }
 
@@ -391,7 +404,7 @@ func (s *scene) placeScroll(item placedNode) {
 		state.extent = max(state.page, scrollHeightAt(item.node.children[0], view.Dx()))
 	}
 	state.offset = max(0, min(state.offset, state.extent-state.page))
-	s.items = append(s.items, item)
+	s.appendItem(item)
 	content := image.Rect(view.Min.X, view.Min.Y-state.offset, view.Max.X, view.Min.Y-state.offset+state.extent)
 	s.inScroll, s.scrollClip = item.node.key, view
 	s.place(item.node.children[0], content)
@@ -613,12 +626,32 @@ func (p placedNode) editable() bool {
 	return ok && p.isText() && f.editable()
 }
 
+func (s *scene) appendItem(item placedNode) {
+	idx := len(s.items)
+	s.items = append(s.items, item)
+	if key := item.node.key; key != "" {
+		if s.itemIndex == nil {
+			s.itemIndex = make(map[string]int, max(16, len(s.states)))
+		}
+		if _, exists := s.itemIndex[key]; !exists {
+			s.itemIndex[key] = idx
+		}
+	}
+}
+
 func (s *scene) find(key string) (placedNode, bool) {
-	if key != "" {
-		for _, item := range s.items {
-			if item.node.key == key {
-				return item, true
-			}
+	if key == "" {
+		return placedNode{}, false
+	}
+	if s.itemIndex != nil {
+		if idx, ok := s.itemIndex[key]; ok && idx < len(s.items) && s.items[idx].node.key == key {
+			return s.items[idx], true
+		}
+		return placedNode{}, false
+	}
+	for _, item := range s.items {
+		if item.node.key == key {
+			return item, true
 		}
 	}
 	return placedNode{}, false

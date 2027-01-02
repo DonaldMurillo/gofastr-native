@@ -68,6 +68,8 @@ final class Grids {
         int generation;
         LinearLayout gridRoot;
         final Map<String, View> focusTargets = new LinkedHashMap<>();
+        final Map<String, TileHolder> tilePool = new LinkedHashMap<>();
+        final List<TileHolder> freePool = new ArrayList<>();
 
         void clear() {
             focusedTileId = "";
@@ -78,6 +80,8 @@ final class Grids {
             generation++;
             gridRoot = null;
             focusTargets.clear();
+            tilePool.clear();
+            freePool.clear();
         }
 
         boolean restoreFocus(String preferredTag) {
@@ -119,6 +123,29 @@ final class Grids {
             focusedTileId = "";
             focusedControlTag = "";
             return false;
+        }
+    }
+
+    static final class TileHolder {
+        final LinearLayout card;
+        final LinearLayout topRow;
+        final CheckBox checkBox;
+        final TextView iconView;
+        final View topSpacer;
+        final TextView badgeView;
+        final TextView titleView;
+        final TextView subtitleView;
+
+        TileHolder(LinearLayout card, LinearLayout topRow, CheckBox checkBox, TextView iconView,
+                   View topSpacer, TextView badgeView, TextView titleView, TextView subtitleView) {
+            this.card = card;
+            this.topRow = topRow;
+            this.checkBox = checkBox;
+            this.iconView = iconView;
+            this.topSpacer = topSpacer;
+            this.badgeView = badgeView;
+            this.titleView = titleView;
+            this.subtitleView = subtitleView;
         }
     }
 
@@ -385,6 +412,24 @@ final class Grids {
         int rowCount = (items.size() + columns - 1) / columns;
         Map<String, TileBinding> bindings = new LinkedHashMap<>();
 
+        // Keep existing TileHolders by ID for reuse; unclaimed holders return to freePool.
+        Map<String, TileHolder> previousById = new LinkedHashMap<>(state.tilePool);
+        state.tilePool.clear();
+        Set<String> incomingIds = new LinkedHashSet<>(items.size() * 2);
+        for (JSONObject item : items) {
+            String id = item.optString("id");
+            if (!id.isEmpty()) incomingIds.add(id);
+        }
+        for (Map.Entry<String, TileHolder> entry : previousById.entrySet()) {
+            if (!incomingIds.contains(entry.getKey())) {
+                TileHolder stale = entry.getValue();
+                detachFromParent(stale.card);
+                if (state.freePool.size() < MAX_TILES) {
+                    state.freePool.add(stale);
+                }
+            }
+        }
+
         for (int r = 0; r < rowCount; r++) {
             LinearLayout rowLayout = new LinearLayout(host.context());
             rowLayout.setOrientation(LinearLayout.HORIZONTAL);
@@ -409,17 +454,90 @@ final class Grids {
                 }
 
                 JSONObject item = items.get(index);
-                View tile = buildTile(host, item, selectable, selectionKey, selectionMax,
+                String id = item.optString("id");
+                TileHolder holder = previousById.remove(id);
+                if (holder == null && !state.freePool.isEmpty()) {
+                    holder = state.freePool.remove(state.freePool.size() - 1);
+                }
+                if (holder == null) {
+                    holder = createTileHolder(host);
+                } else {
+                    detachFromParent(holder.card);
+                }
+                bindTileHolder(host, holder, item, selectable, selectionKey, selectionMax,
                         values, selected, selectionMode, state, bindings);
-                rowLayout.addView(tile, cellParams);
+                if (!id.isEmpty()) {
+                    state.tilePool.put(id, holder);
+                }
+                rowLayout.addView(holder.card, cellParams);
             }
             gridRoot.addView(rowLayout, rowParams);
         }
     }
 
-    private static View buildTile(Host host, JSONObject item, boolean selectable, String selectionKey,
-                                  int selectionMax, Map<String, String> values, LinkedHashSet<String> selected,
-                                  boolean selectionMode, State state, Map<String, TileBinding> bindings) {
+    private static void detachFromParent(View view) {
+        if (view != null && view.getParent() instanceof ViewGroup) {
+            ((ViewGroup) view.getParent()).removeView(view);
+        }
+    }
+
+    private static TileHolder createTileHolder(Host host) {
+        LinearLayout card = new LinearLayout(host.context());
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setMinimumHeight(host.dp(MIN_TILE_HEIGHT_DP));
+        int pad = host.dp(12);
+        card.setPadding(pad, pad, pad, pad);
+
+        LinearLayout topRow = new LinearLayout(host.context());
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        CheckBox checkBox = new CheckBox(host.context());
+        topRow.addView(checkBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView iconView = new TextView(host.context());
+        iconView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        iconView.setPadding(0, 0, host.dp(6), 0);
+        topRow.addView(iconView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View topSpacer = new View(host.context());
+        topSpacer.setFocusable(false);
+        topSpacer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        topRow.addView(topSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView badgeView = new TextView(host.context());
+        badgeView.setSingleLine(true);
+        badgeView.setEllipsize(TextUtils.TruncateAt.END);
+        topRow.addView(badgeView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        card.addView(topRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView titleView = new TextView(host.context());
+        titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        titleView.setMaxLines(2);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(titleView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView subtitleView = new TextView(host.context());
+        subtitleView.setMaxLines(2);
+        subtitleView.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subtitleParams.topMargin = host.dp(2);
+        card.addView(subtitleView, subtitleParams);
+
+        return new TileHolder(card, topRow, checkBox, iconView, topSpacer, badgeView, titleView, subtitleView);
+    }
+
+    private static void bindTileHolder(Host host, TileHolder holder, JSONObject item, boolean selectable,
+                                       String selectionKey, int selectionMax, Map<String, String> values,
+                                       LinkedHashSet<String> selected, boolean selectionMode,
+                                       State state, Map<String, TileBinding> bindings) {
         String id = item.optString("id");
         String title = item.optString("title");
         String subtitle = item.optString("subtitle");
@@ -431,11 +549,7 @@ final class Grids {
         boolean disabled = item.optBoolean("disabled");
         boolean isSelected = !disabled && selectable && selected.contains(id);
 
-        LinearLayout card = new LinearLayout(host.context());
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setMinimumHeight(host.dp(MIN_TILE_HEIGHT_DP));
-        int pad = host.dp(12);
-        card.setPadding(pad, pad, pad, pad);
+        LinearLayout card = holder.card;
         String tileTag = TILE_TAG_PREFIX + id;
         host.identify(card, tileTag);
         host.styleTile(card, isSelected, disabled);
@@ -443,90 +557,77 @@ final class Grids {
         card.setAlpha(disabled ? 0.55f : 1f);
         card.setContentDescription(tileContentDescription(title, subtitle, metadata, selectable, isSelected, disabled));
 
-        CheckBox checkBox = null;
+        CheckBox activeCheckBox = null;
         boolean hasTopRow = selectable || !iconName.isEmpty() || !metadata.isEmpty();
-        if (hasTopRow) {
-            LinearLayout topRow = new LinearLayout(host.context());
-            topRow.setOrientation(LinearLayout.HORIZONTAL);
-            topRow.setGravity(Gravity.CENTER_VERTICAL);
+        holder.topRow.setVisibility(hasTopRow ? View.VISIBLE : View.GONE);
 
-            if (selectable) {
-                CheckBox box = new CheckBox(host.context());
-                host.styleCheckBox(box);
-                box.setChecked(isSelected);
-                box.setEnabled(!disabled);
-                box.setFocusable(!disabled);
-                box.setContentDescription("Select " + title);
-                String selectTag = SELECT_TAG_PREFIX + id;
-                host.identify(box, selectTag);
-                if (!disabled) {
-                    state.focusTargets.put(selectTag, box);
-                    box.setOnFocusChangeListener((v, hasFocus) -> {
-                        if (hasFocus) {
-                            state.focusedTileId = id;
-                            state.focusedControlTag = selectTag;
-                        }
-                    });
-                }
-                box.setOnClickListener(v -> toggleSelection(host, id, disabled, selectionKey, selectionMax,
-                        values, selected, bindings));
-                topRow.addView(box, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                checkBox = box;
+        if (selectable) {
+            CheckBox box = holder.checkBox;
+            box.setVisibility(View.VISIBLE);
+            host.styleCheckBox(box);
+            box.setChecked(isSelected);
+            box.setEnabled(!disabled);
+            box.setFocusable(!disabled);
+            box.setContentDescription("Select " + title);
+            String selectTag = SELECT_TAG_PREFIX + id;
+            host.identify(box, selectTag);
+            if (!disabled) {
+                state.focusTargets.put(selectTag, box);
+                box.setOnFocusChangeListener((v, hasFocus) -> {
+                    if (hasFocus) {
+                        state.focusedTileId = id;
+                        state.focusedControlTag = selectTag;
+                    }
+                });
+            } else {
+                box.setOnFocusChangeListener(null);
             }
-
-            if (!iconName.isEmpty()) {
-                TextView icon = new TextView(host.context());
-                icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                host.styleIcon(icon, iconName, disabled);
-                icon.setPadding(0, 0, host.dp(6), 0);
-                topRow.addView(icon, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            }
-
-            View topSpacer = new View(host.context());
-            topSpacer.setFocusable(false);
-            topSpacer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            topRow.addView(topSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
-
-            if (!metadata.isEmpty()) {
-                TextView badge = new TextView(host.context());
-                badge.setText(metadata);
-                badge.setSingleLine(true);
-                badge.setEllipsize(TextUtils.TruncateAt.END);
-                host.styleMetadata(badge, disabled);
-                topRow.addView(badge, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            }
-
-            card.addView(topRow, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            box.setOnClickListener(v -> toggleSelection(host, id, disabled, selectionKey, selectionMax,
+                    values, selected, bindings));
+            activeCheckBox = box;
+        } else {
+            holder.checkBox.setVisibility(View.GONE);
+            holder.checkBox.setTag(null);
+            holder.checkBox.setOnClickListener(null);
+            holder.checkBox.setOnFocusChangeListener(null);
         }
 
-        TextView titleView = new TextView(host.context());
-        titleView.setText(title);
-        titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        titleView.setMaxLines(2);
-        titleView.setEllipsize(TextUtils.TruncateAt.END);
-        host.styleTitle(titleView, disabled);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        if (hasTopRow) titleParams.topMargin = host.dp(4);
-        card.addView(titleView, titleParams);
+        if (!iconName.isEmpty()) {
+            holder.iconView.setVisibility(View.VISIBLE);
+            holder.iconView.setText("");
+            host.styleIcon(holder.iconView, iconName, disabled);
+        } else {
+            holder.iconView.setVisibility(View.GONE);
+            holder.iconView.setText("");
+            holder.iconView.setCompoundDrawables(null, null, null, null);
+        }
+
+        if (!metadata.isEmpty()) {
+            holder.badgeView.setVisibility(View.VISIBLE);
+            holder.badgeView.setText(metadata);
+            host.styleMetadata(holder.badgeView, disabled);
+        } else {
+            holder.badgeView.setVisibility(View.GONE);
+            holder.badgeView.setText("");
+        }
+
+        holder.titleView.setText(title);
+        host.styleTitle(holder.titleView, disabled);
+        LinearLayout.LayoutParams titleParams = (LinearLayout.LayoutParams) holder.titleView.getLayoutParams();
+        if (titleParams != null) {
+            titleParams.topMargin = hasTopRow ? host.dp(4) : 0;
+        }
 
         if (!subtitle.isEmpty()) {
-            TextView subtitleView = new TextView(host.context());
-            subtitleView.setText(subtitle);
-            subtitleView.setMaxLines(2);
-            subtitleView.setEllipsize(TextUtils.TruncateAt.END);
-            host.styleSubtitle(subtitleView, disabled);
-            LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            subtitleParams.topMargin = host.dp(2);
-            card.addView(subtitleView, subtitleParams);
+            holder.subtitleView.setVisibility(View.VISIBLE);
+            holder.subtitleView.setText(subtitle);
+            host.styleSubtitle(holder.subtitleView, disabled);
+        } else {
+            holder.subtitleView.setVisibility(View.GONE);
+            holder.subtitleView.setText("");
         }
 
-        TileBinding binding = new TileBinding(id, title, subtitle, metadata, disabled, card, checkBox);
+        TileBinding binding = new TileBinding(id, title, subtitle, metadata, disabled, card, activeCheckBox);
         bindings.put(id, binding);
 
         boolean interactive = !disabled && (!destination.isEmpty() || selectable);
@@ -549,8 +650,21 @@ final class Grids {
                     host.navigate(destination);
                 }
             });
+        } else {
+            card.setOnFocusChangeListener(null);
+            card.setOnClickListener(null);
         }
-        return card;
+    }
+
+    private static void updateTileSelection(Host host, TileBinding binding, boolean nowSelected) {
+        if (binding == null) return;
+        binding.card.setSelected(nowSelected);
+        host.styleTile(binding.card, nowSelected, binding.disabled);
+        binding.card.setContentDescription(tileContentDescription(
+                binding.title, binding.subtitle, binding.metadata, true, nowSelected, binding.disabled));
+        if (binding.checkBox != null) {
+            binding.checkBox.setChecked(nowSelected);
+        }
     }
 
     private static void toggleSelection(Host host, String id, boolean disabled, String selectionKey,
@@ -563,11 +677,18 @@ final class Grids {
             }
             return;
         }
+        String clearedPrevious = null;
+        boolean nowSelected;
         if (selected.contains(id)) {
             selected.remove(id);
+            nowSelected = false;
         } else if (selectionMax == 1) {
-            selected.clear();
+            if (!selected.isEmpty()) {
+                clearedPrevious = selected.iterator().next();
+                selected.clear();
+            }
             selected.add(id);
+            nowSelected = true;
         } else if (selected.size() >= selectionMax) {
             if (target != null && target.checkBox != null) {
                 target.checkBox.setChecked(false);
@@ -576,21 +697,16 @@ final class Grids {
             return;
         } else {
             selected.add(id);
+            nowSelected = true;
         }
 
         if (!selectionKey.isEmpty() && values != null) {
             values.put(selectionKey, encodeSelection(selected));
         }
-        for (TileBinding binding : bindings.values()) {
-            boolean nowSelected = !binding.disabled && selected.contains(binding.id);
-            binding.card.setSelected(nowSelected);
-            host.styleTile(binding.card, nowSelected, binding.disabled);
-            binding.card.setContentDescription(tileContentDescription(
-                    binding.title, binding.subtitle, binding.metadata, true, nowSelected, binding.disabled));
-            if (binding.checkBox != null) {
-                binding.checkBox.setChecked(nowSelected);
-            }
+        if (clearedPrevious != null && !clearedPrevious.equals(id)) {
+            updateTileSelection(host, bindings.get(clearedPrevious), false);
         }
+        updateTileSelection(host, target, nowSelected);
         host.onSelectionChanged();
     }
 }

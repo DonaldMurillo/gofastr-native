@@ -43,7 +43,7 @@ func (w *window) createControls() error {
 		p.flatList = keep(w.newList(lvsOwnerData))
 		p.groupedList = keep(w.newList(0))
 		p.list = p.flatList
-		p.table = keep(w.create("SysListView32", wsTabStop|lvsReport|lvsSingleSel|lvsShowSelAlways|lvsNoColumnHeader, ""))
+		p.table = keep(w.create("SysListView32", wsTabStop|lvsReport|lvsSingleSel|lvsShowSelAlways|lvsNoColumnHeader|lvsOwnerData, ""))
 		send(p.table, lvmSetExtendedStyle, lvsExFullRowSelect|lvsExDoubleBuffer, lvsExFullRowSelect|lvsExDoubleBuffer)
 		keep(w.createGrid(p))
 		p.openRow = w.newButton(kindOpenRow, 0, "Open", i, "")

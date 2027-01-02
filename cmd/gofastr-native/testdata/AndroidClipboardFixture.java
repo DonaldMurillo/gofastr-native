@@ -81,9 +81,9 @@ public class AndroidClipboardFixture {
         ClipboardAccess.Owner background = clipboardOwner(source);
         foreground = true;
         expect(performSync(clipboard, read, background), "cancelled", null);
-        source.scroll.focused = false;
+        source.shown.focused = false;
         ClipboardAccess.Owner unfocused = clipboardOwner(source);
-        source.scroll.focused = true;
+        source.shown.focused = true;
         expect(performSync(clipboard, read, unfocused), "cancelled", null);
         ClipboardAccess.Owner focusLost = clipboardOwner(source);
         clipboardGeneration++;
@@ -394,13 +394,13 @@ public class AndroidClipboardFixture {
             asyncOut[0] = value;
         });
         check(workerQueue.size() == 1, "read-image did not enqueue worker");
-        source.scroll.focused = false;
+        source.shown.focused = false;
         clipboardGeneration++;
         CompletableFuture.runAsync(workerQueue.remove()).get();
         check(resolver.typeQueries == typeQueries && resolver.streamOpens == streamOpens,
             "read-image touched the provider after losing focus in the queue");
         check(mainQueue.size() == 1, "read-image did not post cancellation to main");
-        source.scroll.focused = true;
+        source.shown.focused = true;
         mainQueue.remove().run();
         expectImage(asyncOut[0], "cancelled", null);
 
@@ -591,14 +591,18 @@ public class AndroidClipboardFixture {
     }
 
     private static final class Frame {
-        final Scroll scroll = new Scroll();
+        // A virtual list, a full-bleed view or a composer is on display in place of scroll.
+        final Scroll scroll = new Scroll(false), shown = new Scroll(true);
+        Scroll displayRoot() { return shown; }
         String instance = "opened";
         boolean retired;
     }
 
     private static final class Scroll {
+        final boolean attached;
         boolean focused = true;
-        boolean isAttachedToWindow() { return true; }
+        Scroll(boolean attached) { this.attached = attached; }
+        boolean isAttachedToWindow() { return attached; }
         boolean hasWindowFocus() { return focused; }
     }
 

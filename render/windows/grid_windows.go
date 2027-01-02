@@ -1,7 +1,6 @@
 package windows
 
 import (
-	"slices"
 	"strings"
 	"unsafe"
 
@@ -16,6 +15,9 @@ type gridTile struct {
 	index      int
 	checked    bool
 	current    bool
+	mainRect   rect
+	openRect   rect
+	placed     bool
 }
 
 type gridPanel struct {
@@ -69,6 +71,70 @@ func (w *window) gridButton(grid *gridPanel, tile *gridTile, style uintptr) uint
 	return hwnd
 }
 
+func (w *window) ensureGridTile(grid *gridPanel, previous map[string]*gridTile, row nativeframe.RowView, index int) (*gridTile, bool) {
+	dirty := false
+	tile := previous[row.ID]
+	delete(previous, row.ID)
+	if tile == nil {
+		tile = &gridTile{}
+		style := uintptr(0)
+		if grid.multiple {
+			style = bsAutoCheckBox | 0x1000 // BS_PUSHLIKE
+		}
+		tile.main = w.gridButton(grid, tile, style)
+		dirty = true
+	} else if tile.index != index {
+		dirty = true
+	}
+	if row.Enabled && grid.multiple && tile.open == 0 {
+		tile.open = w.gridButton(grid, tile, 0)
+		tile.placed = false
+		dirty = true
+	} else if !row.Enabled && tile.open != 0 {
+		w.removeGridControl(grid, tile.open)
+		tile.open = 0
+		tile.openRect = rect{}
+		tile.placed = false
+		dirty = true
+	}
+	return tile, dirty
+}
+
+func (w *window) syncGridTileState(grid *gridPanel, tile *gridTile, row nativeframe.RowView, index int, isChosen, current bool) {
+	oldRow := tile.row
+	tile.row, tile.index, tile.checked = row, index, isChosen
+	currentChanged := current != tile.current
+	if currentChanged || row != oldRow {
+		label := row.Title
+		if row.Detail != "" {
+			label += "\n" + row.Detail
+		}
+		if current && !grid.multiple {
+			label += "\nIn detail pane"
+		}
+		w.gridLabel(tile.main, label, row.GridName())
+		enableWindow.Call(tile.main, boolArg(row.GridFocusable()))
+		if tile.open != 0 {
+			w.gridLabel(tile.open, "Open", "Open "+row.GridName())
+		}
+	}
+	if grid.multiple {
+		send(tile.main, bmSetCheck, boolArg(tile.checked), 0)
+	}
+	if currentChanged {
+		tile.current = current
+		description := ""
+		if current {
+			description = "Open in the detail pane."
+		}
+		hwnd := tile.main
+		if tile.open != 0 {
+			hwnd = tile.open
+		}
+		w.access.setDescription(hwnd, description)
+	}
+}
+
 func (w *window) updateGrid(p *pane) {
 	grid, list := p.grid, p.view.List
 	if list == nil || list.Grid == nil {
@@ -76,9 +142,11 @@ func (w *window) updateGrid(p *pane) {
 		w.clearGrid(grid)
 		return
 	}
+	layoutDirty := false
 	if grid.key != list.Grid.Key || grid.multiple != list.Multiple {
 		w.clearGrid(grid)
 		grid.key, grid.multiple = list.Grid.Key, list.Multiple
+		layoutDirty = true
 	}
 	name := list.Header
 	if name == "" {
@@ -88,6 +156,13 @@ func (w *window) updateGrid(p *pane) {
 		grid.name = name
 		w.access.setName(grid.hwnd, name)
 	}
+	var chosen map[int]struct{}
+	if len(list.Chosen) > 0 {
+		chosen = make(map[int]struct{}, len(list.Chosen))
+		for _, idx := range list.Chosen {
+			chosen[idx] = struct{}{}
+		}
+	}
 	previous := make(map[string]*gridTile, len(grid.tiles))
 	for _, tile := range grid.tiles {
 		previous[tile.row.ID] = tile
@@ -95,56 +170,11 @@ func (w *window) updateGrid(p *pane) {
 	grid.tiles = grid.tiles[:0]
 	after := uintptr(0) // HWND_TOP
 	for i, row := range list.Rows {
-		tile := previous[row.ID]
-		delete(previous, row.ID)
-		if tile == nil {
-			tile = &gridTile{}
-			style := uintptr(0)
-			if grid.multiple {
-				style = bsAutoCheckBox | 0x1000 // BS_PUSHLIKE
-			}
-			tile.main = w.gridButton(grid, tile, style)
-		}
-		if row.Enabled && grid.multiple && tile.open == 0 {
-			tile.open = w.gridButton(grid, tile, 0)
-		} else if !row.Enabled && tile.open != 0 {
-			w.removeGridControl(grid, tile.open)
-			tile.open = 0
-		}
-		oldRow := tile.row
-		tile.row, tile.index, tile.checked = row, i, slices.Contains(list.Chosen, i)
+		tile, tileDirty := w.ensureGridTile(grid, previous, row, i)
+		layoutDirty = layoutDirty || tileDirty
+		_, isChosen := chosen[i]
+		w.syncGridTileState(grid, tile, row, i, isChosen, list.Selected == i)
 		grid.tiles = append(grid.tiles, tile)
-		label := row.Title
-		if row.Detail != "" {
-			label += "\n" + row.Detail
-		}
-		current := list.Selected == i
-		currentChanged := current != tile.current
-		if current && !grid.multiple {
-			label += "\nIn detail pane"
-		}
-		if currentChanged || row != oldRow {
-			w.gridLabel(tile.main, label, row.GridName())
-			enableWindow.Call(tile.main, boolArg(row.GridFocusable()))
-			if tile.open != 0 {
-				w.gridLabel(tile.open, "Open", "Open "+row.GridName())
-			}
-		}
-		if grid.multiple {
-			send(tile.main, bmSetCheck, boolArg(tile.checked), 0)
-		}
-		if currentChanged {
-			tile.current = current
-			description := ""
-			if current {
-				description = "Open in the detail pane."
-			}
-			hwnd := tile.main
-			if tile.open != 0 {
-				hwnd = tile.open
-			}
-			w.access.setDescription(hwnd, description)
-		}
 		for _, hwnd := range []uintptr{tile.main, tile.open} {
 			if hwnd != 0 {
 				setWindowPos.Call(hwnd, after, 0, 0, 0, 0, 0x0001|0x0002|0x0010) // NOSIZE|NOMOVE|NOACTIVATE
@@ -152,11 +182,19 @@ func (w *window) updateGrid(p *pane) {
 			}
 		}
 	}
-	for _, tile := range previous {
-		w.removeGridControl(grid, tile.main)
-		w.removeGridControl(grid, tile.open)
+	if len(previous) > 0 {
+		layoutDirty = true
+		for _, tile := range previous {
+			w.removeGridControl(grid, tile.main)
+			w.removeGridControl(grid, tile.open)
+		}
 	}
 	visible(grid.hwnd, len(grid.tiles) > 0)
+	if layoutDirty && grid.columns > 0 && grid.height > 0 && len(grid.tiles) > 0 {
+		grid.extent = nativeframe.GridExtent(len(grid.tiles), grid.columns, w.px(nativeframe.GridHeight), w.px(nativeframe.GridGap))
+		showScrollBar.Call(grid.hwnd, 1, boolArg(grid.extent > grid.height)) // SB_VERT
+		w.scrollGrid(grid, grid.offset)
+	}
 }
 
 func (w *window) gridLabel(hwnd uintptr, label, name string) {
@@ -208,14 +246,46 @@ func (w *window) scrollGrid(grid *gridPanel, offset int) {
 	info.size = uint32(unsafe.Sizeof(info))
 	setScrollInfo.Call(grid.hwnd, 1, uintptr(unsafe.Pointer(&info)), 1)
 	width, height, gap := clientRect(grid.hwnd).width(), w.px(nativeframe.GridHeight), w.px(nativeframe.GridGap)
+	openHeight := w.px(buttonEP)
+	openGap := w.px(2)
+
+	type tileMove struct {
+		hwnd       uintptr
+		x, y, w, h int
+	}
+	var pending []tileMove
 	for _, tile := range grid.tiles {
 		x, span := nativeframe.GridSlot(width, grid.columns, tile.index%grid.columns, gap)
 		y, main := tile.index/grid.columns*(height+gap)-grid.offset, height
 		if tile.open != 0 {
-			main -= w.px(buttonEP)
-			move(tile.open, x, y+main+w.px(2), span, height-main-w.px(2))
+			main -= openHeight
+			nextOpen := rect{Left: int32(x), Top: int32(y + main + openGap), Right: int32(x + span), Bottom: int32(y + height)}
+			if !tile.placed || tile.openRect != nextOpen {
+				tile.openRect = nextOpen
+				pending = append(pending, tileMove{hwnd: tile.open, x: x, y: y + main + openGap, w: span, h: height - main - openGap})
+			}
 		}
-		move(tile.main, x, y, span, main)
+		nextMain := rect{Left: int32(x), Top: int32(y), Right: int32(x + span), Bottom: int32(y + main)}
+		if !tile.placed || tile.mainRect != nextMain {
+			tile.mainRect = nextMain
+			pending = append(pending, tileMove{hwnd: tile.main, x: x, y: y, w: span, h: main})
+		}
+		tile.placed = true
+	}
+	if len(pending) == 0 {
+		return
+	}
+	const swpFlags = 0x0004 | 0x0010 // SWP_NOZORDER | SWP_NOACTIVATE
+	hdwp, _, _ := beginDeferWindowPos.Call(uintptr(len(pending)))
+	for _, m := range pending {
+		if hdwp != 0 {
+			hdwp, _, _ = deferWindowPos.Call(hdwp, m.hwnd, 0, uintptr(m.x), uintptr(m.y), uintptr(m.w), uintptr(m.h), swpFlags)
+		} else {
+			move(m.hwnd, m.x, m.y, m.w, m.h)
+		}
+	}
+	if hdwp != 0 {
+		endDeferWindowPos.Call(hdwp)
 	}
 	invalidateRect.Call(grid.hwnd, 0, 1)
 }

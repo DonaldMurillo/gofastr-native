@@ -3,18 +3,36 @@ package windows
 import (
 	"runtime"
 	"slices"
+	"strings"
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+	"golang.org/x/sys/windows"
 )
 
 const (
 	lvmDeleteColumn = lvmFirst + 28
 	lvmSetTextColor = lvmFirst + 36
-	lvmSetItemText  = lvmFirst + 116
 	lvnItemChanging = -100
+	lvnODFindItem   = -179
 )
+
+// findInfo is LVFINDINFOW: the text typed to find a row.
+type findInfo struct {
+	Flags     uint32
+	Text      *uint16
+	Param     uintptr
+	Point     point
+	Direction uint32
+}
+
+// findItem is NMLVFINDITEMW.
+type findItem struct {
+	Header notification
+	Start  int32
+	Info   findInfo
+}
 
 type tableHeader struct {
 	id     string
@@ -58,26 +76,21 @@ func (w *window) updateTable(p *pane, old *nativeframe.TableView, reset bool) {
 		if !reset && old != nil && focusRow >= 0 && focusRow < len(old.Rows) {
 			focusRow = table.Index(old.Rows[focusRow].ID)
 		}
-		send(p.table, lvmDeleteAllItems, 0, 0)
-		for i, row := range table.Rows {
-			for col, text := range row.Cells {
-				if col == 0 && row.Disabled {
-					text += " (unavailable)"
-				}
-				item := listItem{Mask: lvifText, Index: int32(i), Column: int32(col), Text: wide(text)}
-				if col == 0 {
-					sendPtr(p.table, lvmInsertItem, 0, unsafe.Pointer(&item))
-				} else {
-					sendPtr(p.table, lvmSetItemText, uintptr(i), unsafe.Pointer(&item))
-				}
-				runtime.KeepAlive(item.Text)
-			}
+		flags := uintptr(0)
+		if !reset {
+			flags = 0x2 // LVSICF_NOSCROLL
+		}
+		send(p.table, lvmSetItemCount, uintptr(len(table.Rows)), flags)
+		if len(table.Rows) > 0 {
+			send(p.table, lvmRedrawItems, 0, uintptr(len(table.Rows)-1))
 		}
 	}
 	if dataChanged || reset {
 		if reset || focusRow < 0 || focusRow >= len(table.Rows) {
 			focusRow = max(0, table.Selected)
 		}
+		clearFocus := listItem{StateMask: lvisFocused}
+		sendPtr(p.table, lvmSetItemState, ^uintptr(0), unsafe.Pointer(&clearFocus))
 		if focusRow < len(table.Rows) {
 			item := listItem{State: lvisFocused, StateMask: lvisFocused}
 			sendPtr(p.table, lvmSetItemState, uintptr(focusRow), unsafe.Pointer(&item))
@@ -172,38 +185,88 @@ func (w *window) paneOfTable(hwnd uintptr) *pane {
 	return nil
 }
 
+func tableDispInfo(p *pane, lparam uintptr) {
+	item := &(*(**displayInfo)(unsafe.Pointer(&lparam))).Item
+	rows := p.view.Table.Rows
+	if item.Mask&lvifText == 0 || item.TextLimit <= 0 || item.Text == nil ||
+		item.Index < 0 || int(item.Index) >= len(rows) {
+		return
+	}
+	row := rows[item.Index]
+	col := int(item.Column)
+	text := ""
+	if col >= 0 && col < len(row.Cells) {
+		text = row.Cells[col]
+	}
+	if col == 0 && row.Disabled {
+		text += " (unavailable)"
+	}
+	copyUTF16(item.Text, int(item.TextLimit), text)
+}
+
+// tableFind answers type-to-find: the list view holds no text of its own.
+func tableFind(p *pane, lparam uintptr) uintptr {
+	find := *(**findItem)(unsafe.Pointer(&lparam))
+	rows := p.view.Table.Rows
+	if find.Info.Flags&0x41 != 0 || find.Info.Text == nil { // LVFI_PARAM | LVFI_NEARESTXY
+		return ^uintptr(0)
+	}
+	typed := strings.ToLower(windows.UTF16PtrToString(find.Info.Text))
+	start := max(0, int(find.Start))
+	for i := range rows {
+		row := (start + i) % len(rows)
+		if cells := rows[row].Cells; len(cells) > 0 && strings.HasPrefix(strings.ToLower(cells[0]), typed) {
+			return uintptr(row)
+		}
+	}
+	return ^uintptr(0)
+}
+
+func (w *window) tableSelectionNotify(p *pane, code int32, lparam uintptr) uintptr {
+	change := *(**listChange)(unsafe.Pointer(&lparam))
+	if change.Changed&lvifState == 0 || (change.NewState^change.OldState)&lvisSelected == 0 {
+		return 0
+	}
+	row := int(change.Item)
+	if code == lvnItemChanging && change.NewState&lvisSelected != 0 &&
+		row >= 0 && row < len(p.view.Table.Rows) && p.view.Table.Rows[row].Disabled {
+		return 1
+	}
+	if code != lvnItemChanged || p.tableSelecting {
+		return 0
+	}
+	p.tableSelecting = true
+	key := p.view.Key
+	w.post(func() {
+		p.tableSelecting = false
+		if !p.shown || p.view.Key != key || p.view.Table == nil {
+			return
+		}
+		id := ""
+		if i := tableRowIndex(p.table, lvisSelected); i >= 0 && i < len(p.view.Table.Rows) {
+			id = p.view.Table.Rows[i].ID
+		}
+		if !w.act().SelectTableRow(p.view.Level, key, id) {
+			w.Changed()
+		}
+	})
+	return 0
+}
+
 func (w *window) tableNotify(p *pane, code int32, lparam uintptr) uintptr {
+	if code == lvnGetDispInfo {
+		tableDispInfo(p, lparam)
+		return 0
+	}
+	if code == lvnODFindItem {
+		return tableFind(p, lparam)
+	}
 	if w.reconciling {
 		return 0
 	}
 	switch code {
 	case lvnItemChanging, lvnItemChanged:
-		change := *(**listChange)(unsafe.Pointer(&lparam))
-		if change.Changed&lvifState == 0 || (change.NewState^change.OldState)&lvisSelected == 0 {
-			return 0
-		}
-		row := int(change.Item)
-		if code == lvnItemChanging && change.NewState&lvisSelected != 0 &&
-			row >= 0 && row < len(p.view.Table.Rows) && p.view.Table.Rows[row].Disabled {
-			return 1
-		}
-		if code == lvnItemChanged && !p.tableSelecting {
-			p.tableSelecting = true
-			key := p.view.Key
-			w.post(func() {
-				p.tableSelecting = false
-				if !p.shown || p.view.Key != key || p.view.Table == nil {
-					return
-				}
-				id := ""
-				if i := tableRowIndex(p.table, lvisSelected); i >= 0 && i < len(p.view.Table.Rows) {
-					id = p.view.Table.Rows[i].ID
-				}
-				if !w.act().SelectTableRow(p.view.Level, key, id) {
-					w.Changed()
-				}
-			})
-		}
+		return w.tableSelectionNotify(p, code, lparam)
 	case lvnItemActivate:
 		activate := *(**itemActivate)(unsafe.Pointer(&lparam))
 		w.openTableRow(p, int(activate.Item))

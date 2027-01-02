@@ -1479,6 +1479,44 @@ func TestLiveShutdownEndsAWatchThatArrivesLate(t *testing.T) {
 	}
 }
 
+func TestHandleDirectFastPathAndPanicRecovery(t *testing.T) {
+	f := framefixture.New(t)
+	app := App{
+		Name:   "Direct",
+		ID:     "dev.example.direct",
+		Start:  f.Start,
+		Stop:   f.Stop,
+		Root:   f.Root,
+		Handle: f.Handle,
+	}
+	mustErr(t, app.Validate())
+	surface := &recorder{}
+	c := NewController(testRenderer, app, surface, inline)
+	c.Start(t.TempDir())
+	defer c.Shutdown()
+	mustErrIf(t, !c.Started() || c.Depth() != 1 || len(surface.alerts) != 0,
+		"direct handle start failed: started=%v depth=%d alerts=%v", c.Started(), c.Depth(), surface.alerts)
+	c.OpenRow(0, 1)
+	mustErrIf(t, len(c.Frame(true).Panes) != 2, "detail did not open via direct Handle")
+	c.Back()
+	mustErrIf(t, c.Depth() != 1, "back failed via direct Handle")
+
+	// Panic recovery must match Command's unconfirmed-outcome contract.
+	panicApp := App{
+		Name:  "Panic",
+		ID:    "dev.example.panic",
+		Start: func(string) error { return nil },
+		Stop:  func() error { return nil },
+		Root:  func() string { return "/" },
+		Handle: func(context.Context, nativeui.Command) nativeui.Reply {
+			panic("boom")
+		},
+	}
+	_, err := call(panicApp, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "hello"})
+	mustErrIf(t, err == nil || !strings.Contains(err.Error(), "stopped processing"),
+		"panic in Handle did not report unconfirmed outcome: %v", err)
+}
+
 func BenchmarkFrameNavigation(b *testing.B) {
 	f := framefixture.New(b)
 	c := NewController(testRenderer, appOf(f), &recorder{}, inline)
@@ -1493,6 +1531,84 @@ func BenchmarkFrameNavigation(b *testing.B) {
 		c.Back()
 		if c.Depth() != 1 {
 			b.Fatal("did not return to list")
+		}
+	}
+}
+
+func BenchmarkFrameNavigationDirect(b *testing.B) {
+	f := framefixture.New(b)
+	app := appOf(f)
+	app.Handle = f.Handle
+	c := NewController(testRenderer, app, &recorder{}, inline)
+	c.Start(b.TempDir())
+	defer c.Shutdown()
+	b.ReportAllocs()
+	for b.Loop() {
+		c.OpenRow(0, 1)
+		if len(c.Frame(true).Panes) != 2 {
+			b.Fatal("detail did not open")
+		}
+		c.Back()
+		if c.Depth() != 1 {
+			b.Fatal("did not return to list")
+		}
+	}
+}
+
+func BenchmarkFrameReorderable500Rows(b *testing.B) {
+	const count = 500
+	rows := make([]nativeui.Row, count)
+	for i := range count {
+		id := fmt.Sprintf("r-%04d", i)
+		rows[i] = nativeui.Row{ID: id, Title: "Row " + id, Subtitle: "Detail", Destination: "/row/" + id}
+	}
+	ui, err := nativeui.New("/",
+		nativeui.Route{
+			Path: "/",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{
+					Title:    "Reorder",
+					Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityListReorder}},
+					List: &nativeui.List{
+						ReorderAction: "reorder",
+						Rows:          rows,
+					},
+				}, nil
+			},
+			Actions: map[string]nativeui.Handle{
+				"reorder": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					return nativeui.Result{}, nil
+				},
+			},
+		},
+		nativeui.Route{
+			Path: "/row/{id}",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{Title: "Row"}, nil
+			},
+		},
+	)
+	mustErr(b, err)
+	rt, err := nativeui.NewRuntime(ui, nativeui.RuntimeOptions{})
+	mustErr(b, err)
+	app := App{
+		Name:   "Reorder",
+		ID:     "dev.example.reorder",
+		Start:  func(string) error { return nil },
+		Stop:   func() error { return nil },
+		Root:   func() string { return "/" },
+		Handle: rt.Handle,
+	}
+	renderer := Renderer{Name: "win32", Label: "test", Capabilities: DesktopCapabilities()}
+	rec := &recorder{}
+	c := NewController(renderer, app, rec, inline)
+	c.Start(b.TempDir())
+	defer c.Shutdown()
+	b.ReportAllocs()
+	for b.Loop() {
+		frame := c.Frame(false)
+		if len(frame.Panes) != 1 || frame.Panes[0].List == nil || len(frame.Panes[0].List.RowMoves) != count {
+			b.Fatalf("unexpected frame: panes=%d list=%v alerts=%v", len(frame.Panes), frame.Panes[0].List != nil, rec.alerts)
 		}
 	}
 }

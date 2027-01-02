@@ -665,3 +665,55 @@ func TestProgressGPUPublishesReadOnlyRange(t *testing.T) {
 	check(1)
 	check(8)
 }
+
+func TestSceneFindIndexKeepsFirstMatchAndReset(t *testing.T) {
+	var s scene
+	nodes := []Node{
+		PushButton("first", Button{Label: "First"}),
+		PushButton("tail", Button{Label: "Tail"}),
+	}
+	mustErr(t, s.set(VStack(4, nodes...)))
+	s.layout(image.Pt(400, 300))
+	if got, ok := s.find("first"); !ok || got.node.value.(Button).Label != "First" {
+		t.Fatalf("find(first) = %+v, %v; want First", got.node, ok)
+	}
+	if _, ok := s.find("tail"); !ok {
+		t.Fatal("find(tail) missed")
+	}
+	s.appendItem(placedNode{node: PushButton("first", Button{Label: "Second"})})
+	if got, ok := s.find("first"); !ok || got.node.value.(Button).Label != "First" {
+		t.Fatalf("find(first) after duplicate append = %+v, %v; want first match", got.node, ok)
+	}
+	mustErr(t, s.set(VStack(4, PushButton("only", Button{Label: "Only"}))))
+	s.layout(image.Pt(400, 300))
+	if _, ok := s.find("first"); ok {
+		t.Fatal("stale key survived relayout")
+	}
+	if got, ok := s.find("only"); !ok || got.node.value.(Button).Label != "Only" {
+		t.Fatalf("find(only) = %+v, %v", got.node, ok)
+	}
+}
+
+func BenchmarkSceneFind500Items(b *testing.B) {
+	const count = 500
+	nodes := make([]Node, count)
+	keys := make([]string, count)
+	for i := range count {
+		k := fmt.Sprintf("row-%04d", i)
+		keys[i] = k
+		nodes[i] = PushButton(k, Button{Label: k})
+	}
+	var s scene
+	if err := s.set(Scroll("list", VStack(2, nodes...))); err != nil {
+		b.Fatal(err)
+	}
+	s.layout(image.Pt(800, 1200))
+	b.ReportAllocs()
+	for b.Loop() {
+		for _, k := range keys {
+			if _, ok := s.find(k); !ok {
+				b.Fatalf("missing key %s", k)
+			}
+		}
+	}
+}

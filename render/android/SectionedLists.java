@@ -23,9 +23,9 @@ final class SectionedLists {
     static final String CAPABILITY_SECTIONED = "sectioned-list/v1";
     static final String CAPABILITY_REORDER = "list-reorder/v1";
 
-    private enum FocusKind { ROW, SELECTION, ACTIONS, MOVE_UP, MOVE_DOWN }
+    enum FocusKind { ROW, SELECTION, ACTIONS, MOVE_UP, MOVE_DOWN }
 
-    private static final class FocusTarget {
+    static final class FocusTarget {
         final String rowId;
         final FocusKind kind;
 
@@ -95,7 +95,40 @@ final class SectionedLists {
         void addListChild(LinearLayout container, View child, boolean rowSpacing);
     }
 
+    static final class FlatItem {
+        static final int KIND_SECTION = 0;
+        static final int KIND_ROW = 1;
+
+        final int kind;
+        final String sectionId;
+        final String sectionHeader;
+        final JSONObject row;
+        final String rowId;
+        final String upNeighbor;
+        final String downNeighbor;
+
+        private FlatItem(int kind, String sectionId, String sectionHeader,
+                         JSONObject row, String rowId, String upNeighbor, String downNeighbor) {
+            this.kind = kind;
+            this.sectionId = sectionId;
+            this.sectionHeader = sectionHeader;
+            this.row = row;
+            this.rowId = rowId;
+            this.upNeighbor = upNeighbor;
+            this.downNeighbor = downNeighbor;
+        }
+
+        static FlatItem section(String id, String header) {
+            return new FlatItem(KIND_SECTION, id, header, null, "", "", "");
+        }
+
+        static FlatItem row(JSONObject row, String id, String upNeighbor, String downNeighbor) {
+            return new FlatItem(KIND_ROW, "", "", row, id, upNeighbor, downNeighbor);
+        }
+    }
+
     private final Map<String, RowViews> renderedRows = new LinkedHashMap<>();
+    private final Map<View, FocusTarget> viewToFocus = new java.util.IdentityHashMap<>();
     private final List<ReorderControl> reorderControls = new ArrayList<>();
     private String pendingFocusRowId;
 
@@ -107,9 +140,18 @@ final class SectionedLists {
         pendingFocusRowId = null;
     }
 
+    private java.util.function.Consumer<Boolean> interactiveListener;
+
+    void setInteractiveListener(java.util.function.Consumer<Boolean> listener) {
+        interactiveListener = listener;
+    }
+
     void setInteractive(boolean canAct) {
         for (ReorderControl control : reorderControls) {
             control.button.setEnabled(canAct && control.available);
+        }
+        if (interactiveListener != null) {
+            interactiveListener.accept(canAct);
         }
     }
 
@@ -120,6 +162,7 @@ final class SectionedLists {
         boolean hadKeyboardFocus = keyboardFocus != null;
         container.removeAllViews();
         renderedRows.clear();
+        viewToFocus.clear();
         reorderControls.clear();
         if (list == null) return new RenderResult(hadKeyboardFocus, null);
 
@@ -227,6 +270,11 @@ final class SectionedLists {
 
             if (!id.isEmpty()) {
                 renderedRows.put(id, new RowViews(handle.focusView, check, handle.actionsView, moveUp, moveDown, !disabled));
+                if (handle.focusView != null) viewToFocus.put(handle.focusView, new FocusTarget(id, FocusKind.ROW));
+                if (check != null) viewToFocus.put(check, new FocusTarget(id, FocusKind.SELECTION));
+                if (handle.actionsView != null) viewToFocus.put(handle.actionsView, new FocusTarget(id, FocusKind.ACTIONS));
+                if (moveUp != null) viewToFocus.put(moveUp, new FocusTarget(id, FocusKind.MOVE_UP));
+                if (moveDown != null) viewToFocus.put(moveDown, new FocusTarget(id, FocusKind.MOVE_DOWN));
             }
         }
     }
@@ -245,10 +293,14 @@ final class SectionedLists {
         host.onReorder(action, extra);
     }
 
-    private FocusTarget captureKeyboardFocus(LinearLayout container) {
+    FocusTarget captureKeyboardFocus(ViewGroup container) {
         String pendingRowId = pendingFocusRowId;
         pendingFocusRowId = null;
-        View focused = container.getRootView().findFocus();
+        if (container == null) {
+            return pendingRowId == null ? null : new FocusTarget(pendingRowId, FocusKind.ROW);
+        }
+        View root = container.getRootView();
+        View focused = root == null ? null : root.findFocus();
         if (focused == null) {
             return pendingRowId == null ? null : new FocusTarget(pendingRowId, FocusKind.ROW);
         }
@@ -258,6 +310,11 @@ final class SectionedLists {
             return new FocusTarget(pendingRowId, FocusKind.ROW);
         }
         return target;
+    }
+
+    FocusTarget captureAccessibilityFocus(ViewGroup container) {
+        if (container == null || !container.hasWindowFocus()) return null;
+        return matchFocus(container, findAccessibilityFocus(container));
     }
 
     private static View findAccessibilityFocus(View view) {
@@ -272,7 +329,7 @@ final class SectionedLists {
         return null;
     }
 
-    private FocusTarget matchFocus(LinearLayout container, View focused) {
+    private FocusTarget matchFocus(ViewGroup container, View focused) {
         for (View cursor = focused; cursor != null && cursor != container; ) {
             FocusTarget matched = matchRenderedView(cursor);
             if (matched != null) return matched;
@@ -283,15 +340,8 @@ final class SectionedLists {
     }
 
     private FocusTarget matchRenderedView(View view) {
-        for (Map.Entry<String, RowViews> entry : renderedRows.entrySet()) {
-            String id = entry.getKey();
-            RowViews views = entry.getValue();
-            if (view == views.rowView) return new FocusTarget(id, FocusKind.ROW);
-            if (view == views.selectionView) return new FocusTarget(id, FocusKind.SELECTION);
-            if (view == views.actionsView) return new FocusTarget(id, FocusKind.ACTIONS);
-            if (view == views.moveUpView) return new FocusTarget(id, FocusKind.MOVE_UP);
-            if (view == views.moveDownView) return new FocusTarget(id, FocusKind.MOVE_DOWN);
-        }
+        FocusTarget direct = viewToFocus.get(view);
+        if (direct != null) return direct;
         Object tag = view.getTag();
         if (!(tag instanceof String)) return null;
         String id = (String) tag;
@@ -306,21 +356,27 @@ final class SectionedLists {
     private View restoreFocus(FocusTarget target, boolean accessibility) {
         if (target == null) return null;
         RowViews views = renderedRows.get(target.rowId);
-        if (views == null || (!accessibility && !views.enabled)) return null;
+        if (views == null) return null;
+        return restoreTarget(views.rowView, views.selectionView, views.actionsView, views.moveUpView, views.moveDownView, views.enabled, target, accessibility);
+    }
+
+    static View restoreTarget(View rowView, CheckBox selectionView, View actionsView, Button moveUpView, Button moveDownView,
+                              boolean enabled, FocusTarget target, boolean accessibility) {
+        if (target == null || (!accessibility && !enabled)) return null;
         View preferred = null;
         switch (target.kind) {
-            case SELECTION: preferred = views.selectionView; break;
-            case ACTIONS: preferred = views.actionsView; break;
-            case MOVE_UP: preferred = views.moveUpView; break;
-            case MOVE_DOWN: preferred = views.moveDownView; break;
-            case ROW: default: preferred = views.rowView; break;
+            case SELECTION: preferred = selectionView; break;
+            case ACTIONS: preferred = actionsView; break;
+            case MOVE_UP: preferred = moveUpView; break;
+            case MOVE_DOWN: preferred = moveDownView; break;
+            case ROW: default: preferred = rowView; break;
         }
         boolean moveControl = target.kind == FocusKind.MOVE_UP || target.kind == FocusKind.MOVE_DOWN;
         if (preferred != null && (!moveControl || preferred.isEnabled()) && requestFocus(preferred, accessibility)) {
             return preferred;
         }
-        if (views.rowView != preferred && requestFocus(views.rowView, accessibility)) {
-            return views.rowView;
+        if (rowView != preferred && requestFocus(rowView, accessibility)) {
+            return rowView;
         }
         return null;
     }
@@ -331,6 +387,54 @@ final class SectionedLists {
             return view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
         }
         return view.isEnabled() && view.requestFocus();
+    }
+
+    static int totalRowCount(JSONObject list) {
+        if (list == null) return 0;
+        JSONArray sections = JSON.array(list, "sections");
+        if (sections.length() > 0) {
+            int count = 0;
+            for (int i = 0; i < sections.length(); i++) {
+                JSONObject section = sections.optJSONObject(i);
+                if (section != null) count += JSON.array(section, "rows").length();
+            }
+            return count;
+        }
+        return JSON.array(list, "rows").length();
+    }
+
+    static List<FlatItem> flattenItems(JSONObject list, List<JSONObject> orderedRowsOut) {
+        List<FlatItem> flat = new ArrayList<>();
+        if (list == null) return flat;
+        JSONArray sections = JSON.array(list, "sections");
+        if (sections.length() > 0) {
+            for (int i = 0; i < sections.length(); i++) {
+                JSONObject section = sections.optJSONObject(i);
+                if (section == null) continue;
+                JSONArray sectionRows = JSON.array(section, "rows");
+                if (sectionRows.length() == 0) continue;
+                flat.add(FlatItem.section(section.optString("id"), section.optString("header")));
+                for (int j = 0; j < sectionRows.length(); j++) {
+                    JSONObject row = sectionRows.optJSONObject(j);
+                    if (row == null) continue;
+                    if (orderedRowsOut != null) orderedRowsOut.add(row);
+                    flat.add(FlatItem.row(row, row.optString("id"), "", ""));
+                }
+            }
+            return flat;
+        }
+        String reorderAction = list.optString("reorderAction");
+        boolean reorderable = !reorderAction.isEmpty();
+        JSONArray rows = JSON.array(list, "rows");
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            if (orderedRowsOut != null) orderedRowsOut.add(row);
+            String up = reorderable ? moveNeighbor(rows, i, -1) : "";
+            String down = reorderable ? moveNeighbor(rows, i, 1) : "";
+            flat.add(FlatItem.row(row, row.optString("id"), up, down));
+        }
+        return flat;
     }
 
     private static List<JSONObject> collectOrderedRows(JSONObject list, JSONArray sections, boolean sectioned) {

@@ -921,3 +921,40 @@ func TestGalleryListReorder(t *testing.T) {
 	move(input.KeyUp)
 	check(3, "archived")
 }
+
+func TestProtocolBridgeAdaptsHandleOnlyApp(t *testing.T) {
+	ui := mustUI(t, "/home", nativeui.Route{
+		Path: "/home",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Home", Text: "Welcome"}, nil
+		},
+	})
+	var rt *nativeui.Runtime
+	var seen []string
+	app := App{
+		Name: "HandleOnly",
+		Start: func(string) error {
+			var err error
+			rt, err = nativeui.NewRuntime(ui, nativeui.RuntimeOptions{})
+			return err
+		},
+		Root: func() string { return "/home" },
+		Stop: func() error { rt = nil; return nil },
+		Handle: func(ctx context.Context, cmd nativeui.Command) nativeui.Reply {
+			seen = append(seen, cmd.Kind)
+			return rt.Handle(ctx, cmd)
+		},
+	}
+	s := NewSession(app, Options{})
+	s.Start(t.TempDir())
+	s.Render(80, 24)
+	if !strings.Contains(s.ScreenText(), "Welcome") {
+		t.Fatalf("expected rendered Home screen, got:\n%s", s.ScreenText())
+	}
+	if err := s.Shutdown(); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if len(seen) < 3 || seen[0] != "hello" || seen[1] != "open" || seen[len(seen)-1] != "disconnect" {
+		t.Fatalf("unexpected commands: %v", seen)
+	}
+}

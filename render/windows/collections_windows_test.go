@@ -361,6 +361,11 @@ func TestWindowSharedTableSortAndRefreshKeepFocusSelectionAndEditor(t *testing.T
 	}
 	count := p.tableHeaders[1].hwnd
 	mustErrIf(t, p.tableHeaders[2].button != nil, "plain column is a sort button")
+	for typed, want := range map[string]int{"T": 2, "lab": 1, "b": 0, "x": -1} {
+		find := findInfo{Flags: 0x2 | 0x8 | 0x20, Text: wide(typed)}               // LVFI_STRING | LVFI_PARTIAL | LVFI_WRAP
+		got := int(int32(sendPtr(p.table, lvmFirst+83, 0, unsafe.Pointer(&find)))) // LVM_FINDITEMW
+		mustErrIf(t, got != want, "typing %q finds row %d, want %d", typed, got, want)
+	}
 	setFocus.Call(p.table)
 	selectListRow(p.table, 0)
 	pump(t, w)

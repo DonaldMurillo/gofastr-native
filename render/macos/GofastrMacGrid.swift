@@ -176,11 +176,15 @@ private final class MacGridDocumentView: NSView {
 // MARK: - Grid Tile View
 
 final class MacGridTileView: NSView {
-    let tileID: String
+    private(set) var tileID: String
     private(set) var row: MacRow
     private(set) var isSelectable = false
     private(set) var isSelected = false
     private(set) var isTileFocused = false
+
+    func rebind(tileID: String) {
+        self.tileID = tileID
+    }
 
     var canInteract: (() -> Bool)?
     var onFocus: (() -> Void)?
@@ -443,6 +447,7 @@ final class MacGridView: NSView, NSMenuDelegate {
     private var rows: [MacRow] = []
     private var tileIDs: [String] = []
     private var tilesByID: [String: MacGridTileView] = [:]
+    private var tilePool: [MacGridTileView] = []
     private(set) var tiles: [MacGridTileView] = []
     private var selectionSpec: MacListSelection?
     private var requestedColumns = 1
@@ -494,7 +499,12 @@ final class MacGridView: NSView, NSMenuDelegate {
     }
 
     func clear() {
-        for tile in tiles { tile.removeFromSuperview() }
+        for tile in tiles {
+            tile.removeFromSuperview()
+            if tilePool.count < MacGridMetrics.maxTiles {
+                tilePool.append(tile)
+            }
+        }
         tiles = []
         tilesByID = [:]
         rows = []
@@ -544,13 +554,31 @@ final class MacGridView: NSView, NSMenuDelegate {
 
         let selectable = selectionSpec != nil
         let selectedSet = Set(selectedIDs)
+        let incomingIDs = Set(tileIDs)
+        for (oldID, stale) in tilesByID where !incomingIDs.contains(oldID) {
+            tilesByID.removeValue(forKey: oldID)
+            stale.removeFromSuperview()
+            if tilePool.count < MacGridMetrics.maxTiles {
+                tilePool.append(stale)
+            }
+        }
+
         var nextByID: [String: MacGridTileView] = [:]
+        nextByID.reserveCapacity(rows.count)
         var nextTiles: [MacGridTileView] = []
         nextTiles.reserveCapacity(rows.count)
 
         for (index, row) in rows.enumerated() {
             let id = tileIDs[index]
-            let tile = tilesByID.removeValue(forKey: id) ?? makeTile(tileID: id, row: row)
+            let tile: MacGridTileView
+            if let existing = tilesByID.removeValue(forKey: id) {
+                tile = existing
+            } else if let recycled = tilePool.popLast() {
+                recycled.rebind(tileID: id)
+                tile = recycled
+            } else {
+                tile = makeTile(tileID: id, row: row)
+            }
             tile.configure(
                 row: row,
                 selectable: selectable,
@@ -565,10 +593,17 @@ final class MacGridView: NSView, NSMenuDelegate {
         }
         for stale in tilesByID.values {
             stale.removeFromSuperview()
+            if tilePool.count < MacGridMetrics.maxTiles {
+                tilePool.append(stale)
+            }
         }
         tilesByID = nextByID
         tiles = nextTiles
-        documentView.subviews = tiles
+        let existingSubviews = documentView.subviews
+        let orderMatches = existingSubviews.count == tiles.count && zip(existingSubviews, tiles).allSatisfy(===)
+        if !orderMatches {
+            documentView.subviews = tiles
+        }
 
         reflow()
 
@@ -582,9 +617,18 @@ final class MacGridView: NSView, NSMenuDelegate {
     private func makeTile(tileID: String, row: MacRow) -> MacGridTileView {
         let tile = MacGridTileView(tileID: tileID, row: row)
         tile.canInteract = { [weak self] in self?.canInteract?() != false }
-        tile.onFocus = { [weak self] in self?.recordFocus(tileID) }
-        tile.onToggleSelect = { [weak self] in _ = self?.toggleSelection(tileID: tileID) }
-        tile.onActivate = { [weak self] in _ = self?.activateTile(id: tileID) }
+        tile.onFocus = { [weak self, weak tile] in
+            guard let tile else { return }
+            self?.recordFocus(tile.tileID)
+        }
+        tile.onToggleSelect = { [weak self, weak tile] in
+            guard let tile else { return }
+            _ = self?.toggleSelection(tileID: tile.tileID)
+        }
+        tile.onActivate = { [weak self, weak tile] in
+            guard let tile else { return }
+            _ = self?.activateTile(id: tile.tileID)
+        }
         tile.onMove = { [weak self] direction in _ = self?.moveFocus(direction) }
         let menu = NSMenu()
         menu.delegate = self

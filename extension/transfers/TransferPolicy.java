@@ -1,5 +1,6 @@
 package dev.gofastr.nativeui;
 
+import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
@@ -60,7 +61,9 @@ public final class TransferPolicy {
     public static final int MAX_VALIDATOR_LENGTH = 256;
 
     static final int CHUNK_SIZE = 16 * 1024;
+    static final int WRITE_BUFFER_SIZE = 256 * 1024;
     static final long CHECKPOINT_INTERVAL_BYTES = 64L * 1024L;
+    static final long PROGRESS_UPDATE_INTERVAL_NS = 50_000_000L;
 
     public static final String DIRECTION_DOWNLOAD = "download";
     public static final String DIRECTION_UPLOAD = "upload";
@@ -1098,7 +1101,7 @@ public final class TransferPolicy {
         }
 
         DownloadResponse response = null;
-        FileOutputStream out = null;
+        OutputStream out = null;
         try {
             long currentStart = startOffset;
             long currentKnownTotal = knownTotal;
@@ -1193,12 +1196,22 @@ public final class TransferPolicy {
             if (storage.isSymbolicLink(part) || (append && (!part.isFile() || part.length() != written))) {
                 throw new PolicyException("Staged partial file is unavailable.");
             }
-            out = new FileOutputStream(part, append);
+            out = new BufferedOutputStream(new FileOutputStream(part, append), WRITE_BUFFER_SIZE);
+            MessageDigest streamDigest = null;
+            if (!append && written == 0L) {
+                try {
+                    streamDigest = MessageDigest.getInstance("SHA-256");
+                } catch (NoSuchAlgorithmException e) {
+                    throw new IllegalStateException("SHA-256 unavailable", e);
+                }
+            }
             updateDownloadValidator(
                 transferId, generation, currentValidator, currentResource, written, Math.max(0L, expectedTotal)
             );
             byte[] buffer = new byte[CHUNK_SIZE];
             long sinceCheckpoint = 0L;
+            long sinceProgressBytes = 0L;
+            long lastProgressNs = System.nanoTime();
             boolean firstChunkPersisted = false;
             InputStream stream = response.stream;
             if (stream == null) {
@@ -1242,15 +1255,26 @@ public final class TransferPolicy {
                     return;
                 }
                 out.write(buffer, 0, read);
+                if (streamDigest != null) {
+                    streamDigest.update(buffer, 0, read);
+                }
                 written += read;
                 sinceCheckpoint += read;
+                sinceProgressBytes += read;
                 if (!firstChunkPersisted || sinceCheckpoint >= CHECKPOINT_INTERVAL_BYTES) {
                     out.flush();
                     firstChunkPersisted = true;
                     sinceCheckpoint = 0L;
+                    sinceProgressBytes = 0L;
+                    lastProgressNs = System.nanoTime();
                     updateProgress(transferId, generation, written, Math.max(0L, expectedTotal), true);
                 } else {
-                    updateProgress(transferId, generation, written, Math.max(0L, expectedTotal), false);
+                    long nowNs = System.nanoTime();
+                    if (sinceProgressBytes >= CHUNK_SIZE || (nowNs - lastProgressNs) >= PROGRESS_UPDATE_INTERVAL_NS) {
+                        sinceProgressBytes = 0L;
+                        lastProgressNs = nowNs;
+                        updateProgress(transferId, generation, written, Math.max(0L, expectedTotal), false);
+                    }
                 }
             }
 
@@ -1274,7 +1298,9 @@ public final class TransferPolicy {
                 return;
             }
 
-            String actualSha256 = sha256File(part);
+            String actualSha256 = streamDigest != null
+                ? toHexLower(streamDigest.digest())
+                : sha256File(part);
             if (!expectedSha256.isEmpty() && !expectedSha256.equals(actualSha256)) {
                 deleteQuietly(part);
                 failTransfer(transferId, generation, "SHA-256 checksum mismatch.", true);
